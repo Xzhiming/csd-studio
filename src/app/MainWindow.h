@@ -3,8 +3,11 @@
 #include <QAction>
 #include <QComboBox>
 #include <QDockWidget>
+#include <QImage>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMainWindow>
+#include <QPointer>
 #include <QSize>
 #include <QString>
 #include <QStringList>
@@ -29,6 +32,11 @@
 #include "csd2csb/CsdSerializer.h"
 #include "renderer/AssetCache.h"
 
+namespace csdstudio::app::agent {
+class AgentBridge;
+class MainWindowAgentHost;
+}
+
 namespace csdstudio::app {
 
 class MainWindow : public QMainWindow {
@@ -37,8 +45,19 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths,
                         QWidget* parent = nullptr);
+    ~MainWindow() override;
 
     bool openCsdFile(const QString& filePath);
+
+    // --- Read-only agent bridge integration (P0) ---
+    const csdstudio::core::WorkspacePaths& workspacePaths() const { return paths_; }
+    int documentCount() const { return static_cast<int>(documents_.size()); }
+    EditorDocument* documentAt(int index) const;
+    int activeDocumentIndex() const { return activeTabIndex_; }
+    QString exportFormatName() const;
+    QSize designResolution() const { return projectDesignResolution_; }
+    QJsonObject previewState() const;
+    QImage captureViewport(QString* errorOut = nullptr);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.
@@ -83,6 +102,8 @@ private:
     EditorDocument* activeDocument() const;
     void switchActiveTab(int index);
     void closeTabAt(int index);
+    // Lazily creates the read-only Agent bridge and opens its session window.
+    void showAgentBridgeDialog();
     // Same as closeTabAt but reports whether the tab was really closed (false when
     // the user cancels at the unsaved-changes prompt or saving fails).
     bool closeDocumentTab(int index);
@@ -194,6 +215,11 @@ private:
 
     std::vector<std::unique_ptr<EditorDocument>> documents_;
     int activeTabIndex_ = -1;
+
+    // P0 read-only Agent bridge (created on first use; parented to this window).
+    agent::AgentBridge* agentBridge_ = nullptr;
+    agent::MainWindowAgentHost* agentHost_ = nullptr;
+    QPointer<QWidget> agentDialog_;
 
     // Actions
     QAction* actSave_ = nullptr;

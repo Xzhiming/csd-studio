@@ -1,0 +1,98 @@
+#pragma once
+
+#include <QByteArray>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <vector>
+
+namespace csdstudio::app::agent {
+
+// Tool effects mirror the design doc (section 5.4). They drive profile checks,
+// tool cards, Review grouping and audit categories.
+enum class ToolEffect {
+    ProjectRead,
+    DocumentRead,
+    EditorSelectionRead,
+    EditorSelectionWrite,
+    DocumentOpen,
+    DocumentSave,
+    SceneWrite,
+    NodeCreate,
+    NodeDelete,
+    NodePropertyWrite,
+    ResourceWrite,
+    AtlasWrite,
+    AnimationWrite,
+    ExportWrite,
+    PreviewConfigure,
+    TimelineControl,
+    ViewCapture,
+    UndoRedo,
+    UiOpen,
+};
+
+// Ordered by capability: Read < Edit < Export < Full. A tool is visible when
+// profile >= its minProfile.
+enum class Profile {
+    Read = 0,
+    Edit = 1,
+    Export = 2,
+    Full = 3,
+};
+
+const std::vector<ToolEffect>& allToolEffects();
+
+QString toolEffectName(ToolEffect effect);
+bool isReadOnlyEffect(ToolEffect effect);
+bool profileAllows(Profile profile, ToolEffect effect);
+bool profileAllows(Profile profile, const std::vector<ToolEffect>& effects);
+
+QString profileName(Profile profile);
+Profile profileFromName(const QString& name, Profile fallback = Profile::Read);
+
+struct ToolMeta {
+    QString name;
+    QString title;
+    QString description;
+    std::vector<ToolEffect> effects;
+    QString targetType; // project | document | node | asset | preview
+    bool destructive = false;
+    bool idempotent = false;
+    bool requiresConfirmation = false;
+    Profile minProfile = Profile::Read;
+    QJsonObject inputSchema;
+};
+
+struct ToolImage {
+    QByteArray data; // raw PNG/JPEG bytes, base64 encoding happens in the MCP layer
+    QString mimeType;
+};
+
+struct ToolResult {
+    bool ok = true;
+    QString summary;
+    QJsonObject data;
+    QJsonArray warnings;
+    std::vector<ToolImage> images;
+    QString errorCode;
+    QString errorMessage;
+    QString hint;
+    QJsonObject details;
+
+    static ToolResult failure(const QString& code, const QString& message,
+                              const QString& hint = QString(),
+                              const QJsonObject& details = QJsonObject());
+};
+
+class AgentHost;
+
+// Filled by AgentBridge for every tools/call. Handlers must not keep the
+// reference beyond the call.
+struct ToolContext {
+    AgentHost* host = nullptr;
+    Profile profile = Profile::Read;
+    QString turnId;
+};
+
+} // namespace csdstudio::app::agent

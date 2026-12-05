@@ -1106,6 +1106,14 @@ AgentEvent {
 
 > 建议拆成两步：P0a 先只做 Bridge + 用 MCP 测试客户端/CLI 验证只读工具；P0b 再做最小面板。这样工具设计问题不会和 UI 问题混在一起。
 
+> 实施状态（2026-12-05）：P0a 已完成——`src/app/agent/` 下的 `AgentBridge`、
+> `ToolRegistry`、`McpHttpServer`（`QTcpServer` 实现）、`AgentTools`（12 个只读工具）、
+> `LiveContext`，以及 `test_agent_bridge` 覆盖 initialize、tools/list、tools/call、
+> 401/403/404/405/415、路径穿越与 token 失效。P0b 的最小面板已可用（显示端点/token/
+> 配置、实时上下文与工具日志），启动命令需手动复制到终端；自动拉起 Claude Code 的
+> `AgentLauncher` 与流式会话界面留待 P0b 收尾。已知限制：`capture_viewport` 当前包含
+> 选中框/网格叠加层。
+
 验收：
 
 - Claude Code 通过 MCP 读取当前文档、层级、选中节点、属性、截图。

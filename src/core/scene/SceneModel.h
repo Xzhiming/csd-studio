@@ -332,6 +332,8 @@ public:
     bool canUndo() const { return undoStack_.canUndo(); }
     bool canRedo() const { return undoStack_.canRedo(); }
     bool isDirty() const { return undoStack_.isDirty(); }
+    std::string undoLabel() const { return undoStack_.undoLabel(); }
+    std::string redoLabel() const { return undoStack_.redoLabel(); }
     void sealMergeGroup() { undoStack_.sealMergeGroup(); }
     bool undo();
     bool redo();

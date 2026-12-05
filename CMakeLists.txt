@@ -54,7 +54,7 @@ target_include_directories(csdstudio_core PUBLIC
 csdstudio_enable_warnings(csdstudio_core)
 
 # 3. Qt 6 Native Desktop Workbench (CSDStudio)
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network)
 find_package(ZLIB REQUIRED) # particle .plist textureImageData is gzip-compressed
 
 set(CMAKE_AUTOMOC ON)
@@ -94,6 +94,23 @@ add_executable(CSDStudio
     src/app/panels/TimelinePanel.cpp
     src/app/panels/TimelineTrackView.h
     src/app/panels/TimelineTrackView.cpp
+    src/app/agent/AgentTypes.h
+    src/app/agent/AgentTypes.cpp
+    src/app/agent/AgentHost.h
+    src/app/agent/ToolRegistry.h
+    src/app/agent/ToolRegistry.cpp
+    src/app/agent/McpHttpServer.h
+    src/app/agent/McpHttpServer.cpp
+    src/app/agent/AgentBridge.h
+    src/app/agent/AgentBridge.cpp
+    src/app/agent/AgentTools.h
+    src/app/agent/AgentTools.cpp
+    src/app/agent/LiveContext.h
+    src/app/agent/LiveContext.cpp
+    src/app/agent/AgentSessionDialog.h
+    src/app/agent/AgentSessionDialog.cpp
+    src/app/agent/MainWindowAgentHost.h
+    src/app/agent/MainWindowAgentHost.cpp
     src/app/ImageViewerDialog.h
     src/app/ImageViewerDialog.cpp
     src/app/EasingDialog.h
@@ -138,6 +155,7 @@ target_link_libraries(CSDStudio PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     ZLIB::ZLIB
 )
 
@@ -394,6 +412,30 @@ target_link_libraries(test_hierarchy_panel PRIVATE csdstudio_core csd2csb_lib Qt
 add_test(NAME test_hierarchy_panel COMMAND test_hierarchy_panel)
 set_tests_properties(test_hierarchy_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_agent_bridge
+    tests/test_agent_bridge.cpp
+    src/app/EditorDocument.cpp
+    src/app/agent/AgentTypes.h
+    src/app/agent/AgentTypes.cpp
+    src/app/agent/AgentHost.h
+    src/app/agent/ToolRegistry.h
+    src/app/agent/ToolRegistry.cpp
+    src/app/agent/McpHttpServer.h
+    src/app/agent/McpHttpServer.cpp
+    src/app/agent/AgentBridge.h
+    src/app/agent/AgentBridge.cpp
+    src/app/agent/AgentTools.h
+    src/app/agent/AgentTools.cpp
+    src/app/agent/LiveContext.h
+    src/app/agent/LiveContext.cpp
+)
+target_include_directories(test_agent_bridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_bridge PRIVATE
+    csdstudio_core csd2csb_lib Qt6::Core Qt6::Gui Qt6::Network
+)
+add_test(NAME test_agent_bridge COMMAND test_agent_bridge)
+set_tests_properties(test_agent_bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_output_panel
     tests/test_output_panel.cpp
     src/app/panels/OutputPanel.cpp
@@ -424,6 +466,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_spine_system
     test_resource_panel
     test_timeline_track_view
+    test_agent_bridge
 )
 foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)
     if(MSVC)

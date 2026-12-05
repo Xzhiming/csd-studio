@@ -5,6 +5,9 @@
 #include "app/ProjectSettings.h"
 #include "app/WidgetTypes.h"
 #include "app/ResourceAudit.h"
+#include "app/agent/AgentBridge.h"
+#include "app/agent/AgentSessionDialog.h"
+#include "app/agent/MainWindowAgentHost.h"
 #include "app/atlas/AtlasBatch.h"
 #include "app/atlas/AtlasSourceIndex.h"
 #include "app/atlas/SpriteSheetEditorDialog.h"
@@ -634,6 +637,9 @@ void MainWindow::setupMenusAndToolbar() {
     toolMenu->addAction(QStringLiteral("资源引用检查"), QKeySequence(QStringLiteral("Ctrl+Shift+R")),
                         this, &MainWindow::onAuditResources);
     toolMenu->addAction(QStringLiteral("批量生成全部图集"), this, &MainWindow::onGenerateAllAtlases);
+    toolMenu->addSeparator();
+    toolMenu->addAction(QStringLiteral("Agent 桥接（只读）…"), this,
+                        &MainWindow::showAgentBridgeDialog);
 
     QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
     QAction* aboutAction = helpMenu->addAction(QStringLiteral("关于 CSD Studio"),
@@ -759,6 +765,64 @@ EditorDocument* MainWindow::activeDocument() const {
         return nullptr;
     }
     return documents_[static_cast<size_t>(activeTabIndex_)].get();
+}
+
+MainWindow::~MainWindow() {
+    // The bridge is also a QObject child, created before the dialog. Delete the
+    // dialog first so its destructor can end the turn while the bridge is alive.
+    if (agentDialog_) delete agentDialog_;
+}
+
+EditorDocument* MainWindow::documentAt(int index) const {
+    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return nullptr;
+    return documents_[static_cast<size_t>(index)].get();
+}
+
+QString MainWindow::exportFormatName() const {
+    return projectExportFormat_ == ExportFormat::Json ? QStringLiteral("json")
+                                                      : QStringLiteral("csb");
+}
+
+QJsonObject MainWindow::previewState() const {
+    QJsonObject state;
+    if (viewport_) {
+        state.insert(QStringLiteral("deviceName"), viewport_->previewDeviceName());
+        state.insert(QStringLiteral("zoom"), viewport_->zoom());
+    }
+    return state;
+}
+
+QImage MainWindow::captureViewport(QString* errorOut) {
+    if (!viewport_) {
+        if (errorOut) *errorOut = QStringLiteral("画布不可用。");
+        return QImage();
+    }
+    return viewport_->grab().toImage();
+}
+
+void MainWindow::showAgentBridgeDialog() {
+    QSettings settings;
+    if (!settings.value(QStringLiteral("agent/enabled"), false).toBool()) {
+        const auto choice = QMessageBox::question(
+            this, QStringLiteral("启用 Agent 功能"),
+            QStringLiteral(
+                "Agent 功能会启动仅本机可访问的只读 MCP 服务，并把当前文档上下文"
+                "暴露给外部 Agent 进程。是否启用？"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (choice != QMessageBox::Yes) return;
+        settings.setValue(QStringLiteral("agent/enabled"), true);
+    }
+
+    if (!agentHost_) agentHost_ = new agent::MainWindowAgentHost(this);
+    if (!agentBridge_) agentBridge_ = new agent::AgentBridge(agentHost_, this);
+    if (!agentDialog_) {
+        auto* dialog = new agent::AgentSessionDialog(agentBridge_, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        agentDialog_ = dialog;
+    }
+    agentDialog_->show();
+    agentDialog_->raise();
+    agentDialog_->activateWindow();
 }
 
 bool MainWindow::clickInspectorCheckboxForSmoke(const QString& textFragment) {
@@ -3016,6 +3080,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
     }
     event->accept();
+    if (agentBridge_) agentBridge_->stop();
     saveLayoutToSettings(); // remember the user's customised dock layout for the next session
     if (!(QCoreApplication::instance() &&
           QCoreApplication::instance()->property("csdstudioSmoke").toBool())) {
