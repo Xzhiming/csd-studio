@@ -1,9 +1,9 @@
 # CSD Studio Agent 功能设计文档
 
-> 版本：v0.3（第二轮评审修订）
+> 版本：v0.3.1（第三轮评审修订）
 > 日期：2026-12-05
 > 状态：待评审
-> 修订：v0.2 补充 Turn 关联（一次性 token）、Agent 工具隔离、undo stepId、导出语义、隐私与提示词注入、线程模型与安全测试项。v0.3 修正撤销语义（仅栈顶区间）、merge 边界、会话/路径/ctype/设备 ID 与跨平台细节。
+> 修订：v0.2 补充 Turn 关联（每轮 token）、Agent 工具隔离、undo stepId、导出语义、隐私与提示词注入、线程模型与安全测试项。v0.3 修正撤销语义（仅栈顶区间）、merge 边界、会话/路径/ctype/设备 ID 与跨平台细节。
 > 关联文档：`docs/research-and-plan.md`
 > 参考项目：[Renshuxian-ai/Cocos-ai-copilot](https://github.com/Renshuxian-ai/Cocos-ai-copilot)（MIT，本文只借鉴架构与工作流，不复制代码）
 
@@ -174,7 +174,7 @@ Creator 扩展宿主
 | D8 | Review/Undo 以“一轮”为单位，也允许查看单步 | 符合用户心智；底层仍保留细粒度撤销 |
 | D9 | Skill 随应用发布、带哈希清单，运行时按需注入 | 领域知识可版本化、可审计 |
 | D10 | 不提供任意脚本/Shell 执行 | 降低安全面；导出走进程内 `csd2csb` |
-| D11 | **每个 Turn 一个一次性 MCP token**，token 绑定 `{sessionId, turnId, profile}` | 服务端能准确把工具调用归入对应 Turn；支持多会话并存 |
+| D11 | **每个 Turn 一个专用 MCP token**（本轮内可多次使用，`endTurn` 后作废），token 绑定 `{sessionId, turnId, profile}` | 服务端能准确把工具调用归入对应 Turn；支持多会话并存 |
 | D12 | Agent 子进程只允许使用 CSD MCP 工具，禁用自带 Shell/文件/网络工具 | 防止 Agent 绕过路径约束与权限档位 |
 | D13 | Agent 能力默认关闭，由设置项显式开启 | 未启用时不监听端口、不暴露面板，便于回滚 |
 | D14 | 项目内容（节点名/文本/UserData）视为不可信数据 | 防止提示词注入扩大权限或诱导越权写入 |
@@ -188,7 +188,7 @@ Creator 扩展宿主
 ```text
 DocumentRef {
   docId: string            // 打开标签页时生成，仅本次运行有效
-  filePath: string         // 绝对路径
+  filePath: string         // 内部为绝对路径；对 Agent 输出时转为相对 csdRoot 的路径，减少泄露本机目录结构
   revision: uint64         // 内容版本号；任何内容变更（含用户手工编辑）+1，保存不改变
   diskHash: string         // 最近一次加载/保存时的文件 SHA-256（小写 hex），用于检测外部修改
 }
@@ -362,7 +362,7 @@ Session {
 ### 6.1 传输与安全
 
 - 监听：`127.0.0.1`，端口 `0`（系统分配），仅本机。
-- 鉴权：**每个 Turn 一个一次性 token**（32 字节随机），绑定 `{sessionId, turnId, profile}`；所有请求要求 `Authorization: Bearer <token>`，使用常量时间比较。
+- 鉴权：**每个 Turn 一个专用 token**（32 字节随机，本轮内可重复使用，`endTurn` 后作废），绑定 `{sessionId, turnId, profile}`；所有请求要求 `Authorization: Bearer <token>`，使用常量时间比较。
 - Turn 关联：`AgentLauncher.beginTurn()` 后生成该轮 token，Agent 进程用该 token 连接；服务端据此把每次 `tools/call` 归入对应 Turn，`endTurn()` 后 token 失效。这样多会话/多文档并存时也不会把工具调用记到错误的轮次。
 - MCP 会话：`initialize` 时创建 `Mcp-Session-Id` 并绑定到该 Turn；后续请求若携带未知或已失效的 session ID，按 Streamable HTTP 规范返回 `404`，并提示重新 `initialize`。
 - 配置传递：token 写入应用临时目录下的配置文件（POSIX 权限 `0600`；Windows 依赖用户目录 ACL），通过 `--mcp-config` 传给 Agent；**不要把 token 放进命令行参数**（`ps` 可见）。
@@ -643,7 +643,7 @@ bool undoTurn(const std::vector<std::string>& stepIds, std::string* err);
 7. 校验通过后，对真实文档应用同一组 inverse patches，`cursor` 回退到 `begin`，`revision += 1`，并重新构建场景树。
 8. 撤销只恢复内存文档并标记 dirty，不自动写盘；需要用户显式保存。
 9. 多文档 Turn：先对所有文档做上述校验，全部通过后再统一应用；任一文档冲突则整体拒绝，避免只撤一半。
-10. 文档在 Turn 结束后被关闭：Review 仍可查看，但撤销禁用；重新打开且内容仍匹配时才允许恢复撤销。
+10. 文档在 Turn 结束后被关闭：撤销栈随之销毁，Review 仍可查看，但“撤销本轮”永久禁用；重新打开后只能用版本控制或手工恢复。
 
 > 说明：`BytePatch` 记录的是**绝对字节偏移**，`UndoStack::undo` 只能从栈顶逐条回退。若本轮之后用户又改了文档，直接用当时的 inverse patch 去改当前文本，会因偏移漂移写到错误位置，也会让后续 step 的 patch 失效。因此“保留无关区域的手工修改、只撤销 Agent 步骤”在字节补丁模型下无法安全实现；默认策略是**存在后续用户编辑就拒绝撤销本轮**。
 >
@@ -884,11 +884,11 @@ revision: 1
 - 每条用户消息启动一轮子进程（headless + 流式 JSON），进程生命周期 = Turn。
 - 传入：
   - LiveContext（作为首条内容或系统提示的附加上下文）。
-  - MCP 配置（本机 HTTP 地址 + 当轮一次性 token）。
+  - MCP 配置（本机 HTTP 地址 + 当轮专用 token）。
   - 允许的工具列表 / 权限档位。
   - `NO_PROXY` 等环境变量。
 - **工具隔离**：只允许 CSD MCP 工具；通过 CLI 的 disallowed/denied 配置禁用 Bash、文件读写、网络等自带工具，避免绕过路径与权限约束。
-- **权限交互**：headless 模式通常无法弹交互确认，必须预配置允许的工具；需要用户确认的操作由 CSD Studio 面板承担（MCP 工具返回 `NEEDS_CONFIRMATION`，面板弹窗后恢复/拒绝调用）。
+- **权限交互**：headless 模式通常无法弹交互确认，必须预配置允许的工具；需要用户确认的操作由 CSD Studio 面板承担（工具调用在服务端同步挂起，面板弹窗确认后继续或返回 `PERMISSION_DENIED`，见 10.2）。
 - 解析流式事件：文本增量、工具调用开始/结束、错误、结束原因。
 - 取消：终止进程组；MCP 服务端把进行中的工具标记为 cancelled。
 - 会话延续：P1 可用 `--resume <sessionId>` 或由面板保存对话摘要；具体参数以实际 CLI 版本为准，集中在 `AgentLauncher` 中适配，避免散落。每轮仍使用新的 MCP token，确保 Turn 归属正确。
@@ -1098,7 +1098,7 @@ AgentEvent {
 交付：
 
 - `src/app/agent/` 模块与 CMake 接入（Qt Network；`QHttpServer` 可用则用，否则用 `QTcpServer` 实现最小 HTTP）。
-- `AgentBridge`：loopback HTTP MCP、**每 Turn 一次性 token**、initialize/tools/list/tools/call/ping、Host/Origin 校验。
+- `AgentBridge`：loopback HTTP MCP、**每 Turn 专用 token**、initialize/tools/list/tools/call/ping、Host/Origin 校验。
 - `ToolRegistry` + `ToolMeta` + 首批只读工具。
 - `LiveContext` 构建。
 - `AgentLauncher` + 最小 Agent 面板（可只显示流式文本/工具事件）。
