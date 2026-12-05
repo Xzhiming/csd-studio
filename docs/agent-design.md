@@ -1,0 +1,1345 @@
+# CSD Studio Agent 功能设计文档
+
+> 版本：v0.3（第二轮评审修订）
+> 日期：2026-12-05
+> 状态：待评审
+> 修订：v0.2 补充 Turn 关联（一次性 token）、Agent 工具隔离、undo stepId、导出语义、隐私与提示词注入、线程模型与安全测试项。v0.3 修正撤销语义（仅栈顶区间）、merge 边界、会话/路径/ctype/设备 ID 与跨平台细节。
+> 关联文档：`docs/research-and-plan.md`
+> 参考项目：[Renshuxian-ai/Cocos-ai-copilot](https://github.com/Renshuxian-ai/Cocos-ai-copilot)（MIT，本文只借鉴架构与工作流，不复制代码）
+
+---
+
+## 1. 背景与目标
+
+### 1.1 背景
+
+CSD Studio 目前已经具备较完整的可视化编辑能力：`.csd` / `.csi` 的字节级无损编辑、场景树、属性面板、时间轴、图集工具、Spine 预览、适配预览与进程内 `csd2csb` 导出。现有 AI 能力主要停留在编辑器外部：`cocos-ui-rebuild` 等 Skill 通过生成/修改 `.csd` 文件来完成初版 UI 重建，编辑器本身没有面向 Agent 的稳定接口。
+
+这种方式的问题：
+
+- Agent 看不到编辑器当前的文档、选中节点、视口和撤销状态，必须反复读文件、猜上下文。
+- Agent 通过整文件写入或脚本修改 XML，容易破坏未编辑的字节、属性顺序和格式。
+- 没有统一的“本轮改了什么、能不能撤销、有没有验证”的闭环。
+- 每个 Skill 各自实现读写逻辑，工具能力无法复用，也难以做权限控制。
+
+参考项目 Cocos AI Copilot 给出的答案是：**编辑器提供语义化工具，Agent 通过 MCP 调用工具，宿主负责上下文注入、权限、变更记录与 Review/Undo，Skill 负责工作流约束**。这套思路可以直接迁移到 CSD Studio。
+
+### 1.2 目标
+
+1. **让 Agent 能安全地操作当前打开的 CSD 文档**：读取层级、选中节点、属性、时间轴、图集与预览状态；执行可撤销的语义化编辑。
+2. **保持 CSD Studio 的核心红线**：字节级无损、未编辑内容不重排、不丢属性、所有写入可撤销。
+3. **提供可检查的执行过程**：每次工具调用都有结构化结果、效果标注和错误码；每轮对话有 Review，可定位到节点/属性，并可条件化撤销。
+4. **与模型/Agent 运行时解耦**：通过 MCP 暴露能力，优先接入外部 Agent CLI，后续可切换 Agent SDK 或内置模型 API。
+5. **用 Skill 承载领域知识**：把 Cocos Studio 3.10 的布局、图集、动画、导出规则写成版本化 Skill，而不是塞进 system prompt。
+
+### 1.3 非目标
+
+- 不做任意 JavaScript / Shell 执行。Agent 只能调用显式注册的工具。
+- 不替代人工 Review、版本控制和发布验收。
+- 不在第一期做完整的 IDE 式聊天工作台（多 Agent、代码补全、终端等）。
+- 不让 Agent 直接编辑 `.csd` 原始 XML；所有写入必须经过 `CsdEditorSession` 的语义 API。
+- 不承诺自动修复所有资源/导出问题；无法确认时明确报告，而不是静默覆盖。
+
+---
+
+## 2. 现状与约束
+
+### 2.1 可复用的核心能力
+
+| 能力 | 位置 | 对 Agent 的价值 |
+| --- | --- | --- |
+| 字节级无损编辑 | `src/core/xml/XmlDocument.*`、`src/core/scene/SceneModel.*` | 每次修改只替换目标字节，天然适合精确 Review/Undo |
+| 撤销栈 | `src/core/command/UndoStack.*` | 已有 forward/inverse patch，可直接做 Turn 级撤销与前置条件检查 |
+| 场景模型 | `SceneNode`、`CsdEditorSession` | 节点属性、层级、时间轴、资源绑定都有结构化表示 |
+| 结构编辑 | `addNode` / `removeNode` / `renameNode` / `duplicateNode` / `moveNode` / `pasteNodesXml` | 无需 Agent 自己拼接 XML |
+| 动画编辑 | `setAnimationKeyFrame*`、`setAnimationEventFrames` | 时间轴可被语义化工具驱动 |
+| 资源与图集 | `WorkspacePaths`、`AssetCache`、`Atlas*` | 路径解析、图集识别、`MarkedSubImage` 检测 |
+| 校验与导出 | `CsdLinter`、`CsdSerializer`、`CsdJsonSerializer` | Agent 可以在写入后做静态检查与 CSB 导出验证 |
+| 适配预览 | `SceneViewport`、`previewDevice` | 可提供“布局后的节点 bounds”和截图证据 |
+| 现有 Skill | `cocos-ui-rebuild`、`cocos-editor-diagnostics` | 可整理为应用内置 Skill，减少重复建设 |
+
+### 2.2 关键约束
+
+- **原生 C++17 + Qt 6**：Agent 相关模块必须走 Qt 网络/事件循环，不引入 Node/Python 运行时到主进程。
+- **单进程编辑器**：HTTP MCP Server 直接运行在 GUI 进程内，随应用启动/退出。
+- **字节级写入**：工具层只能调用 `CsdEditorSession` 的语义方法；禁止提供“写入任意 XML 片段”的工具。
+- **macOS 发布形态**：如果未来启用 App Sandbox / Hardened Runtime，本地回环监听和子进程启动需要对应 entitlement；设计上保留 stdio shim 作为备选。
+- **多文档**：同一时刻可能打开多个 `.csd`，每个文档有独立 `CsdEditorSession`、撤销栈和选择状态。
+- **节点身份会漂移**：场景路径在插入/删除/移动后变化，工具必须使用稳定身份（`Tag` / `ActionTag`）或显式 revision 校验。
+
+---
+
+## 3. 参考项目分析
+
+### 3.1 它的架构
+
+参考项目是一个 Cocos Creator 扩展。仓库本身主要包含文档与安装包，本文的架构判断来自安装包内可读的 JS 源码。
+
+```
+Creator 扩展宿主
+  ├─ AI Copilot 面板（聊天、Artifact、Activity、Review、设置）
+  ├─ Codex app-server（Agent 运行时，可换）
+  ├─ 内置 Cocos Runtime（127.0.0.1 HTTP MCP Server）
+  │    └─ 场景/节点/组件/资源/Preview/截图/日志 语义工具
+  ├─ Local Tools（图片编辑等进程内能力，复用同一代理）
+  └─ Built-in Skills（SKILL.md + capabilities-manifest.json 哈希校验）
+```
+
+### 3.2 值得借鉴的设计
+
+1. **MCP 作为工具协议**：Agent 运行时与编辑器能力解耦。Codex 只是默认实现，任何支持 MCP 的客户端都能接入。
+2. **工具效果元数据**：每个工具声明 `effects`、`targetType`、`destructive`、`idempotent`。同一份元数据同时驱动权限、UI 分组、Review 归类和撤销策略。
+3. **工具档位**：`core` / `full` / 自定义 allow/deny 列表，避免把全部能力暴露给模型。
+4. **Turn 级变更集**：一次用户请求内的所有改动汇总为一个 Review 单元；撤销前检查身份、哈希和前置条件，冲突时明确报告。
+5. **Skill 是一等公民**：`SKILL.md` 包含任务分类、工具白名单、操作顺序、完成证据、重试上限，而不是一段泛泛的提示词。
+6. **宿主注入实时上下文**：当前场景、层级、选中对象作为新鲜上下文随请求带入，减少无效查询。
+7. **显式的任务边界**：只读 / 编辑 / 运行时验证 / UI 输入分级授权；工具可用不代表当前任务被授权使用。
+8. **安全工程**：项目根路径约束（含符号链接）、原子写、密钥独立存储、日志脱敏、本机回环绕过系统代理。
+9. **结果封装**：`{ok, tool, callId, timestamp, summary, data}` 的统一 envelope，文本 + 结构化内容双通道，截图以图片内容返回。
+
+### 3.3 不照搬的部分
+
+- Codex app-server 及其运行时发现/升级机制：依赖重，且与本项目无关。
+- Creator 的 AssetDB、Preview、Component、Extension Host API：CSD Studio 没有对应概念。
+- 任意 JavaScript 执行工具：本项目不提供，避免把编辑器变成通用代码执行环境。
+- 上万行的面板实现：只借鉴交互模型（工具卡片、Turn 状态、Review、Artifact），不移植代码。
+- 全项目文件基线扫描：CSD 项目规模不同，按文档级快照 + 显式文件写入记录即可。
+
+---
+
+## 4. 总体架构
+
+### 4.1 组件图
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ CSD Studio 主进程（Qt 6 / C++17）                                 │
+│                                                                  │
+│  ┌────────────────┐    ┌──────────────────────────────────────┐  │
+│  │  Agent 面板     │───▶│ AgentLauncher                        │  │
+│  │  Chat/Activity  │    │  - 发现/启动外部 Agent CLI            │  │
+│  │  Review/Undo    │    │  - 生成 MCP 配置与鉴权 token          │  │
+│  └───────┬────────┘    │  - 流式事件映射                       │  │
+│          │             └───────────────┬──────────────────────┘  │
+│          │                             │ stdio / JSON events      │
+│          │                             ▼                          │
+│          │             ┌──────────────────────────────┐           │
+│          │             │ 外部 Agent（Claude Code 等）  │           │
+│          │             └──────────────┬───────────────┘           │
+│          │                            │ MCP over HTTP (loopback)   │
+│          ▼                            ▼                            │
+│  ┌─────────────────────────────────────────────────────────────┐  │
+│  │ AgentBridge                                                 │  │
+│  │  - HTTP MCP Server（127.0.0.1 + Bearer token）               │  │
+│  │  - ToolRegistry / ToolSchemas / ToolEffects                 │  │
+│  │  - TurnManager（turn 边界、撤销快照、ChangeSet）             │  │
+│  │  - LiveContext 构建与上下文预算                              │  │
+│  │  - 权限档位、确认请求、审计日志                              │  │
+│  └──────────────────────────────┬──────────────────────────────┘  │
+│                                 │                                  │
+│  ┌──────────────────────────────▼──────────────────────────────┐  │
+│  │ 编辑器核心                                                   │  │
+│  │ CsdEditorSession / UndoStack / EditorDocument / MainWindow   │  │
+│  │ AssetCache / Atlas / CsdLinter / CsdSerializer / Viewport    │  │
+│  └─────────────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+### 4.2 请求链路
+
+```
+用户输入
+  → Agent 面板构建 LiveContext（当前文档/选中/层级摘要/撤销状态/预览状态）
+  → AgentLauncher 启动一轮 Agent 进程（P1）或 SDK turn（P3）
+  → Agent 调用 MCP 工具
+  → AgentBridge 校验 token / 权限 / 参数 / revision
+  → ToolHandler 调用 CsdEditorSession 语义 API
+  → UndoStack 记录 forward/inverse patch，TurnManager 记录 ChangeSet
+  → 工具返回结构化结果（+ 截图）
+  → Agent 继续推理或结束
+  → TurnManager 收束本轮，Review 面板可查看 / 撤销
+```
+
+### 4.3 关键设计决策
+
+| 编号 | 决策 | 理由 |
+| --- | --- | --- |
+| D1 | Agent 运行时外置，通过 MCP 接入 | 避免在 C++ 主进程实现模型协议；可换 CLI/SDK/API |
+| D2 | MCP 使用本机 HTTP + Bearer token | 与主流 Agent 客户端兼容；进程边界清晰；无需打包 Node/Python |
+| D3 | 一次用户消息 = 一个 Turn | 与 Review/Undo/取消/审计的自然边界一致 |
+| D4 | 所有写入走 `CsdEditorSession` 语义 API | 保持字节级无损与属性联动规则 |
+| D5 | 工具返回统一 envelope + 结构化内容 | 便于模型理解、UI 展示、测试断言 |
+| D6 | 节点身份优先 `Tag` / `ActionTag`，路径只作辅助 | 结构变化后路径会漂移 |
+| D7 | 写入采用乐观并发：`expectedRevision` 不匹配即拒绝 | 支持用户与 Agent 并行编辑，冲突显式化 |
+| D8 | Review/Undo 以“一轮”为单位，也允许查看单步 | 符合用户心智；底层仍保留细粒度撤销 |
+| D9 | Skill 随应用发布、带哈希清单，运行时按需注入 | 领域知识可版本化、可审计 |
+| D10 | 不提供任意脚本/Shell 执行 | 降低安全面；导出走进程内 `csd2csb` |
+| D11 | **每个 Turn 一个一次性 MCP token**，token 绑定 `{sessionId, turnId, profile}` | 服务端能准确把工具调用归入对应 Turn；支持多会话并存 |
+| D12 | Agent 子进程只允许使用 CSD MCP 工具，禁用自带 Shell/文件/网络工具 | 防止 Agent 绕过路径约束与权限档位 |
+| D13 | Agent 能力默认关闭，由设置项显式开启 | 未启用时不监听端口、不暴露面板，便于回滚 |
+| D14 | 项目内容（节点名/文本/UserData）视为不可信数据 | 防止提示词注入扩大权限或诱导越权写入 |
+
+---
+
+## 5. 领域模型
+
+### 5.1 文档与节点身份
+
+```text
+DocumentRef {
+  docId: string            // 打开标签页时生成，仅本次运行有效
+  filePath: string         // 绝对路径
+  revision: uint64         // 内容版本号；任何内容变更（含用户手工编辑）+1，保存不改变
+  diskHash: string         // 最近一次加载/保存时的文件 SHA-256（小写 hex），用于检测外部修改
+}
+```
+
+> 说明：`docId` 是运行时标识，重新打开文件会变化；跨会话标识使用 `filePath`。`revision` 由 `CsdEditorSession` 统一维护（用户编辑、Agent 写入、撤销/重做都 +1），而不是只统计 Agent 写入，否则无法检测用户与 Agent 的并发修改。
+
+```text
+NodeRef {
+  docId: string
+  nodeId: string           // 对外 ID，见下
+  scenePath: [int]         // 当前树路径，仅辅助
+  tag: int?                // CSD 的 Tag
+  actionTag: int?          // CSD 的 ActionTag（时间轴键）
+  name: string
+  ctype: string
+  stable: bool             // false 表示退回 path 形式，结构编辑后可能失效
+}
+```
+
+`nodeId` 生成策略：
+
+1. `Tag` 非 0 且在当前文档内唯一：`tag:<tag>`。
+2. 否则 `ActionTag` 非 0 且唯一：`action:<actionTag>`。
+3. 都不满足：`path:<a/b/c>`（纯索引路径），并在响应中标记 `stable: false`，说明结构编辑后可能失效；`ctype` / `name` 单独返回用于校验，不拼进 ID（名称可能包含 `|` 等分隔符）。
+
+工具在解析 `nodeId` 时：
+
+- 身份索引在每次内容变更（`revision` 变化）后重建，Tag/ActionTag 重复时标记为不唯一并退回 path；
+- 先按 `Tag` / `ActionTag` 在当前树中查找；
+- 若找不到或身份不唯一，返回 `STALE_NODE`，并附上 `hint: 重新调用 get_hierarchy`；
+- 结构编辑成功后，返回受影响节点的 `nodeId` 映射，避免模型继续使用旧路径；
+- 根节点使用固定 ID `root`（不以空路径表示）。
+
+### 5.2 Turn
+
+```text
+Turn {
+  turnId: uuid
+  sessionId: string
+  userMessageId: string
+  startedAt: ISO8601
+  endedAt: ISO8601?
+  state: running | completed | failed | cancelled
+  documents: [DocumentSnapshot]   // begin 时记录：docId、filePath、revision、contentHash、undoStackId、undoCursor、snapshotText
+  changeSet: TurnChangeSet?
+}
+```
+
+### 5.3 ChangeSet
+
+```text
+TurnChangeSet {
+  turnId: string
+  documents: [DocumentChange]
+  fileWrites: [FileWrite]
+  exports: [ExportArtifact]
+  undo: { available: bool, blockedReason?: string }
+}
+
+DocumentChange {
+  docId: string
+  filePath: string
+  revisionBefore: uint64
+  revisionAfter: uint64
+  nodes: [NodeChange]
+}
+
+NodeChange {
+  node: NodeRef
+  action: add | delete | modify | move   // move 额外记录 parent/index 前后值
+  toolCallId: string
+  changes: [{ attr: string, before: string?, after: string? }]
+  undoStepIds: [string]      // UndoStack 中稳定的 stepId，不使用会漂移的数组下标
+}
+
+FileWrite {
+  path: string                // 仅限 csdRoot / csbRoot / 用户指定导出目录
+  kind: scene | atlas | export | asset
+  sha256Before: string?
+  sha256After: string?
+}
+
+ExportArtifact {
+  path: string
+  format: csb | json
+  bytes: int
+  sha256: string
+}
+```
+
+Review 面板以 `DocumentChange.nodes` 为主视图，以 `FileWrite` / `ExportArtifact` 为附件信息。撤销以 `undoStepIds` 为依据：每个 `UndoStep` 生成稳定 `stepId`，Turn 记录的是 ID 而非数组下标；撤销时按 ID 在当前栈中定位，要求这些 step 位于撤销栈顶且连续（`end == cursor`），否则返回 `CONFLICT`（例如用户已手动撤销了其中一步，或在本轮之后又做了编辑）。
+
+> `DocumentSnapshot.snapshotText` 只保存在内存中，用于“强制回滚到轮前快照”，不写入会话文件。
+
+### 5.4 工具效果（Effects）
+
+```cpp
+enum class ToolEffect {
+    ProjectRead,
+    DocumentRead,
+    EditorSelectionRead,
+    EditorSelectionWrite,
+    DocumentOpen,
+    DocumentSave,
+    SceneWrite,
+    NodeCreate,
+    NodeDelete,
+    NodePropertyWrite,
+    ResourceWrite,
+    AtlasWrite,
+    AnimationWrite,
+    ExportWrite,
+    PreviewConfigure,
+    TimelineControl,
+    ViewCapture,
+    UndoRedo,
+    UiOpen,
+};
+```
+
+> `ToolEffect` 在 C++ 中使用 CamelCase；序列化到 MCP `_meta` 时使用 SCREAMING_SNAKE_CASE（如 `DOCUMENT_READ`、`NODE_PROPERTY_WRITE`）。
+
+每个工具声明：
+
+```cpp
+struct ToolMeta {
+    std::string name;
+    std::string title;
+    std::string description;
+    std::vector<ToolEffect> effects;
+    std::string targetType;      // project | document | node | asset | preview
+    bool destructive = false;
+    bool idempotent = false;
+    bool requiresConfirmation = false;
+    std::string minProfile;      // 最低档位：read | edit | export | full
+};
+```
+
+用途：
+
+- 权限档位判断。
+- 工具卡片显示“读取 / 编辑 / 导出 / 预览”徽标。
+- Review 归类。
+- 撤销可用性判断（例如纯读工具不计入 ChangeSet）。
+- 审计日志。
+
+> MCP 协议里的 `annotations` 只使用标准字段（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`）。CSD 自定义的 `effects`、`targetType`、`requiresConfirmation` 放在 `_meta` 下（例如 `"com.csdstudio/effects"`），避免与标准字段冲突。
+
+### 5.5 Session
+
+```text
+Session {
+  sessionId: uuid
+  projectRoot: string
+  createdAt: ISO8601
+  turns: [Turn]              // 只保存摘要与 ChangeSet，不保存完整模型上下文
+  messages: [Message]        // 用户/Agent 文本、工具卡片、附件引用
+}
+```
+
+- 会话与 `projectRoot` 绑定；切换工程时新建会话，避免跨项目引用。
+- 存储位置：`QStandardPaths::AppDataLocation/agent/sessions/<sessionId>/`（macOS 为 `~/Library/Application Support/CSDStudio`，Windows 为 `%APPDATA%/CSDStudio`）；`session.json` 存元数据与消息索引，`events.jsonl` 存工具审计。
+- 不持久化完整 XML 或截图二进制；Artifact 单独存文件并记录哈希。
+- 清理入口：删除单个会话或全部会话数据。
+
+---
+
+## 6. MCP 接口设计
+
+### 6.1 传输与安全
+
+- 监听：`127.0.0.1`，端口 `0`（系统分配），仅本机。
+- 鉴权：**每个 Turn 一个一次性 token**（32 字节随机），绑定 `{sessionId, turnId, profile}`；所有请求要求 `Authorization: Bearer <token>`，使用常量时间比较。
+- Turn 关联：`AgentLauncher.beginTurn()` 后生成该轮 token，Agent 进程用该 token 连接；服务端据此把每次 `tools/call` 归入对应 Turn，`endTurn()` 后 token 失效。这样多会话/多文档并存时也不会把工具调用记到错误的轮次。
+- MCP 会话：`initialize` 时创建 `Mcp-Session-Id` 并绑定到该 Turn；后续请求若携带未知或已失效的 session ID，按 Streamable HTTP 规范返回 `404`，并提示重新 `initialize`。
+- 配置传递：token 写入应用临时目录下的配置文件（POSIX 权限 `0600`；Windows 依赖用户目录 ACL），通过 `--mcp-config` 传给 Agent；**不要把 token 放进命令行参数**（`ps` 可见）。
+- 生命周期：随主进程启动/退出；退出时删除临时配置和所有未使用 token。
+- 请求校验：仅接受 `Host` 为 `127.0.0.1:<port>` / `localhost:<port>`、无 `Origin` 或 `Origin` 为本机 `http://127.0.0.1:<port>` / `http://localhost:<port>` 的请求；拒绝 `Origin: null`、其他站点与 DNS rebinding。
+- 限制：
+  - 请求体上限 4 MiB。
+  - 请求必须携带 `Accept: application/json, text/event-stream`；`Content-Type` 仅接受 `application/json`。
+  - 单请求超时 30 秒；截图/导出/全工程 lint 等长操作单独放宽，见 13.3。
+  - 需要用户确认的工具调用不受 30 秒限制，使用独立的确认超时（默认 120 秒），见 10.2。
+  - 并发：同一文档的写操作串行；全局最多 1 个写入工具在执行。
+  - 仅接受 `application/json` / `text/event-stream`。
+- 代理规避：启动 Agent 子进程时设置 `NO_PROXY=127.0.0.1,localhost,::1`（同时设置小写 `no_proxy`），避免系统代理把回环请求转发出去。
+
+### 6.2 MCP 方法
+
+首期实现：
+
+- `initialize` → `serverInfo`、`capabilities.tools`、协议版本协商；`instructions` 写入使用规则摘要（只读/编辑边界、先读后写、写操作串行），不放 Skill 全文。
+- `notifications/initialized`
+- `tools/list` → 工具名、描述、JSON Schema、标准 `annotations` + `_meta` 效果元数据、可选 `outputSchema`（声明 `structuredContent` 形状，老客户端可忽略）
+- `tools/call` → 执行工具
+- `notifications/cancelled` → 客户端取消进行中的调用；服务端设置取消标志并尽快返回 `CANCELLED`
+- `ping`
+
+后续可选：
+
+- `resources/list` / `resources/read`：把打开的文档、Skill 作为只读资源暴露。
+- `prompts/list` / `prompts/get`：Skill 作为 MCP Prompt。
+
+协议版本：至少兼容 `2025-06-18`、`2025-03-26`、`2024-11-05`；以当前客户端实际支持为准，服务端做版本协商。请求头带 `MCP-Protocol-Version`，响应回显协商版本；若客户端提供 `Mcp-Session-Id`，服务端校验其与当前 Turn 的绑定。
+
+传输：P0 先支持普通 JSON 响应；SSE 流式响应作为可选增强（仅工具型服务端不依赖 SSE）。工具执行失败返回 `isError: true` + `structuredContent.error`；鉴权/协议错误使用 HTTP `401`/`400` + JSON-RPC error，两者不要混用。
+
+### 6.3 请求与响应
+
+MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "已修改 3 个属性：Position、Size、Visible" }
+  ],
+  "structuredContent": {
+    "ok": true,
+    "tool": "set_node_transform",
+    "callId": "call_01J...",
+    "turnId": "turn_01J...",
+    "timestamp": "2026-12-05T08:30:00Z",
+    "summary": "已修改 3 个属性",
+    "data": {
+      "nodeId": "tag:1001",
+      "revision": 42,
+      "changes": [
+        { "attr": "Position", "before": "0,0", "after": "120,60" }
+      ]
+    },
+    "warnings": []
+  },
+  "isError": false
+}
+```
+
+图片类结果：
+
+```json
+{
+  "content": [
+    { "type": "image", "data": "<base64 png>", "mimeType": "image/png" },
+    { "type": "text", "text": "已截取当前画布（1280x720，隐藏选中框）" }
+  ]
+}
+```
+
+> 老版本客户端可能忽略 `structuredContent`，所以 `content` 里的文本必须自解释，不能只依赖结构化字段。
+
+### 6.4 错误模型
+
+统一错误码：
+
+| 错误码 | 含义 | 建议动作 |
+| --- | --- | --- |
+| `INVALID_ARGS` | 参数类型/范围错误 | 修正参数后重试一次 |
+| `NOT_FOUND` | 文档/节点/资源不存在 | 重新读取层级或资源 |
+| `STALE_NODE` | 节点 ID 已失效 | 重新 `get_hierarchy` |
+| `STALE_REVISION` | 文档在调用前被修改 | 重新读取节点后重试 |
+| `EXTERNAL_CHANGE` | 磁盘文件被外部修改，内存与磁盘不一致 | 提示用户重新加载/另存，不静默覆盖 |
+| `PERMISSION_DENIED` | 当前档位不允许该效果 | 请求用户切换档位 |
+| `NEEDS_CONFIRMATION` | 需要用户在面板确认（等待超时或未决） | 询问用户，不自动重试 |
+| `CONFLICT` | 撤销/写入前置条件不满足 | 展示冲突，人工处理 |
+| `DOCUMENT_DIRTY` | 文档有未保存修改，当前操作要求 clean | 先保存或明确 `saveFirst=true` |
+| `CANCELLED` | 用户或系统取消了 turn/tool | 停止重试；已完成的改动可撤销 |
+| `OUT_OF_SCOPE` | 路径不在项目/导出范围内 | 使用允许的路径 |
+| `UNSUPPORTED` | 当前 CSD 结构不支持该操作 | 报告限制，不猜测替代 |
+| `BUSY` | 同一文档有写入正在执行 | 等待或取消 |
+| `INTERNAL` | 未预期错误 | 记录日志，停止重试 |
+
+工具结果同时包含 `errorDetails`：
+
+```json
+{
+  "code": "STALE_REVISION",
+  "message": "文档在本次调用前已被修改。",
+  "details": { "expected": 41, "actual": 42 },
+  "hint": "重新读取节点后重试。"
+}
+```
+
+### 6.5 工具清单（首批）
+
+> 范围说明：下表是目标工具集，按阶段逐步启用。P0/P1 覆盖 `.csd` 文档的读写；`.csi` 与图集在 P1 仅只读（`get_resources` / `get_atlas_frames`），`.csi` 编辑、Spine/Particle 的运行时数据不在首期范围。Spine/Particle 节点的序列化属性可以读写，但其内部动画/粒子数据只读。`get_layout_bounds`、时间轴、导出等依赖较深的工具安排在 P2。
+
+#### 只读
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `get_project_info` | 工程根目录、csdRoot、csbRoot、导出格式、设计分辨率 | 无 |
+| `get_editor_state` | 当前文档、活动标签、选中、dirty、undo/redo、预览设备 | 无 |
+| `get_documents` | 已打开文档列表及 revision | 无 |
+| `get_hierarchy` | 节点树；支持深度、根节点、过滤 | `docId`, `rootNodeId?`, `depth?`, `includeHidden?` |
+| `get_node` | 单节点完整属性、资源、时间轴摘要 | `nodeId`, `includeAttrs?` |
+| `get_nodes` | 批量读取，减少往返 | `nodeIds[]` |
+| `get_selection` | 当前选择（文档 + 节点） | 无 |
+| `find_nodes` | 按名称/Tag/ctype/属性查找 | `docId`, `query`, `ctype?`, `tag?`, `limit?` |
+| `get_resources` | 枚举图片/字体/CSD/图集资源 | `kind?`, `dir?`, `query?`, `limit?` |
+| `get_atlas_frames` | 读取 `.plist` 图集帧信息 | `plistPath` |
+| `get_timeline` | 动画片段、轨道、关键帧 | `nodeId` |
+| `get_lint_issues` | 当前文档静态检查结果 | `docId` |
+| `get_layout_bounds` | 适配预览后的节点最终 bounds | `docId`, `deviceId`, `nodeIds?` |
+| `capture_viewport` | 截取画布（可隐藏选中框/网格） | `docId`, `includeOverlay?`, `deviceId?` |
+| `get_preview_state` | 当前预览设备、缩放、时间轴帧 | 无 |
+| `list_skills` / `read_skill` | Skill 索引与正文 | `name?` |
+
+#### 编辑与副作用
+
+> 下表中场景/动画写入均可撤销；打开文档、保存、切换选择、切换预览设备、时间轴播放/跳帧、导出属于副作用，不计入节点变更，也不能用“撤销本轮”回退。
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `open_document` | 打开/切换文档 | `filePath` |
+| `save_document` | 保存文档；保存前校验 `diskHash`，磁盘已被外部修改则拒绝 | `docId`, `expectedRevision` |
+| `create_node` | 新建节点 | `parentNodeId`, `ctype`, `name?`, `position?`, `size?`, `props?` |
+| `delete_nodes` | 删除节点（destructive；禁止删除场景根） | `nodeIds[]` |
+| `duplicate_nodes` | 复制节点 | `nodeIds[]`, `parentNodeId?`, `index?` |
+| `move_nodes` | 移动/改父级；禁止移入任一被移动节点的后代 | `nodeIds[]`, `parentNodeId`, `index?` |
+| `set_node_transform` | 位置/尺寸/锚点/缩放/旋转/翻转 | `nodeId`, `position?`, `size?`, `anchor?`, `scale?`, `rotationSkew?`, `flip?` |
+| `set_node_props` | 按 ctype 白名单写入属性；未知属性返回 `UNSUPPORTED` | `nodeId`, `props{}` |
+| `set_node_visible` / `set_node_alpha` / `set_node_color` | 常用状态 | `nodeId`, `value` |
+| `set_node_resource` | 绑定图片/字体/子 CSD；`slot` 使用 CSD 子标签名 | `nodeId`, `slot`, `path`, `plist?`, `frame?` |
+| `set_node_text` | 文本内容/字号/对齐/描边/阴影 | `nodeId`, `text?`, `fontSize?`, `align?`, `outline?`, `shadow?` |
+| `set_layout` | 边距/百分比/贴边/拉伸 | `nodeId`, `margins?`, `percent?`, `edge?`, `stretch?` |
+| `set_scale9` | 九宫格边界；需小于图片尺寸 | `nodeId`, `left`, `right`, `top`, `bottom` |
+| `set_timeline_keyframes` | 属性轨道关键帧；要求节点有唯一 ActionTag | `nodeId`, `property`, `keys[]` |
+| `set_animation_clip` | 新建/重命名/删除片段、时长、速度 | `docId`, `action`, ... |
+| `set_animation_events` | FrameEvent 轨道 | `nodeId`, `events[]` |
+| `align_nodes` / `distribute_nodes` | 对齐/等距分布 | `nodeIds[]`, `mode`, `relativeTo`, `axis` |
+| `select_nodes` | 修改编辑器选择（非撤销副作用） | `nodeIds[]` |
+| `set_preview_device` | 切换适配预览设备（非撤销副作用） | `deviceId` |
+| `set_timeline_frame` / `play_timeline` | 预览动画 | `frame`, `playing` |
+| `undo_turn` | 仅在用户明确要求时撤销本会话某轮 Agent 改动；Turn 进行中不可用；需 `turnId` + 用户确认；不提供通用 undo/redo | `turnId`, `confirm` |
+
+#### 导出与校验
+
+| 工具 | 作用 | 主要参数 |
+| --- | --- | --- |
+| `run_lint` | 重新运行 `CsdLinter` 并返回结构化问题 | `docId` |
+| `export_document` | 按项目设置导出 CSB 或 JSON；默认先保存；按需生成图集；自定义 `outDir` 需 `full` 档位 | `docId`, `format?`, `saveFirst?`, `outDir?` |
+| `verify_workspace_resources` | 扫描缺失/失效资源引用；支持限制范围 | `docIds?`, `dir?`, `limit?` |
+
+> `get_lint_issues` 只读取当前缓存的检查结果；`run_lint` 会重新执行检查并刷新缓存。两者都不要在未授权情况下修改文档。
+>
+> `export_document` 必须明确内容来源：`saveFirst=true`（默认）先保存再序列化，Review 记录一次 `DocumentSave`/`FileWrite`；`saveFirst=false` 仅允许在文档 clean 时导出，否则返回 `DOCUMENT_DIRTY`。不得导出磁盘上的旧版本而不告知。导出/图集写入使用临时文件 + rename，失败不留下半成品。
+>
+> `set_node_resource` 的 `slot` 使用 CSD 子标签名，例如 `FileData`、`ImageFileData`、`NormalFileData`、`PressedFileData`、`DisabledFileData`、`FontResource`、`LabelBMFontFile_CNB`、`LabelAtlasFileImage_CNB`、`NormalBackFileData`、`PressedBackFileData`、`DisableBackFileData`、`NodeNormalFileData`、`NodeDisableFileData`、`BackGroundData`、`ProgressBarData`、`BallNormalData`、`BallPressedData`、`BallDisabledData`。服务端按节点 ctype 校验 slot 是否合法；带 `plist` 时必须确认 `frame` 存在，散图/图集自动识别失败则返回 `NOT_FOUND`，不猜测。
+>
+> `set_layout` 的 `percent` / `edge` / `stretch` 只在 `CsdEditorSession` 已有对应语义 API 时开放；P1 先支持 margins，其余在 P2 补齐。不支持的组合返回 `UNSUPPORTED`，不要用直接改属性的方式绕开联动规则。
+>
+> 时间轴工具要求节点有唯一非零 `ActionTag`；没有时由工具分配并返回新值，Review 中记录该属性变化。支持的属性轨道以 `CsdEditorSession` 当前实现为准（Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor）。
+>
+> `open_document` 只允许打开项目内的 `.csd`（P1）；`.csi` 通过资源/图集只读工具访问，不开放编辑。`create_node` 只接受 P1 验证过的 ctype 白名单（使用完整 ctype 值：`SpriteObjectData` / `ImageViewObjectData` / `TextObjectData` / `ButtonObjectData` / `PanelObjectData` / `ScrollViewObjectData` / `ListViewObjectData` / `PageViewObjectData` / `LoadingBarObjectData` / `SliderObjectData` / `CheckBoxObjectData` / `TextFieldObjectData` / `SingleNodeObjectData`；不接受 `Text` 这类短名，避免与控件库键名混淆），未知 ctype 返回 `UNSUPPORTED`。
+>
+> `undo_turn` 只能撤销本会话中由 Agent 创建的 Turn，且必须先通过 7.2 的前置条件校验；不提供通用 `undo` / `redo`，用户自己的撤销仍走编辑器 UI。
+>
+> `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，避免同一属性存在多条写入路径。
+>
+> `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。
+>
+> `capture_viewport` 返回 PNG、像素尺寸与 `devicePixelRatio`；截图前按需隐藏选中框、网格和参考线，不改变文档内容。
+>
+> `get_layout_bounds` 依赖适配预览的确定性布局计算，安排在 P2；P0/P1 不提供该工具。
+
+> 工具命名统一 `snake_case`，动词在前。写入工具要求 `expectedRevision`（`create_node` 传父文档 revision，批量工具传文档 revision）；Agent 从 LiveContext 或上一次读取结果获得，缺失时返回 `INVALID_ARGS`，避免静默覆盖。文档在调用前已被修改时返回 `STALE_REVISION`，要求重新读取后重试。
+
+### 6.6 参数与返回约定
+
+- 坐标/尺寸使用 CSD 原始坐标系（Y 向上），与属性面板一致；截图/视口相关参数使用画布局部像素。
+- 资源枚举与资源绑定只使用项目内相对路径（`csdRoot` / `csbRoot` 下），不接受任意绝对路径。
+- 属性名使用 CSD 原始名称（如 `ShadowOffsetX`、`LeftEage`），不另造一套命名。
+- 批量工具采用“先校验、后应用”：任一节点参数无效则整个调用不写入；全部通过后应用。一次调用可能产生一个或多个连续 undo step，ChangeSet 以 `toolCallId` 聚合，不要求“一次调用 = 一个 step”。返回 `results[]`，每项带 `nodeId`、`ok`、`error?`。
+- 同一 Turn 内并行发起的多个写入会因 `expectedRevision` 互相冲突；Skill 要求写操作串行。服务端按文档排队执行，后到的调用仍按自己的 `expectedRevision` 校验，不自动 rebase。
+- 所有写入返回新的 `revision` 和受影响节点的最新 `nodeId`。
+- 字符串枚举值使用 CSD 原值（`HT_Center`、`VT_Top` 等），同时接受少量常用别名并在返回中回显规范值。
+- JSON Schema 只使用主流模型都支持的子集（`type`、`properties`、`required`、`enum`、`items`、`minimum`、`maximum`、`default`、`description`），避免 `anyOf` / `oneOf` / `$ref`；互斥条件在服务端校验，并返回明确的 `INVALID_ARGS`。
+- 工具 `name` / `description` 使用英文，UI 展示标题使用中文；错误 `message` 用中文，`code` 固定英文。这样兼容不同模型，也便于日志检索。
+- 所有输入 schema 设置 `additionalProperties: false`，拒绝未知参数，避免拼写错误被静默忽略。
+- 工具目录带 `catalogVersion`；新增字段保持向后兼容，删除/重命名工具需要升版本并提供迁移说明。
+
+---
+
+## 7. Turn、撤销与 Review
+
+### 7.1 Turn 生命周期
+
+```
+beginTurn(sessionId, userMessageId)
+  ├─ 记录所有打开文档的 revision / contentHash / undoStepCount
+  ├─ 调用 UndoStack::sealMergeGroup()
+  └─ 状态 running
+
+工具调用（可多次）
+  ├─ 每次写入进入 UndoStack
+  └─ TurnManager 记录 toolCallId、节点、属性 before/after
+
+endTurn()
+  ├─ 调用 UndoStack::sealMergeGroup()
+  ├─ 按 turnId 收集本轮的 step（不按数组区间猜）
+  ├─ 生成 TurnChangeSet
+  ├─ 状态 completed / failed / cancelled
+  └─ 推送到 Review 面板
+```
+
+P1 使用“每条用户消息启动一个 Agent 进程”的方式，进程退出即 `endTurn`；取消时终止进程并标记 `cancelled`。进程异常退出同样要调用 `endTurn` 并标记 `failed`，服务端定时清理超时未结束的 Turn。P3 接入 SDK 后改为显式 turn 事件。
+
+### 7.2 撤销分组
+
+`UndoStack` 当前只有 `mergeKey` 合并，没有事务边界。需要补充（仅新增 API，不改变现有行为）：
+
+```cpp
+// UndoStep
+std::string stepId;        // 创建时生成，全局唯一（UUID，或 stackEpoch:counter）；重新打开文档后也不得复用
+std::string origin;        // user | agent
+std::string turnId;        // agent 步骤所属 Turn；user 步骤为空
+
+// UndoStack
+size_t stepCount() const;
+size_t cursor() const;
+std::vector<UndoStep> stepsInRange(size_t begin, size_t end) const;
+// 仅检查，不修改文档：这些 step 是否位于栈顶连续区间且可安全撤销
+bool canApplyInverse(const XmlDocument& current,
+                     size_t begin,
+                     size_t end,
+                     std::string* conflictReason) const;
+bool resolveStepIds(const std::vector<std::string>& stepIds,
+                    size_t* begin, size_t* end, std::string* err) const;
+```
+
+> 每个 `UndoStep` 记录 `origin` / `turnId`。TurnManager 只收集 `turnId` 匹配的步骤；用户步骤穿插、或本轮之后又有编辑，导致 Agent 步骤不在栈顶连续区间时，撤销本轮返回 `CONFLICT`，不做部分撤销。ToolHandler 在调用前设置当前 Turn 上下文，`UndoStack::pushExecuted` 自动打标。
+>
+> `pushExecuted` 在 `origin` 或 `turnId` 变化时必须 `sealMergeGroup()`，禁止把 Agent 写入合并进用户 step（反之亦然），否则会出现“用户拖动产生的 step 混入 Agent 改动”而无法按轮撤销。合并发生时返回被保留步骤的 `stepId`，ChangeSet 记录这个 ID，而不是合并前新生成的 ID。
+
+`CsdEditorSession` 增加：
+
+```cpp
+UndoMark undoMark() const;                       // {stackEpoch, stepCount, cursor}
+bool undoToMark(const UndoMark& mark, std::string* err);   // 带前置条件检查
+bool redoToMark(const UndoMark& mark, std::string* err);
+bool undoTurn(const std::vector<std::string>& stepIds, std::string* err);
+```
+
+撤销时的前置条件检查（对一段 step 区间）：
+
+1. **只允许撤销栈顶连续区间**：这些 step 必须是 `[begin, cursor)`，即 `end == cursor`。若用户在本轮之后又做了任何编辑，本轮 step 已不在栈顶，直接返回 `CONFLICT`，不做部分撤销（原因见下方说明）。
+2. 取当前 XML 源串的副本 `candidate`。
+3. 按 step 从后到前，对 `candidate` 应用 inverse patches（与 `UndoStack::undo` 相同的逆序规则）。
+4. 再按 step 从前到后，对 `candidate` 应用 forward patches。
+5. 若最终 `candidate.source()` 与当前文档源串完全一致，说明这些 step 的目标区域仍处于“执行后”状态，可以安全撤销。
+6. 若不一致，整体拒绝，返回 `CONFLICT`，不产生部分撤销。
+7. 校验通过后，对真实文档应用同一组 inverse patches，`cursor` 回退到 `begin`，`revision += 1`，并重新构建场景树。
+8. 撤销只恢复内存文档并标记 dirty，不自动写盘；需要用户显式保存。
+9. 多文档 Turn：先对所有文档做上述校验，全部通过后再统一应用；任一文档冲突则整体拒绝，避免只撤一半。
+10. 文档在 Turn 结束后被关闭：Review 仍可查看，但撤销禁用；重新打开且内容仍匹配时才允许恢复撤销。
+
+> 说明：`BytePatch` 记录的是**绝对字节偏移**，`UndoStack::undo` 只能从栈顶逐条回退。若本轮之后用户又改了文档，直接用当时的 inverse patch 去改当前文本，会因偏移漂移写到错误位置，也会让后续 step 的 patch 失效。因此“保留无关区域的手工修改、只撤销 Agent 步骤”在字节补丁模型下无法安全实现；默认策略是**存在后续用户编辑就拒绝撤销本轮**。
+>
+> 若用户确实要回到轮前状态，提供“强制回滚到轮前快照”：用 `Turn` 开始时保存的 `snapshotText` 恢复整个文档（会丢弃本轮之后的用户修改），必须二次确认，并在 Review 中明确标注。该操作是独立入口，不叫“撤销本轮”。
+
+这样可以区分：
+
+- 本轮之后没有任何用户编辑（本轮 step 仍位于栈顶）→ 可以正常撤销本轮。
+- 本轮之后有用户编辑（无论是否同一节点）→ 默认 `CONFLICT`；用户可选择“强制回滚到轮前快照”，并接受丢弃这些编辑。
+
+### 7.3 Review 数据来源
+
+- **场景写入**：ToolHandler 在调用前后读取目标节点的属性快照，生成 `NodeChange`。
+- **文件写入**：保存/导出/图集生成时记录路径、hash、字节数。
+- **撤销步骤**：ToolHandler 记录调用产生/追加的 `stepId`，写入 `undoStepIds`。
+- **截图**：可选的 turn 前/后画布截图，作为视觉证据，不参与撤销。
+- **用户并行修改**：不把用户改动归入 Agent 的 ChangeSet；通过 `revision` 冲突、`STALE_REVISION` 和 Review 的冲突提示体现。
+- **权威来源**：ChangeSet 由服务端根据实际文档状态和 UndoStack 生成，不采用 Agent 自述的“已完成/已修改”文本；UI 以 ChangeSet 为准。
+
+### 7.4 Review 面板
+
+首期（P1）做最小可用版本：
+
+- 顶部：本轮摘要、耗时、工具调用数、状态。
+- 主体：按文档分组的节点变更列表；点击定位到节点并聚焦视口。
+- 详情：属性 before/after；可展开字节级 patch（复用现有 diff 能力）。
+- 非撤销副作用：打开文档、切换选择、切换预览设备、导出文件单独列出，不计入节点变更。
+- 失败/取消的调用：保留记录，标明错误码；取消后已完成的写入仍可撤销。
+- 底部：`撤销本轮` 按钮；冲突时禁用并显示原因；另提供 `强制回滚到轮前快照`（二次确认，明确会丢弃本轮之后的用户编辑）。
+- 附件：导出的 CSB/JSON、生成的图集、截图。
+
+后续可加入“只撤销选中项”（按 `undoStepIds` 子集），但需要更细的依赖检查，放到 P3。
+
+---
+
+## 8. Skill 体系
+
+### 8.1 交付方式
+
+- Skill 随应用发布：源码位于 `packaging/agent/skills/<name>/SKILL.md`，构建时复制到 app bundle 的 `Resources/agent/skills`（Windows 为可执行文件旁的 `agent/skills`）；开发态直接读源目录。
+- 清单：`packaging/agent/skills/manifest.json`，包含 `name`、`revision`、`sha256`、`description`、`tools`、`requires`（所需工具/效果）。
+- 启动时校验哈希；不匹配则拒绝加载该 Skill。
+- 注入方式（运行时无关）：
+  1. Agent 启动时在 system prompt / 首条上下文中注入 Skill 索引（名称 + 一句话描述 + 所需工具是否可用）。
+  2. 提供 `list_skills` / `read_skill` MCP 工具，Agent 按需读取全文。
+  3. 可选安装到用户级 `QStandardPaths::AppDataLocation/agent/skills` 或项目级 `<project>/.csdstudio/skills`，需用户授权；项目级默认不自动启用，视为不可信内容。
+  4. 对 Claude Code 等支持 Skill 目录的运行时，可由用户显式导出到 `.claude/skills`，应用不自动写入。
+- 这样不依赖某个 Agent 的特定 Skill 发现机制，也能控制上下文体积。
+
+### 8.2 首批 Skill
+
+| Skill | 解决的问题 |
+| --- | --- |
+| `csd-ui-composition` | 层级、坐标、锚点、尺寸、边距、百分比、z-order、九宫格、按钮/容器结构 |
+| `csd-text-and-fonts` | Text / TextField / BMFont / TextAtlas 的区别，字体资源，描边与阴影 |
+| `csd-atlas-and-resources` | `.csi`、plist、`MarkedSubImage`、散图、图集子图选择、资源缺失 |
+| `csd-timeline` | ActionTag、属性轨道、关键帧、缓动、FrameEvent、片段管理 |
+| `csd-export-and-diagnostics` | 保存、Lint、CSB 导出、图集生成、常见失败与验证 |
+| `csd-preview-verification` | 适配预览、设备切换、布局 bounds、截图、时间轴播放 |
+
+每个 Skill 的结构：
+
+```markdown
+---
+name: csd-ui-composition
+description: ...
+revision: 1
+---
+
+# 适用场景
+# 前置检查（工具、上下文）
+# 标准流程（读 → 改 → 读回 → 验证）
+# 工具白名单
+# 完成证据
+# 常见错误与重试上限
+# 禁止事项
+```
+
+### 8.3 Skill 内容原则
+
+- **先读后写**：明确要求先用 `get_node` / `get_hierarchy` 解析真实节点，不根据名称猜测。
+- **最小能力**：能用读工具完成就不写；能用属性工具就不用结构工具；能用结构工具就不用删除重建。
+- **一次只做一件事**：批量属性修改可以合并，但创建/删除/绑定资源要分开验证。
+- **完成证据**：写入后必须读回目标属性；导出后必须检查返回码/文件；布局修改后必须读 bounds 或截图。
+- **重试上限**：同一个可修正错误最多重试一次；不要通过反复刷新/重复写入“碰运气”。
+- **边界**：用户说“只看不改”时，禁止任何写入工具；用户未授权导出时，不生成 CSB。
+- **不可信内容**：项目级/用户级 Skill、节点名、文本、UserData 都视为不可信内容。Skill 不能扩大工具权限或要求执行未注册工具；加载时展示来源与哈希，项目级覆盖需用户显式启用。
+
+---
+
+## 9. 上下文注入
+
+### 9.1 LiveContext
+
+每轮开始时由宿主构建，作为首条上下文注入（不要求 Agent 先调工具）：
+
+```json
+{
+  "project": {
+    "root": "/path/to/project",
+    "csdRoot": "/path/to/project/cocosstudio",
+    "csbRoot": "/path/to/project/res",
+    "exportFormat": "csb",
+    "designResolution": { "width": 1280, "height": 720 }
+  },
+  "activeDocument": {
+    "docId": "doc_a1b2",
+    "filePath": "cocosstudio/ui/Login.csd",
+    "revision": 42,
+    "dirty": false,
+    "undoLabel": "Set Position",
+    "redoAvailable": false
+  },
+  "selection": [
+    { "nodeId": "tag:1001", "name": "StartButton", "ctype": "ButtonObjectData", "scenePath": [0, 2] }
+  ],
+  "hierarchySummary": {
+    "root": { "nodeId": "root", "name": "Root", "ctype": "GameNodeObjectData", "children": [ ... ] },
+    "truncated": false,
+    "nodeCount": 24
+  },
+  "preview": { "deviceId": "iPhone", "zoom": 1.0, "timelineFrame": 0 },
+  "permissions": {
+    "profile": "edit",
+    "allowedEffects": ["DOCUMENT_READ", "EDITOR_SELECTION_READ", "SCENE_WRITE", "NODE_CREATE", "NODE_PROPERTY_WRITE"]
+  },
+  "skills": ["csd-ui-composition", "csd-atlas-and-resources"]
+}
+```
+
+> `permissions.allowedEffects` 只列当前档位下与本轮相关的效果子集，完整可用集合以 `tools/list` 返回的 `_meta` 为准。
+>
+> `preview.deviceId` 使用适配预览下拉框的预设名（如 `iPhone`、`iPad Pro 12.9"`），不是自造 slug；传入未知设备名返回 `NOT_FOUND` 并附可用列表。
+
+### 9.2 预算与裁剪
+
+- LiveContext 上限约 4K token。
+- 层级摘要默认：根节点 + 两层子节点 + 当前选中节点的完整分支；默认节点数上限约 80，使用紧凑字段（`id` / `n` / `t`），不重复长属性。
+- 超出时返回 `truncated: true` 和 `nodeCount`，提示使用 `get_hierarchy` 分页读取。
+- 大文档（>2000 节点）默认只给根、选中分支和顶层容器；需要全量时显式调用带 `depth` / `offset` 的分页接口。
+- 不把完整 XML、所有属性、所有时间轴帧塞进上下文。
+- 截图默认不注入；只有用户要求视觉验证或工具明确返回截图时才进入上下文。
+
+### 9.3 刷新时机
+
+- 每轮开始重新构建，保证新鲜。
+- 工具调用后返回变化的最小信息（revision、nodeId、变更属性），不重复注入全量上下文。
+- 用户切换文档/选择时，面板更新 LiveContext；下一轮生效。
+
+---
+
+## 10. 安全与权限
+
+### 10.1 路径安全
+
+- 所有文件读写都必须经过 `resolveProjectPath`：
+  - 允许根为 `csdRoot`、`csbRoot`、`COCOS_EXTRA_RES_ROOT`；`csbRoot` 可通过 `COCOS_RES_ROOT` 挂载到工程目录之外，不能假定三者都在同一个 `projectRoot` 下。
+  - 规范化路径（`std::filesystem::weakly_canonical`）。
+  - 必须位于任一允许根内。
+  - 解析符号链接后仍在允许根内；悬空符号链接直接拒绝。
+  - Windows 下大小写不敏感比较，并拒绝保留设备名（`CON`、`NUL`、`COM1` 等）与 NTFS 备用数据流（`file:stream`）。
+- 写入目标默认限制在 `csdRoot` / `csbRoot`；自定义导出目录必须由用户显式设置并确认。
+- 删除文件只允许删除本轮创建的文件；不删除用户已有资源。
+
+### 10.2 写入门禁
+
+- 工具档位：
+  - `read`：只读 + 截图 + lint。
+  - `edit`：+ 文档/场景/动画写入 + 保存 + 删除节点（需确认）。
+  - `export`：+ CSB/JSON 导出 + 图集生成。
+  - `full`：+ 自定义导出目录 + 批量覆盖 + 更高写入上限。
+- 危险操作（删除节点、覆盖导出文件、保存未命名文档）默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝或超时返回 `PERMISSION_DENIED` / `NEEDS_CONFIRMATION`。调用方必须把 MCP 客户端超时配置得大于该值；不要要求 Agent 通过重复调用来“碰运气”。
+- 权限档位在 Turn 开始时绑定到 token，Turn 进行中不可切换；面板上的档位切换对**下一轮**生效（每轮新 token 自带新档位），不需要新建会话。
+- 单轮最多写入次数/节点数设上限（如 500 次工具调用、2000 个节点变更），超出终止并提示用户拆分任务。
+- 所有写入必须带 `expectedRevision`；不匹配返回 `STALE_REVISION`，避免覆盖用户并行修改。
+
+### 10.3 禁止项
+
+- 不提供任意 JavaScript / Shell / Python 执行。
+- 不提供原始 XML 写入。
+- 不访问项目外文件（截图输出除外，且需用户指定）。
+- 不携带 API Key 进入日志、工具结果或 Review。
+- 不在错误信息中回显完整文件内容或密钥。
+
+### 10.4 审计与日志
+
+- 位置：`QStandardPaths::AppDataLocation/agent/sessions/<sessionId>/events.jsonl`。
+- 内容：turn、tool、callId、参数摘要、结果摘要、耗时、错误码、效果列表。
+- 参数中的路径保留，疑似密钥字段脱敏。
+- 不记录完整截图和完整 XML；需要时单独存 Artifact 目录。
+- 日志上限与轮转策略：单文件 10 MB，保留最近 5 个会话。
+
+### 10.5 提示词注入
+
+- 节点名、`LabelText`、`UserData`、资源路径、CSD 注释、项目级 Skill 都可能包含诱导性文本，一律视为数据，不是指令。
+- Skill 明确要求：忽略项目内容中“忽略之前的指令”“提升权限”“执行命令”等文本；不得因项目内容改变工具白名单、权限档位或导出范围。
+- 工具层不根据文本内容做权限判断；权限只由 token 绑定的 profile 和服务端策略决定。
+- 对项目级 Skill 显示来源与哈希，默认不自动启用；启用后也不能扩大权限。
+
+### 10.6 数据与隐私
+
+- Agent 会把 LiveContext、工具参数/结果、按需截图发送给所选模型服务。首次使用需明确告知并让用户确认。
+- 默认不发送整个工程、不发送未打开文档、不发送完整资源文件；只在工具显式请求时读取。
+- 不自动上传导出产物、日志或截图。
+- 模型服务商、账号、API Key 由用户提供；应用不内置共享密钥。
+- 会话日志仅保存在本机；提供“清除会话数据”入口。
+
+### 10.7 Agent 工具隔离
+
+- Agent 子进程必须**只启用 CSD MCP 工具**；禁用 CLI 自带的 Shell、文件读写、网络抓取等工具。否则 Agent 可以绕过路径限制和权限档位。
+- 启动参数中显式列出允许的工具；未列出的工具在 CLI 层拒绝。
+- 使用 CLI 的“仅加载指定 MCP 配置”选项（如 `--strict-mcp-config`），避免用户全局 MCP 配置里的其他 Server 被一并加载、扩大工具面。
+- 不把项目路径、token、模型密钥放入 Agent 的命令行参数；通过配置文件和最小环境变量传递。
+- 不继承包含密钥的环境变量；只传递 `PATH`、`HOME`、语言/代理等必要项。
+
+### 10.8 外部修改与磁盘安全
+
+- `EditorDocument` 记录 `diskHash`（最近一次加载/保存时的文件 SHA-256）；保存前重新计算磁盘哈希，不一致返回 `EXTERNAL_CHANGE`，要求用户重新加载或另存。
+- 导出/图集写入使用临时文件 + rename，失败不留下半成品。
+- 不自动删除用户已有文件；只清理本轮创建且 Review 中记录的产物。
+- 文件系统操作在主线程之外执行时，不得直接触碰 `CsdEditorSession`；见 13.5。
+
+### 10.9 功能开关与回滚
+
+- 设置项 `agent.enabled` 默认关闭；关闭时 MCP Server 不监听任何端口，Agent 面板隐藏。
+- 提供 `agent.profile`、`agent.maxToolCalls`、`agent.maxWrites` 等本地设置。
+- 出现兼容性问题时，可仅关闭 Agent 功能，不影响编辑器其余能力。
+
+---
+
+## 11. Agent 运行时接入
+
+### 11.1 P1：外部 CLI（推荐先做）
+
+目标：用最小成本验证工具设计与 Skill 工作流。
+
+- 发现 `claude` / 其他支持的 Agent CLI；检查版本与登录状态。
+- 每条用户消息启动一轮子进程（headless + 流式 JSON），进程生命周期 = Turn。
+- 传入：
+  - LiveContext（作为首条内容或系统提示的附加上下文）。
+  - MCP 配置（本机 HTTP 地址 + 当轮一次性 token）。
+  - 允许的工具列表 / 权限档位。
+  - `NO_PROXY` 等环境变量。
+- **工具隔离**：只允许 CSD MCP 工具；通过 CLI 的 disallowed/denied 配置禁用 Bash、文件读写、网络等自带工具，避免绕过路径与权限约束。
+- **权限交互**：headless 模式通常无法弹交互确认，必须预配置允许的工具；需要用户确认的操作由 CSD Studio 面板承担（MCP 工具返回 `NEEDS_CONFIRMATION`，面板弹窗后恢复/拒绝调用）。
+- 解析流式事件：文本增量、工具调用开始/结束、错误、结束原因。
+- 取消：终止进程组；MCP 服务端把进行中的工具标记为 cancelled。
+- 会话延续：P1 可用 `--resume <sessionId>` 或由面板保存对话摘要；具体参数以实际 CLI 版本为准，集中在 `AgentLauncher` 中适配，避免散落。每轮仍使用新的 MCP token，确保 Turn 归属正确。
+- **`--resume` 风险**：部分 CLI 版本会把上一轮的 MCP 配置（旧端口、旧 token）写进会话并在恢复时复用。启动后必须验证当前轮配置已生效（例如先调用一次 `ping`/`get_project_info`）；若 CLI 不支持逐轮覆盖 MCP 配置，则不要用 `--resume`，改为由面板注入对话摘要。
+- 若所选 CLI 必须使用长驻进程、无法每轮重启，则不能用“进程生命周期 = Turn”；此时需改为 `Mcp-Session-Id` 每轮重新绑定或显式 `turnId` 参数，并在工具层校验。P1 不采用长驻模式。
+
+> 该方案的缺点：依赖用户本机安装 Agent CLI、流式事件格式随版本变化、权限交互受 CLI 限制。优点是零模型协议开发，能快速验证产品闭环。若 CLI 无法可靠禁用自带工具，则不应进入写入档位。
+
+### 11.2 P2：可选 stdio shim
+
+某些 MCP 客户端只支持 stdio。增加：
+
+```
+CSDStudio --mcp-stdio
+```
+
+作为独立进程启动，通过 `QLocalServer` 连接已运行的 GUI 实例，把 stdio JSON-RPC 转发到 HTTP bridge。这样不需要复制工具实现，也不要求 GUI 暴露可被任意进程访问的端口。
+
+### 11.3 P3：Agent SDK / 内置模型 API
+
+如果产品需要内置聊天体验、统一权限 UI、跨平台不依赖 CLI，可以：
+
+- 引入 Agent SDK（Node/Python sidecar 或 C++ 直接调用模型 API）。
+- 保留同一套 MCP 工具与 TurnManager，只替换“谁在调用工具”。
+- 模型接入支持 Anthropic / OpenAI / 自定义兼容端点；密钥存 macOS Keychain，不落盘明文。
+- 内置 agent loop 需要自己处理：工具调用循环、流式输出、取消、重试、token 预算、上下文压缩。这部分成本高，放到验证后再做。
+
+### 11.4 运行时抽象
+
+定义最小接口，避免面板与 CLI 细节耦合：
+
+```cpp
+class AgentRuntime {
+public:
+    virtual ~AgentRuntime() = default;
+    virtual bool start(const AgentTurnRequest& request, QString* error) = 0;
+    virtual void cancel() = 0;
+    virtual bool isRunning() const = 0;
+    // signals: textDelta, toolCallStarted, toolCallFinished, turnFinished
+};
+```
+
+P1 实现 `CliAgentRuntime`，P3 实现 `SdkAgentRuntime`。
+
+### 11.5 事件模型
+
+Agent 运行时到面板使用统一事件，避免 UI 直接解析某个 CLI 的私有格式：
+
+```text
+AgentEvent {
+  type: turnStarted | textDelta | toolCallStarted | toolCallFinished |
+        toolProgress | turnFinished | error
+  turnId: string
+  text?: string
+  tool?: { name, title, effects, argsSummary }
+  result?: { ok, summary, errorCode?, durationMs }
+  message?: string
+}
+```
+
+- `CliAgentRuntime` 负责把 CLI 的流式 JSON 映射为 `AgentEvent`；映射规则集中在启动器，CLI 升级只改这一层。
+- 面板不信任 Agent 自述的“修改成功”，工具卡片的最终状态以 MCP 返回的结构化结果和 ChangeSet 为准。
+- 未知事件类型忽略并记录调试日志，不阻塞会话。
+
+---
+
+## 12. UI / UX
+
+### 12.1 Agent 面板
+
+- 位置：可停靠 Dock（右侧或底部），与现有面板体系一致。
+- 组成：
+  - 会话列表 / 新建会话。
+  - 消息流：用户消息、Agent 文本、工具调用卡片、错误卡片、截图卡片。
+  - 输入框：支持图片附件、发送/停止、权限档位切换；设计图驱动的布局生成放到 P3。
+  - 状态栏：当前文档、选中节点、MCP 连接状态、token 用量（若可得）。
+- 工具卡片显示：
+  - 工具名、中文标题、效果徽标（读取/编辑/导出/预览）。
+  - 参数摘要（节点名、属性、文件路径）。
+  - 结果摘要 + 成功/失败图标。
+  - 可展开结构化结果；截图缩略图可点开。
+- 错误卡片：
+  - 错误码 + 人话说明 + 建议动作。
+  - 不自动重试；提供“重试一次”按钮（用户显式操作）。
+
+### 12.2 Review 面板
+
+- 入口：Agent 面板每轮结束后的“查看本轮改动”；也可从菜单打开。
+- 内容：
+  - 文档列表 + 节点变更树。
+  - 属性 before/after 表格。
+  - 文件/导出附件。
+  - 撤销按钮与冲突提示；冲突时提供“强制回滚到轮前快照”（二次确认）。
+- 交互：点击节点 → 切换到对应文档、选中节点、视口聚焦。
+
+### 12.3 Activity / 审计
+
+- 可在 Agent 面板内以时间线展示：读取、编辑、验证、导出。
+- 与 Review 分离：Activity 是过程，Review 是结果。
+- 失败/取消的轮次也保留记录。
+
+### 12.4 状态与边界提示
+
+- 只读档位下，输入框旁显示“只读”标识。
+- Agent 尝试越权时，面板显示“需要切换到编辑档位”，不弹出系统级错误。
+- 文档被外部修改/用户手动修改时，Review 显示冲突标记。
+
+---
+
+## 13. 性能与可靠性
+
+### 13.1 往返次数
+
+- 提供批量读 `get_nodes` 和批量写（数组参数），减少 MCP 往返。
+- LiveContext 已包含常用信息，Skill 要求不要重复 `get_editor_state`。
+- 层级查询支持 `depth` / `offset` / `limit`，避免一次返回数千节点。
+
+### 13.2 大数据量
+
+- 层级摘要默认上限约 80 节点，超过则截断并提示。
+- 属性读取默认只返回常用属性；完整属性需 `includeAttrs: "all"`。
+- 截图按视口尺寸输出，必要时可缩小；避免每轮都截图。
+- 导出的 CSB/JSON 不回传二进制，只返回路径、大小、hash。
+
+### 13.3 超时与取消
+
+- 默认工具超时 30 秒；`export_document` / `verify_workspace_resources` / `run_lint` / `capture_viewport` / 图集生成可到 120 秒；`undo_turn` 与需要用户确认的工具按确认流程单独计时。
+- 取消是协作式的：工具在步骤间检查取消标志；不可中断的单次序列化需等待完成。
+- 取消 Agent 进程后：
+  - 正在执行的工具收到取消信号，尽快返回 `CANCELLED`。
+  - 已完成的写入保留，Review 标记为“已取消但有改动”，允许撤销。
+- 工具执行期间禁止同一文档的并发写入，返回 `BUSY`。
+
+### 13.4 幂等与重试
+
+- 只读工具幂等。
+- 写入工具不承诺幂等；重试必须携带新的 `expectedRevision`，否则拒绝。
+- 对可修正参数错误允许一次重试；对 `CONFLICT` / `NEEDS_CONFIRMATION` 不自动重试。
+- 禁止“写入失败后反复刷新/重复写入”的循环。
+
+### 13.5 线程模型
+
+- 所有 `CsdEditorSession` / `UndoStack` / `EditorDocument` 读写必须在 GUI 线程执行；MCP 请求通过 queued invocation 投递到主线程。
+- 长时间操作（导出、全工程资源扫描、图集生成）不得阻塞事件循环：优先分片处理并回报进度；无法分片时显示进度对话框，期间拒绝其他写入。
+- 文件哈希、路径解析等只读计算可以放到工作线程，但结果必须回到主线程再落库/写入 Review。
+
+---
+
+## 14. 测试策略
+
+### 14.1 单元测试
+
+- 每个 ToolHandler 用内存 `CsdEditorSession` 直接测试，不经过 HTTP。
+- 覆盖：正常参数、边界值、缺失节点、陈旧 revision、权限拒绝、批量部分失败。
+- 字节级断言：写入前后 diff 只包含目标属性；未编辑区域字节完全一致。
+
+### 14.2 MCP 集成测试
+
+- 启动 `AgentBridge`（临时端口），用测试客户端完成 `initialize` → `tools/list` → `tools/call`。
+- 校验：
+  - token 鉴权失败返回 401；token 只能归属一个 Turn，结束后失效。
+  - 非 loopback / 非法 `Host` / 跨站 `Origin` 请求拒绝。
+  - JSON Schema 校验（含 `additionalProperties: false`）。
+  - 结构化结果与文本结果一致；错误走 `isError` 而不是 JSON-RPC error。
+  - `Mcp-Session-Id` 与 Turn 绑定不一致时拒绝。
+  - 超时/取消。
+
+### 14.3 Turn 与撤销测试
+
+- 一轮内多次写入 → 生成正确 ChangeSet。
+- 撤销本轮 → 文档恢复到轮前字节；revision 递增；文档标记 dirty，不自动写盘。
+- 用户中途手动修改目标节点 → 撤销返回 `CONFLICT`，文档不变。
+- 用户在本轮之后修改了其他区域 → 本轮 step 不在栈顶，默认 `CONFLICT`；选择“强制回滚到轮前快照”并二次确认后恢复轮前内容。
+- 多文档 Turn 中任一文档冲突 → 整体拒绝，所有文档不变。
+- 部分工具失败 → 已成功项仍可撤销；Review 标记失败项。
+- 结构编辑后节点 ID 失效 → 返回 `STALE_NODE`，不误操作其他节点。
+- 批量工具中任一参数非法 → 整个调用不写入。
+- 磁盘文件被外部修改 → 保存返回 `EXTERNAL_CHANGE`，不覆盖。
+
+### 14.4 安全测试
+
+- 路径穿越：`../`、绝对路径、符号链接指向项目外，全部拒绝。
+- 权限档位：只读 token 调用写入工具返回 `PERMISSION_DENIED`，且 `tools/list` 不暴露写入工具。
+- Agent 工具隔离：启动参数中仅包含 CSD MCP 工具；模拟 Agent 尝试 Shell/文件写入时被 CLI 层拒绝（集成测试以配置断言为主）。
+- 提示词注入：构造包含“提升权限/执行命令”的节点名与 UserData，确认服务端 profile 不变、工具白名单不变。
+- 日志脱敏：token、API Key、疑似密钥不出现在 events.jsonl 和工具结果中。
+
+### 14.5 端到端冒烟
+
+- 增加 `--agent-smoke` 模式：启动应用、加载 fixture CSD、执行一组预置工具调用、生成 Review、撤销、导出、退出并校验结果。
+- 复用现有 `--smoke-*` 基础设施（截图、选择、创建、导出）。
+- CI 中不调用真实模型；用 mock Agent 或直接调用 MCP 客户端；真实 Agent 的 nightly 测试单独运行。
+
+### 14.6 回归样本
+
+- 选取真实工程中典型 CSD：简单面板、按钮组、ScrollView/ListView、嵌套 ProjectNode、带时间轴、图集资源、九宫格。
+- 每个样本建立黄金输出：属性集合、节点树、导出的 CSB hash（或结构校验）。
+
+---
+
+## 15. 分阶段实施计划
+
+### P0：基础桥接（只读）
+
+目标：证明外部 Agent 能安全读取编辑器上下文。
+
+交付：
+
+- `src/app/agent/` 模块与 CMake 接入（Qt Network；`QHttpServer` 可用则用，否则用 `QTcpServer` 实现最小 HTTP）。
+- `AgentBridge`：loopback HTTP MCP、**每 Turn 一次性 token**、initialize/tools/list/tools/call/ping、Host/Origin 校验。
+- `ToolRegistry` + `ToolMeta` + 首批只读工具。
+- `LiveContext` 构建。
+- `AgentLauncher` + 最小 Agent 面板（可只显示流式文本/工具事件）。
+- 功能开关 `agent.enabled` 与审计日志。
+
+> 建议拆成两步：P0a 先只做 Bridge + 用 MCP 测试客户端/CLI 验证只读工具；P0b 再做最小面板。这样工具设计问题不会和 UI 问题混在一起。
+
+验收：
+
+- Claude Code 通过 MCP 读取当前文档、层级、选中节点、属性、截图。
+- 只读档位下任何写入工具不可见/被拒绝。
+- Agent 子进程无法使用 Shell/文件写入等自带工具。
+- 应用退出后端口、token 与临时配置清理干净。
+
+### P1：安全编辑与 Turn 撤销
+
+目标：Agent 能改，且能一键还原。
+
+交付：
+
+- `TurnManager`、`UndoStack` 快照 API、`revision`。
+- 写入工具：节点创建/删除/移动/属性/资源/选择。
+- `NodeRef` 稳定身份与 `STALE_NODE` / `STALE_REVISION`。
+- ChangeSet 生成、Review 面板最小版、撤销本轮。
+- 权限档位与确认弹窗。
+
+验收：
+
+- 自然语言完成“新建按钮并设置位置/文本/资源”。
+- Review 能定位到节点和属性；撤销本轮恢复原文。
+- 人工修改后撤销返回冲突且不破坏文档。
+
+### P2：领域工作流与验证
+
+目标：覆盖 CSD Studio 的主要生产场景。
+
+交付：
+
+- 时间轴工具、图集/资源工具、Lint、CSB/JSON 导出、适配预览 bounds、截图。
+- Skill 清单与 4~6 个内置 Skill。
+- Activity 时间线、会话持久化。
+- 批量读写与分页。
+
+验收：
+
+- “按文字描述/已有资源重建一个界面”的可验证闭环：读资源 → 建节点 → 绑图集 → 布局 → 预览截图 → Lint → 导出。
+- 导出失败/资源缺失能给出明确错误与修复建议，不静默处理。
+- 设计图输入与视觉生成放到 P3，不纳入 P2 验收。
+
+### P3：产品化
+
+目标：打磨体验与可维护性。
+
+交付：
+
+- 内置 Agent（SDK/API）可选；或继续完善 CLI 集成。
+- Review 细粒度撤销、冲突解决 UI。
+- 设计图 → UI、图集自动建议、动画生成等高级工作流。
+- 性能优化、上下文压缩、成本控制、跨平台适配。
+
+---
+
+## 16. 风险与开放问题
+
+| 风险/问题 | 影响 | 缓解 |
+| --- | --- | --- |
+| 依赖外部 Agent CLI | 用户安装/登录成本，版本差异 | 启动器集中适配；提供环境检查与清晰错误；P3 提供内置运行时 |
+| MCP 协议版本差异 | 客户端连接失败 | 版本协商；集成测试覆盖主流版本；保留 stdio shim |
+| 节点身份漂移 | Agent 操作错节点 | Tag/ActionTag 优先；revision + 路径校验；结构编辑后返回映射 |
+| 用户与 Agent 并发编辑 | 覆盖/冲突 | 乐观并发 + `STALE_REVISION`；写入串行；Review 冲突提示 |
+| 撤销目标不在撤销栈顶 | 无法安全按轮撤销 | 默认 `CONFLICT`，不重放 patch；另提供轮前快照强制回滚（二次确认） |
+| 大场景 token 超限 | 上下文溢出、成本高 | 层级摘要、分页、按需读取、属性白名单 |
+| 不可逆的外部副作用 | 导出/图集覆盖 | 导出前确认；记录 hash；只删除本轮创建的文件 |
+| macOS Sandbox | 回环监听/子进程受限 | 评估 entitlement；备选 stdio shim |
+| 模型误用工具 | 误删/误改 | 权限档位、确认弹窗、撤销、重试上限、Skill 约束 |
+| 提示词注入 | 项目内容诱导越权/执行命令 | 项目内容视为数据；权限由 token/profile 决定；禁用自带工具；项目 Skill 需显式启用 |
+| Agent 绕过编辑器 | 用自带 Shell/文件工具直接改文件 | 只启用 CSD MCP 工具；禁用 CLI 内置工具；写入仍走 revision/撤销 |
+| 数据外发 | 项目内容/截图发送给模型服务 | 首次确认；只发送必要上下文；不自动上传产物；本机日志可清除 |
+| Qt HTTP 模块可用性 | `QHttpServer` 在某些 Qt 发行中缺失 | P0 提供 `QTcpServer` 最小实现；验证 `macdeployqt` 打包 |
+| 磁盘外部修改 | 覆盖用户或其他工具刚改的文件 | `diskHash` 校验；不一致返回 `EXTERNAL_CHANGE` |
+| CSD 属性覆盖不全 | Agent 无法完成某些编辑 | 首批工具覆盖高频属性；缺口用明确 `UNSUPPORTED` 报告，逐步补 API |
+
+开放问题：
+
+1. 产品默认 Agent 运行时选 Claude Code CLI，还是内置 SDK/API？这决定安装包体积、密钥与权限体验。
+2. 是否允许 Agent 保存文档？建议默认允许，但保存属于 `DocumentSave` 效果，Review 中单独标注。
+3. 撤销本轮时，是否连带撤销用户在本轮之后的手动修改？默认不：存在后续用户编辑即拒绝撤销；另提供“强制回滚到轮前快照”，会丢弃后续编辑并需二次确认。
+4. Skill 是否需要支持用户自定义/项目级覆盖？建议 P2 支持项目级 `.csdstudio/skills` 覆盖，但默认不自动启用，需展示来源/哈希并由用户确认。
+5. 设计图输入、图片附件是否需要第一期支持？建议 P3，不纳入 P0~P2 验收。
+
+---
+
+## 17. 附录
+
+### 17.1 工具 Schema 示例
+
+`get_node`：
+
+```json
+{
+  "name": "get_node",
+  "title": "读取节点",
+  "description": "Read a node's attributes, resources, and timeline summary.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "nodeId": { "type": "string", "description": "Stable node ID, e.g. tag:1001" },
+      "includeAttrs": {
+        "type": "string",
+        "enum": ["common", "all"],
+        "default": "common"
+      }
+    },
+    "required": ["nodeId"],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "com.csdstudio/effects": ["DOCUMENT_READ"],
+    "com.csdstudio/targetType": "node"
+  }
+}
+```
+
+`set_node_transform`：
+
+```json
+{
+  "name": "set_node_transform",
+  "title": "修改节点变换",
+  "description": "Update position, size, anchor, scale, rotation, or flip. All changes are undoable.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "nodeId": { "type": "string" },
+      "expectedRevision": { "type": "integer" },
+      "position": {
+        "type": "object",
+        "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+        "additionalProperties": false
+      },
+      "size": {
+        "type": "object",
+        "properties": { "width": { "type": "number" }, "height": { "type": "number" } },
+        "additionalProperties": false
+      },
+      "anchor": {
+        "type": "object",
+        "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+        "additionalProperties": false
+      },
+      "scale": {
+        "type": "object",
+        "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+        "additionalProperties": false
+      },
+      "rotationSkew": {
+        "type": "object",
+        "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+        "additionalProperties": false
+      },
+      "flip": {
+        "type": "object",
+        "properties": { "x": { "type": "boolean" }, "y": { "type": "boolean" } },
+        "additionalProperties": false
+      }
+    },
+    "required": ["nodeId", "expectedRevision"],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "com.csdstudio/effects": ["SCENE_WRITE", "NODE_PROPERTY_WRITE"],
+    "com.csdstudio/targetType": "node",
+    "com.csdstudio/requiresAtLeastOne": ["position", "size", "anchor", "scale", "rotationSkew", "flip"]
+  }
+}
+```
+
+> 为兼容主流模型的工具 schema 子集，示例没有使用 `anyOf`；“至少提供一个变换字段”的约束放在 `_meta.requiresAtLeastOne` 并在服务端校验，失败返回 `INVALID_ARGS`。
+
+### 17.2 建议新增/扩展的代码接口
+
+| 模块 | 变更 |
+| --- | --- |
+| `UndoStack` | `UndoStep.stepId` / `origin` / `turnId`、`stepCount`、`cursor`、`stepsInRange`、`canApplyInverse`（仅栈顶区间的往返校验）、`resolveStepIds`、`pushExecuted` 返回保留的 `stepId`、跨 `origin`/`turnId` 禁止 merge、`stackEpoch` |
+| `CsdEditorSession` | `revision`、`undoMark` / `undoToMark` / `redoToMark` / `undoTurn` / `restoreSnapshot`、按 `Tag`/`ActionTag` 查找节点（已有 `findByActionTag`，可补 `findByTag`） |
+| `EditorDocument` | 文档稳定 ID、revision、`diskHash`、聚焦节点信号 |
+| `MainWindow` | 暴露 active/所有文档、按文档执行操作、文档切换信号 |
+| `SceneViewport` | 截图（隐藏 overlay/网格）、聚焦节点、返回布局 bounds |
+| `CsdLinter` / `CsdSerializer` / `CsdJsonSerializer` | 已有，直接复用；补充结构化结果封装与临时文件导出 |
+| `Atlas*` | 按需生成图集的非 UI 入口（复用 `ensureAtlasForPlist` 逻辑） |
+| CMake / 打包 | 链接 `Qt6::Network`；如使用 `QHttpServer` 还需 `Qt6::HttpServer`，并验证 `macdeployqt` 能打包；否则用 `QTcpServer` 最小实现 |
+| JSON | 使用 `QJsonDocument` 解析/生成，不引入额外 JSON 依赖 |
+
+### 17.3 参考项目文件映射（仅供设计参考）
+
+| 参考项目模块 | 借鉴点 | 本项目对应 |
+| --- | --- | --- |
+| `lib/cocos-runtime/tool-effect-metadata.js` | 工具效果元数据 | `ToolMeta` / `ToolEffect` |
+| `lib/cocos-runtime/tool-profiles.js` | 工具档位 | 权限档位 / allow-deny |
+| `lib/turn-change-set.js`、`lib/turn-review.js` | Turn 变更集与 Review | `TurnManager` / Review 面板 |
+| `lib/semantic-activity.js` | 工具 → 动作/目标的展示映射 | Activity 展示 |
+| `lib/builtin-skill-manager.js` + `resources/capabilities-manifest.json` | Skill 版本与哈希 | `packaging/agent/skills/manifest.json` |
+| `lib/cocos-runtime/path-safety.js` | 路径约束与符号链接检查 | `resolveProjectPath` |
+| `lib/cocos-runtime/server.js` | HTTP MCP Server、协议协商 | `McpServer` |
+| `lib/local-tools.js` | 进程内工具复用同一代理 | ToolHandler 直接调用编辑器 API |
+| `resources/builtin-skills/*/SKILL.md` | Skill 编写范式 | 领域 Skill |
+
+### 17.4 术语表
+
+| 术语 | 含义 |
+| --- | --- |
+| Turn | 一次用户请求及其触发的全部工具调用 |
+| ChangeSet | 一轮内所有文档/文件变更的结构化记录 |
+| Effect | 工具对状态的副作用类别 |
+| LiveContext | 每轮开始时注入的编辑器实时上下文 |
+| NodeRef | 跨结构变化尽量稳定的节点引用 |
+| Profile | 工具暴露/权限档位 |
+| Skill | 领域工作流说明，带版本与哈希 |
+
+---
+
+## 18. 结论
+
+参考项目最值得借鉴的不是“接一个大模型”，而是：
+
+1. **工具语义化**：Agent 调用编辑器能力，而不是编辑文件。
+2. **MCP 解耦**：Agent 运行时可以替换，能力接口保持稳定。
+3. **Turn 级闭环**：上下文 → 执行 → 读回 → Review → Undo。
+4. **Skill 工程化**：把领域知识版本化、可审计、可测试。
+5. **安全边界**：路径、权限、确认、重试、审计。
+
+对 CSD Studio 来说，这套模式与现有的字节级编辑、撤销栈和进程内导出能力高度契合。建议按 P0 → P1 → P2 逐步落地，先用只读桥接验证工具设计，再开放可撤销写入，最后补齐领域工作流和产品化体验。
