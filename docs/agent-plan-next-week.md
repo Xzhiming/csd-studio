@@ -1,0 +1,71 @@
+# Agent 下周工作计划
+
+> 周期：2026-12-08（周一）～ 2026-12-12（周五）
+> 当前状态：P0a 已完成并提交（`979d670`）；P0b 仅有最小面板，缺少 AgentLauncher。
+> 关联文档：[Agent 功能设计文档](agent-design.md) 第 15 节分阶段实施计划。
+
+## 周目标
+
+P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；同时搭好 P1 的 Turn/撤销骨架，周五完成「读 → 改 → 撤销」演示。
+
+## 周一 12-08 · P0b：AgentLauncher
+
+- 新增 `src/app/agent/AgentLauncher.{h,cpp}`，用 `QProcess` 拉起 `claude`：
+  - 参数：`--mcp-config <临时配置> --strict-mcp-config --tools "" -p --output-format stream-json --verbose`
+  - 最小环境变量；token 只走配置文件，不进命令行
+  - 找不到 `claude`、认证失败、启动超时都要有明确错误态
+- 解析 stream-json 事件：`system/init`、assistant 文本、`tool_use`、`tool_result`、`result`
+- 进程退出 / 窗口关闭 / App 退出时统一回收子进程并删除临时配置
+- 验收：面板点「启动 Agent」后进程启动并收到 init 事件
+
+## 周二 12-09 · P0b：会话界面与生命周期
+
+- 会话页展示流式文本 + 工具调用卡片（工具名、OK/FAIL、耗时），支持取消和重新开始
+- 把「复制命令」降级为兜底，主路径改为 App 内启动
+- 用假 CLI（输出固定 stream-json 的脚本）做解析与生命周期测试
+- 验收：真实 Claude Code 在 `SeaViewScene.csd` 上完成一次会话；退出 App 后无残留进程、端口、配置
+
+## 周三 12-10 · P0 加固与验收
+
+- 审计升级到设计 §10.4：按会话目录 `events.jsonl`，补 `callId`、参数/结果摘要、effects
+- 补协议边角：通知请求鉴权顺序、`initialize` 携带 session 头的处理
+- 跑完整 P0 验收清单（读文档 / 层级 / 选择 / 属性 / 截图；写工具不可见；无 shell / 文件工具；退出清理）
+- 更新设计文档 P0 实施状态
+- 验收：验收清单全过；全量测试 + 新增测试通过
+
+## 周四 12-11 · P1：TurnManager 与 revision
+
+- `CsdEditorSession` 增加 `revision`（用户编辑、Agent 写入、撤销/重做都 +1）
+- 新增 `TurnManager`：开始/结束 Turn、保存 UndoStack 快照、支持「撤销本轮」
+- `NodeRef` 稳定身份，补齐 `STALE_NODE` / `STALE_REVISION`
+- 验收：revision 正确递增；本轮撤销后文件字节级还原；已关闭文档的 undo 明确禁用
+
+## 周五 12-12 · P1：首批写入工具与 Review 最小版
+
+- 首批写入工具：`set_node_transform`（位置 / 尺寸 / 缩放 / 旋转 / 锚点 / 透明度），视进度加 `rename_node`
+- 写入全部走现有 `BytePatch` + `UndoStack`；权限档位与同步确认流程接通
+- Review 面板最小版：变更节点列表、应用、撤销本轮
+- 验收：读 → 改一个节点 → 撤销的完整演示；只读档位调用写工具被拒并有审计
+
+## 本周不做
+
+- P2 的导出工作流、适配布局、Skill 工程化
+- `.csi` 编辑、Spine/Particle 内部数据
+- `capture_viewport` 隐藏叠加层（排 P1）
+
+## 风险与处理
+
+| 风险 | 处理 |
+| --- | --- |
+| Claude CLI 版本漂移 | stream-json 解析器保持宽容，假 CLI 测试兜底 |
+| 子进程认证 | 沿用本机已登录的 Claude Code，不保存密钥；最小环境变量若影响认证，改为只剥离敏感项 |
+| 撤销边界 | 关闭/重开文档无法跨会话撤销，按设计保持禁用 |
+| 双仓纪律 | Agent 改动只提交私有库，公开库继续走 `public-local` 同步 |
+
+## 周末验收清单
+
+- [ ] App 内一键拉起 Agent，会话流式显示工具调用
+- [ ] 只读档位下 12 个工具可用，写入工具不可见 / 被拒
+- [ ] 子进程无内置 Shell / 文件读写工具
+- [ ] 退出 App 后无残留进程、监听端口、临时配置
+- [ ] P1 首批写入工具可撤销，且撤销后 CSD 字节级还原
