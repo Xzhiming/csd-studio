@@ -64,8 +64,18 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 
 ## 周末验收清单
 
-- [ ] App 内一键拉起 Agent，会话流式显示工具调用
-- [ ] 只读档位下 12 个工具可用，写入工具不可见 / 被拒
-- [ ] 子进程无内置 Shell / 文件读写工具
-- [ ] 退出 App 后无残留进程、监听端口、临时配置
-- [ ] P1 首批写入工具可撤销，且撤销后 CSD 字节级还原
+- [x] App 内一键拉起 Agent，会话流式显示工具调用
+- [x] 只读档位下 12 个工具可用，写入工具不可见 / 被拒
+- [x] 子进程无内置 Shell / 文件读写工具
+- [x] 退出 App 后无残留进程、监听端口、临时配置
+- [x] P1 首批写入工具可撤销，且撤销后 CSD 字节级还原
+
+## 进度备注
+
+- 12-08～12-10（P0b / P0 加固）：已完成并提交（`7c54d48`、`71bfcd1`、`3d22b59`）。
+- 12-11（P1 骨架）：`revision`、`UndoStep` 归属、`TurnManager`、ChangeSet、`STALE_NODE`
+  已完成，核心测试覆盖 revision 递增、轮次撤销字节级还原、已关闭文档禁用撤销。
+- 12-12（P1 写入与 Review）：`set_node_transform`、`undo_turn`、`expectedRevision` /
+  `STALE_REVISION`、`AgentBridge::turnReview`、会话页 Review 标签页（变更列表 /
+  定位 / 前后值 / 撤销本轮 / 强制回滚）已完成；`test_agent_bridge` 覆盖只读拒写、
+  STALE_NODE / STALE_REVISION、写后撤销与轮次撤销演示。`rename_node` 未做，留待后续。

@@ -9,4 +9,9 @@ class ToolRegistry;
 // `bridge` for document identity and JSON serialization.
 void registerReadTools(ToolRegistry& registry, AgentBridge& bridge);
 
+// Registers the P1 write tools (edit profile and above). Every handler writes
+// through CsdEditorSession so the change lands on the undo stack and bumps the
+// document revision.
+void registerEditTools(ToolRegistry& registry, AgentBridge& bridge);
+
 } // namespace csdstudio::app::agent

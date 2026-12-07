@@ -6,9 +6,12 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
+#include <QScopeGuard>
 #include <QSet>
 #include <algorithm>
+#include <cmath>
 #include <functional>
+#include <limits>
 
 #include "app/EditorDocument.h"
 #include "app/agent/AgentBridge.h"
@@ -127,6 +130,8 @@ QJsonObject docRefJson(AgentBridge& bridge, EditorDocument* document) {
     object.insert(QStringLiteral("docId"), bridge.docId(document));
     object.insert(QStringLiteral("filePath"), bridge.displayPath(document->filePath()));
     object.insert(QStringLiteral("dirty"), document->session().isDirty());
+    object.insert(QStringLiteral("revision"),
+                  static_cast<qint64>(document->session().revision()));
     object.insert(QStringLiteral("nodeCount"),
                   static_cast<qint64>(document->session().sceneNodeCount()));
     return object;
@@ -326,6 +331,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                     bridge.hierarchyJson(*root, index, depth, includeHidden, 5000,
                                          &count, &truncated);
                 data.insert(QStringLiteral("docId"), docId);
+                data.insert(QStringLiteral("revision"),
+                            static_cast<qint64>(document->session().revision()));
                 data.insert(QStringLiteral("totalNodeCount"),
                             static_cast<qint64>(document->session().sceneNodeCount()));
 
@@ -385,6 +392,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 result.summary = QStringLiteral("已读取节点 %1。")
                                      .arg(QString::fromStdString(node->name));
                 result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
                 result.data.insert(QStringLiteral("node"),
                                    bridge.nodeJson(*node, nodeId, includeAll));
                 return result;
@@ -470,6 +479,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                      .arg(nodeIds.size())
                                      .arg(failures);
                 result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
                 result.data.insert(QStringLiteral("results"), results);
                 return result;
             });
@@ -500,6 +511,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                     return ToolResult::failure(QStringLiteral("NOT_FOUND"),
                                                QStringLiteral("文档不存在：%1").arg(docId));
                 }
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
                 result.data.insert(QStringLiteral("selection"),
                                    bridge.selectionJson(*document));
                 return result;
@@ -566,9 +579,11 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                         const bool tagOk = tag == 0 || node.tag == tag;
                         if (nameOk && ctypeOk && tagOk) {
                             QJsonObject entry;
-                            entry.insert(
-                                QStringLiteral("nodeId"),
-                                index.byPath.value(AgentBridge::pathKey(node.scenePath)));
+                            const QString nodeId =
+                                index.byPath.value(AgentBridge::pathKey(node.scenePath));
+                            entry.insert(QStringLiteral("nodeId"), nodeId);
+                            entry.insert(QStringLiteral("stable"),
+                                         !nodeId.startsWith(QLatin1String("path:")));
                             entry.insert(QStringLiteral("name"), name);
                             entry.insert(QStringLiteral("ctype"), nodeCtype);
                             entry.insert(QStringLiteral("tag"), node.tag);
@@ -764,6 +779,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 result.summary =
                     QStringLiteral("当前文档有 %1 条静态检查问题。").arg(issues.size());
                 result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
                 result.data.insert(QStringLiteral("issues"), issues);
                 result.data.insert(QStringLiteral("count"), issues.size());
                 return result;
@@ -830,6 +847,351 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 result.images.push_back({png, QStringLiteral("image/png")});
                 return result;
             });
+    }
+}
+
+namespace {
+
+QJsonObject vec2Schema(const QString& keyX, const QString& keyY) {
+    QJsonObject properties;
+    properties.insert(keyX, schemaProp(QStringLiteral("number"), QString()));
+    properties.insert(keyY, schemaProp(QStringLiteral("number"), QString()));
+    return objectSchema(properties, QStringList());
+}
+
+// Parses a {x,y}-style object only when present; returns false on a malformed value.
+bool readVec2(const QJsonObject& arguments, const QString& key, const QString& keyX,
+              const QString& keyY, core::Vec2f* out, bool* present) {
+    const QJsonValue value = arguments.value(key);
+    if (present) *present = false;
+    if (value.isUndefined()) return true;
+    if (!value.isObject()) return false;
+    const QJsonObject object = value.toObject();
+    if (!object.value(keyX).isDouble() || !object.value(keyY).isDouble()) return false;
+    out->x = static_cast<float>(object.value(keyX).toDouble());
+    out->y = static_cast<float>(object.value(keyY).toDouble());
+    if (present) *present = true;
+    return true;
+}
+
+} // namespace
+
+void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("position"),
+                          vec2Schema(QStringLiteral("x"), QStringLiteral("y")));
+        properties.insert(QStringLiteral("size"),
+                          vec2Schema(QStringLiteral("width"), QStringLiteral("height")));
+        properties.insert(QStringLiteral("anchor"),
+                          vec2Schema(QStringLiteral("x"), QStringLiteral("y")));
+        properties.insert(QStringLiteral("scale"),
+                          vec2Schema(QStringLiteral("x"), QStringLiteral("y")));
+        properties.insert(QStringLiteral("rotationSkew"),
+                          vec2Schema(QStringLiteral("x"), QStringLiteral("y")));
+        {
+            QJsonObject flipProps;
+            flipProps.insert(QStringLiteral("x"), schemaProp(QStringLiteral("boolean"), QString()));
+            flipProps.insert(QStringLiteral("y"), schemaProp(QStringLiteral("boolean"), QString()));
+            properties.insert(QStringLiteral("flip"), objectSchema(flipProps, QStringList()));
+        }
+        properties.insert(QStringLiteral("alpha"),
+                          integerProp(0, 255, 255, QStringLiteral("Opacity 0-255.")));
+
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_node_transform"), QStringLiteral("修改节点变换"),
+            QStringLiteral("Update position, size, anchor, scale, rotation, flip or alpha. "
+                           "All changes are undoable as one step."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("expectedRevision")}));
+        meta.minProfile = Profile::Edit;
+        meta.requiresAtLeastOne = {QStringLiteral("position"), QStringLiteral("size"),
+                                   QStringLiteral("anchor"),  QStringLiteral("scale"),
+                                   QStringLiteral("rotationSkew"), QStringLiteral("flip"),
+                                   QStringLiteral("alpha")};
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            const QJsonValue revisionValue = arguments.value(QStringLiteral("expectedRevision"));
+            if (!revisionValue.isDouble()) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("缺少 expectedRevision。"),
+                    QStringLiteral("用 get_node 返回的 revision 作为 expectedRevision。"));
+            }
+            core::CsdEditorSession& session = document->session();
+            const double revisionNumber = revisionValue.toDouble();
+            if (!std::isfinite(revisionNumber) || revisionNumber < 0 ||
+                revisionNumber >
+                    static_cast<double>(std::numeric_limits<qint64>::max()) ||
+                std::floor(revisionNumber) != revisionNumber) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("expectedRevision 应为非负整数。"));
+            }
+            const qint64 expectedRevision = static_cast<qint64>(revisionNumber);
+            if (expectedRevision != static_cast<qint64>(session.revision())) {
+                QJsonObject details;
+                details.insert(QStringLiteral("currentRevision"),
+                               static_cast<qint64>(session.revision()));
+                return ToolResult::failure(
+                    QStringLiteral("STALE_REVISION"),
+                    QStringLiteral("文档已在读取后被修改，expectedRevision=%1，当前=%2。")
+                        .arg(expectedRevision)
+                        .arg(static_cast<qint64>(session.revision())),
+                    QStringLiteral("重新读取节点后再修改。"), details);
+            }
+
+            core::TransformEdit edit;
+            if (!readVec2(arguments, QStringLiteral("position"), QStringLiteral("x"),
+                          QStringLiteral("y"), &edit.position, &edit.hasPosition) ||
+                !readVec2(arguments, QStringLiteral("size"), QStringLiteral("width"),
+                          QStringLiteral("height"), &edit.size, &edit.hasSize) ||
+                !readVec2(arguments, QStringLiteral("anchor"), QStringLiteral("x"),
+                          QStringLiteral("y"), &edit.anchor, &edit.hasAnchor) ||
+                !readVec2(arguments, QStringLiteral("scale"), QStringLiteral("x"),
+                          QStringLiteral("y"), &edit.scale, &edit.hasScale) ||
+                !readVec2(arguments, QStringLiteral("rotationSkew"), QStringLiteral("x"),
+                          QStringLiteral("y"), &edit.rotationSkew, &edit.hasRotationSkew)) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("变换参数格式不正确，应为数值对象。"));
+            }
+            const QJsonValue flipValue = arguments.value(QStringLiteral("flip"));
+            if (!flipValue.isUndefined()) {
+                if (!flipValue.isObject()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("flip 应为对象 {x,y}。"));
+                }
+                const QJsonObject flip = flipValue.toObject();
+                const QJsonValue flipX = flip.value(QStringLiteral("x"));
+                const QJsonValue flipY = flip.value(QStringLiteral("y"));
+                if ((!flipX.isUndefined() && !flipX.isBool()) ||
+                    (!flipY.isUndefined() && !flipY.isBool())) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("flip.x / flip.y 应为布尔值。"));
+                }
+                // Track the axes separately: a caller that flips only x must leave
+                // the node's y flag untouched (and vice versa).
+                edit.hasFlipX = !flipX.isUndefined();
+                edit.hasFlipY = !flipY.isUndefined();
+                edit.hasFlip = edit.hasFlipX || edit.hasFlipY;
+                if (edit.hasFlipX) edit.flipX = flipX.toBool();
+                if (edit.hasFlipY) edit.flipY = flipY.toBool();
+            }
+            const QJsonValue alphaValue = arguments.value(QStringLiteral("alpha"));
+            if (!alphaValue.isUndefined()) {
+                const double alphaNumber = alphaValue.toDouble();
+                if (!alphaValue.isDouble() || !std::isfinite(alphaNumber) ||
+                    std::floor(alphaNumber) != alphaNumber) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("alpha 应为整数。"));
+                }
+                edit.hasAlpha = true;
+                edit.alpha = static_cast<int>(alphaNumber);
+                if (edit.alpha < 0 || edit.alpha > 255) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("alpha 超出范围 0-255。"));
+                }
+            }
+            if (!edit.any()) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("没有指定任何变换字段。"),
+                    QStringLiteral("至少提供 position/size/anchor/scale/rotationSkew/flip/alpha 之一。"));
+            }
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            // The scene tree is rebuilt after the write, so keep the name by value.
+            const QString nodeName = QString::fromStdString(node->name);
+
+            // Snapshot the touched properties before the write so the Review panel
+            // can show before/after (design doc 7.4), not just "something changed".
+            const auto vec2Json = [](core::Vec2f v, const QString& keyX,
+                                     const QString& keyY) {
+                QJsonObject object;
+                object.insert(keyX, static_cast<double>(v.x));
+                object.insert(keyY, static_cast<double>(v.y));
+                return object;
+            };
+            QJsonArray changes;
+            const auto note = [&changes](const QString& property, const QJsonValue& before,
+                                         const QJsonValue& after) {
+                QJsonObject change;
+                change.insert(QStringLiteral("property"), property);
+                change.insert(QStringLiteral("before"), before);
+                change.insert(QStringLiteral("after"), after);
+                changes.append(change);
+            };
+            if (edit.hasPosition) {
+                note(QStringLiteral("position"),
+                     vec2Json(node->position, QStringLiteral("x"), QStringLiteral("y")),
+                     vec2Json(edit.position, QStringLiteral("x"), QStringLiteral("y")));
+            }
+            if (edit.hasSize) {
+                note(QStringLiteral("size"),
+                     vec2Json(node->size, QStringLiteral("w"), QStringLiteral("h")),
+                     vec2Json(edit.size, QStringLiteral("w"), QStringLiteral("h")));
+            }
+            if (edit.hasAnchor) {
+                note(QStringLiteral("anchor"),
+                     vec2Json(node->anchorPoint, QStringLiteral("x"), QStringLiteral("y")),
+                     vec2Json(edit.anchor, QStringLiteral("x"), QStringLiteral("y")));
+            }
+            if (edit.hasScale) {
+                note(QStringLiteral("scale"),
+                     vec2Json(node->scale, QStringLiteral("x"), QStringLiteral("y")),
+                     vec2Json(edit.scale, QStringLiteral("x"), QStringLiteral("y")));
+            }
+            if (edit.hasRotationSkew) {
+                note(QStringLiteral("rotationSkew"),
+                     vec2Json(node->rotationSkew, QStringLiteral("x"), QStringLiteral("y")),
+                     vec2Json(edit.rotationSkew, QStringLiteral("x"), QStringLiteral("y")));
+            }
+            if (edit.hasFlip) {
+                QJsonObject before;
+                before.insert(QStringLiteral("x"), node->flipX);
+                before.insert(QStringLiteral("y"), node->flipY);
+                QJsonObject after;
+                // Only report the axes the request actually changed.
+                after.insert(QStringLiteral("x"),
+                             edit.hasFlipX ? edit.flipX : node->flipX);
+                after.insert(QStringLiteral("y"),
+                             edit.hasFlipY ? edit.flipY : node->flipY);
+                note(QStringLiteral("flip"), before, after);
+            }
+            if (edit.hasAlpha) {
+                note(QStringLiteral("alpha"), static_cast<int>(node->alpha), edit.alpha);
+            }
+
+            session.setEditContext("agent", context.turnId.toStdString());
+            // Leave no agent context behind even if a write path exits early.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            const std::string sourceBefore = session.xmlDocument().source();
+            const bool ok = session.applyNodeTransform(path, edit, "Set Node Transform");
+            const bool changed = session.xmlDocument().source() != sourceBefore;
+            if (!ok && changed) {
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("节点变换写入失败。"));
+            }
+
+            if (changed) {
+                QJsonObject review;
+                review.insert(QStringLiteral("docId"), docId);
+                review.insert(QStringLiteral("nodeId"), nodeId);
+                review.insert(QStringLiteral("nodeName"), nodeName);
+                review.insert(QStringLiteral("action"), QStringLiteral("set_node_transform"));
+                review.insert(QStringLiteral("changes"), changes);
+                bridge.recordNodeChange(context.turnId, review);
+            }
+
+            ToolResult result;
+            if (!changed) {
+                result.summary = QStringLiteral("节点 %1 的变换已是目标值，无变化。").arg(nodeName);
+                result.warnings.append(QStringLiteral("请求的变换与当前值相同，未产生修改。"));
+            } else {
+                result.summary = QStringLiteral("已修改节点 %1。").arg(nodeName);
+            }
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("changed"), changed);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
+    {
+        QJsonObject properties;
+        properties.insert(QStringLiteral("turnId"),
+                          stringProp(QStringLiteral("Turn ID to revert, as reported in a "
+                                                    "previous tool result.")));
+        properties.insert(QStringLiteral("confirm"),
+                          boolProp(false, QStringLiteral("Must be true. Ask the user first.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("undo_turn"), QStringLiteral("撤销 Agent 轮次"),
+            QStringLiteral("Revert every document change made by one earlier turn as an "
+                           "all-or-nothing unit. Ask the user before calling."),
+            {ToolEffect::UndoRedo}, QStringLiteral("turn"),
+            objectSchema(properties, {QStringLiteral("turnId")}), false);
+        meta.minProfile = Profile::Edit;
+        meta.destructive = true;
+        meta.requiresConfirmation = true;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            const QString turnId = arguments.value(QStringLiteral("turnId")).toString();
+            if (turnId.isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 turnId。"));
+            }
+            // A turn cannot revert itself while its own call is in flight, and an
+            // earlier turn still running is not a stable target (design doc 5.4).
+            if (turnId == context.turnId || bridge.isTurnActive(turnId)) {
+                return ToolResult::failure(
+                    QStringLiteral("BUSY"),
+                    QStringLiteral("该轮次仍在进行中，不能撤销。"),
+                    QStringLiteral("等该轮结束后再撤销。"));
+            }
+            if (bridge.changeSet(turnId).documents.empty()) {
+                return ToolResult::failure(
+                    QStringLiteral("NOT_FOUND"),
+                    QStringLiteral("未知的 Turn：%1").arg(turnId),
+                    QStringLiteral("只提供本会话中记录过的 turnId。"));
+            }
+            if (!arguments.value(QStringLiteral("confirm")).toBool(false)) {
+                return ToolResult::failure(
+                    QStringLiteral("NEEDS_CONFIRMATION"),
+                    QStringLiteral("撤销整轮需要用户确认。"),
+                    QStringLiteral("先向用户说明影响，得到同意后带 confirm=true 重试。"));
+            }
+
+            QString error;
+            if (!bridge.undoTurn(turnId, &error)) {
+                return ToolResult::failure(
+                    QStringLiteral("CONFLICT"),
+                    error.isEmpty() ? QStringLiteral("无法撤销本轮。") : error,
+                    QStringLiteral("请用户手动撤销，或使用强制回滚到轮前快照。"));
+            }
+            ToolResult result;
+            result.summary = QStringLiteral("已撤销轮次 %1 的全部改动。").arg(turnId);
+            result.data.insert(QStringLiteral("turnId"), turnId);
+            result.data.insert(QStringLiteral("undone"), true);
+            return result;
+        });
     }
 }
 

@@ -2,20 +2,24 @@
 
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTabWidget>
 #include <QTime>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include "app/agent/AgentBridge.h"
@@ -23,6 +27,9 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
 #include "app/agent/LiveContext.h"
+#include "core/command/TurnManager.h"
+
+#include <algorithm>
 
 namespace csdstudio::app::agent {
 
@@ -49,6 +56,33 @@ QString joiningServers(const QJsonObject& initEvent) {
     }
     return summaries.join(QStringLiteral(", "));
 }
+
+// Compact one-line rendering of a property value for the Review tree.
+QString formatJsonValue(const QJsonValue& value) {
+    if (value.isDouble()) {
+        const double d = value.toDouble();
+        return QString::number(d, 'f', (d == static_cast<qint64>(d)) ? 0 : 2);
+    }
+    if (value.isBool()) return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    if (value.isString()) return value.toString();
+    if (value.isObject()) {
+        QStringList parts;
+        const QJsonObject object = value.toObject();
+        for (auto it = object.begin(); it != object.end(); ++it) {
+            parts.append(QStringLiteral("%1=%2").arg(it.key(), formatJsonValue(it.value())));
+        }
+        return parts.join(QStringLiteral(", "));
+    }
+    if (value.isArray()) {
+        QStringList parts;
+        for (const QJsonValue& item : value.toArray()) parts.append(formatJsonValue(item));
+        return QStringLiteral("[%1]").arg(parts.join(QStringLiteral(", ")));
+    }
+    return QString();
+}
+
+constexpr int kRoleDocId = Qt::UserRole;
+constexpr int kRoleNodeId = Qt::UserRole + 1;
 
 } // namespace
 
@@ -82,9 +116,18 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     tokenEdit_->setReadOnly(true);
     configEdit_ = new QLineEdit(this);
     configEdit_->setReadOnly(true);
+    profileCombo_ = new QComboBox(this);
+    profileCombo_->addItem(QStringLiteral("只读（read）"),
+                           static_cast<int>(Profile::Read));
+    profileCombo_->addItem(QStringLiteral("可编辑（edit）"),
+                           static_cast<int>(Profile::Edit));
+    profileCombo_->setToolTip(QStringLiteral(
+        "只读档位只暴露读取工具；可编辑档位额外开放 set_node_transform 与 "
+        "undo_turn，写入全部进入撤销栈，可在 Review 页整轮撤销。"));
     form->addRow(QStringLiteral("MCP 端点"), endpointEdit_);
     form->addRow(QStringLiteral("本轮 token"), tokenEdit_);
     form->addRow(QStringLiteral("MCP 配置"), configEdit_);
+    form->addRow(QStringLiteral("权限档位"), profileCombo_);
     layout->addLayout(form);
 
     promptEdit_ = new QLineEdit(this);
@@ -100,17 +143,47 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     commandLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(commandLabel_);
 
-    auto* tabs = new QTabWidget(this);
-    conversationView_ = new AgentConversationView(tabs);
-    contextView_ = new QPlainTextEdit(tabs);
+    tabs_ = new QTabWidget(this);
+    conversationView_ = new AgentConversationView(tabs_);
+    contextView_ = new QPlainTextEdit(tabs_);
     contextView_->setReadOnly(true);
     contextView_->setLineWrapMode(QPlainTextEdit::NoWrap);
-    logView_ = new QPlainTextEdit(tabs);
+    logView_ = new QPlainTextEdit(tabs_);
     logView_->setReadOnly(true);
-    tabs->addTab(conversationView_, QStringLiteral("会话"));
-    tabs->addTab(contextView_, QStringLiteral("实时上下文"));
-    tabs->addTab(logView_, QStringLiteral("事件日志"));
-    layout->addWidget(tabs, 1);
+
+    reviewPage_ = new QWidget(tabs_);
+    auto* reviewLayout = new QVBoxLayout(reviewPage_);
+    reviewLayout->setContentsMargins(0, 0, 0, 0);
+    reviewSummary_ = new QLabel(reviewPage_);
+    reviewSummary_->setWordWrap(true);
+    reviewSummary_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    reviewLayout->addWidget(reviewSummary_);
+
+    reviewTree_ = new QTreeWidget(reviewPage_);
+    reviewTree_->setColumnCount(3);
+    reviewTree_->setHeaderLabels({QStringLiteral("变更 / 调用"),
+                                  QStringLiteral("前"), QStringLiteral("后")});
+    reviewTree_->setRootIsDecorated(true);
+    reviewTree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    reviewTree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    reviewTree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    reviewLayout->addWidget(reviewTree_, 1);
+
+    auto* reviewButtons = new QHBoxLayout();
+    reviewStatus_ = new QLabel(reviewPage_);
+    reviewStatus_->setWordWrap(true);
+    undoButton_ = new QPushButton(QStringLiteral("撤销本轮"), reviewPage_);
+    rollbackButton_ = new QPushButton(QStringLiteral("强制回滚到轮前快照"), reviewPage_);
+    reviewButtons->addWidget(reviewStatus_, 1);
+    reviewButtons->addWidget(undoButton_);
+    reviewButtons->addWidget(rollbackButton_);
+    reviewLayout->addLayout(reviewButtons);
+
+    tabs_->addTab(conversationView_, QStringLiteral("会话"));
+    tabs_->addTab(reviewPage_, QStringLiteral("Review"));
+    tabs_->addTab(contextView_, QStringLiteral("实时上下文"));
+    tabs_->addTab(logView_, QStringLiteral("事件日志"));
+    layout->addWidget(tabs_, 1);
 
     auto* buttons = new QHBoxLayout();
     auto* copyButton = new QPushButton(QStringLiteral("复制兜底命令"), this);
@@ -138,6 +211,19 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             &AgentSessionDialog::restartAgent);
     connect(stopButton_, &QPushButton::clicked, this, &AgentSessionDialog::stopSession);
     connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
+    connect(undoButton_, &QPushButton::clicked, this, &AgentSessionDialog::undoReviewedTurn);
+    connect(rollbackButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::rollbackReviewedTurn);
+    connect(reviewTree_, &QTreeWidget::itemActivated, this,
+            &AgentSessionDialog::onReviewItemActivated);
+    // The profile is baked into the turn token, so switching it starts a fresh turn.
+    connect(profileCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (!bridge_ || !bridge_->isRunning() || turnId_.isEmpty()) return;
+                if (launcher_ && launcher_->isRunning()) return;
+                prepareTurn();
+                updateUi();
+            });
 
     connect(bridge_, &AgentBridge::toolCallFinished, this,
             [this](const QString& turnId, const QString& tool, bool ok,
@@ -149,7 +235,21 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 logView_->appendPlainText(
                     QStringLiteral("[%1] MCP %2 %3")
                         .arg(timestamp(), shortToolName(tool), status));
+                // Writes land mid-turn; keep the Review list live.
+                refreshReview();
             });
+    // A user edit after the turn (or an undo/rollback) changes whether the turn's
+    // steps are still the safe top of the stack, so re-evaluate the buttons.
+    connect(bridge_, &AgentBridge::documentsEdited, this,
+            &AgentSessionDialog::refreshReview);
+    connect(bridge_, &AgentBridge::turnStateChanged, this,
+            &AgentSessionDialog::refreshReview);
+    connect(bridge_, &AgentBridge::turnEnded, this,
+            [this](const QString&) { refreshReview(); });
+    // Refresh on arrival so a review tab opened later never shows stale buttons.
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+        if (tabs_->currentWidget() == reviewPage_) refreshReview();
+    });
 
     connect(launcher_, &AgentLauncher::started, this,
             [this](const QString& sessionId, const QJsonObject& initEvent) {
@@ -214,6 +314,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 if (!ok && !resultText.trimmed().isEmpty()) {
                     appendLog(resultText.trimmed());
                 }
+                lastTurnStatus_ = ok ? QStringLiteral("成功") : QStringLiteral("失败");
+                lastTurnDurationMs_ = durationMs;
                 if (conversationView_) {
                     conversationView_->addSystemLine(
                         QStringLiteral("本轮结束 · %1%2")
@@ -223,6 +325,9 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                                      ? QStringLiteral(" · %1 ms").arg(durationMs)
                                      : QString()));
                 }
+                // Build the authoritative ChangeSet now that the CLI is done, so the
+                // Review tab shows the turn's writes without waiting for a restart.
+                finishTurnForReview();
                 updateUi();
             });
     connect(launcher_, &AgentLauncher::stderrText, this,
@@ -281,6 +386,7 @@ void AgentSessionDialog::showEvent(QShowEvent* event) {
     QDialog::showEvent(event);
     startSession();
     if (contextTimer_) contextTimer_->start();
+    refreshReview();
 }
 
 void AgentSessionDialog::closeEvent(QCloseEvent* event) {
@@ -316,22 +422,29 @@ void AgentSessionDialog::prepareTurn() {
     if (!bridge_ || !bridge_->isRunning()) return;
 
     if (!turnId_.isEmpty()) {
-        bridge_->endTurn(turnId_);
-        turnId_.clear();
+        finishTurnForReview();
     }
     token_.clear();
     configPath_.clear();
 
-    const AgentBridge::Turn turn = bridge_->beginTurn(Profile::Read);
+    const Profile profile = profileCombo_
+                                ? static_cast<Profile>(profileCombo_->currentData().toInt())
+                                : Profile::Read;
+    const AgentBridge::Turn turn = bridge_->beginTurn(profile);
     turnId_ = turn.turnId;
     token_ = turn.token;
     configPath_ = bridge_->mcpConfigPath(turn);
     turnConsumed_ = false;
+    lastTurnStatus_ = QStringLiteral("进行中");
+    lastTurnDurationMs_ = -1;
+    reviewUndone_ = false;
+    reviewTurnId_.clear();
 
     if (configPath_.isEmpty()) {
         appendLog(QStringLiteral("[%1] 无法写入临时 MCP 配置，请检查临时目录权限。")
                       .arg(timestamp()));
     }
+    refreshReview();
 }
 
 void AgentSessionDialog::startAgent() {
@@ -406,8 +519,10 @@ void AgentSessionDialog::cancelAgent() {
 
 void AgentSessionDialog::refreshContext() {
     if (!contextView_ || !bridge_ || !bridge_->host() || turnId_.isEmpty()) return;
-    const QJsonObject context =
-        buildLiveContext(*bridge_->host(), *bridge_, Profile::Read);
+    const Profile profile = profileCombo_
+                                ? static_cast<Profile>(profileCombo_->currentData().toInt())
+                                : Profile::Read;
+    const QJsonObject context = buildLiveContext(*bridge_->host(), *bridge_, profile);
     const QString text = QString::fromUtf8(
         QJsonDocument(context).toJson(QJsonDocument::Indented));
     if (contextView_->toPlainText() == text) return;
@@ -422,7 +537,7 @@ void AgentSessionDialog::stopSession() {
 
     if (contextTimer_) contextTimer_->stop();
     const bool hadTurn = !turnId_.isEmpty();
-    if (hadTurn) bridge_->endTurn(turnId_);
+    if (hadTurn) finishTurnForReview();
     bridge_->stop();
     turnId_.clear();
     token_.clear();
@@ -441,11 +556,21 @@ void AgentSessionDialog::updateUi() {
 
     QString status;
     if (agentRunning) {
-        status = QStringLiteral("Agent 运行中 · 只读档位（token 仅本轮有效）");
+        const bool editProfile = profileCombo_ &&
+                                 profileCombo_->currentData().toInt() ==
+                                     static_cast<int>(Profile::Edit);
+        status = editProfile
+                     ? QStringLiteral("Agent 运行中 · 可编辑档位（写入可整轮撤销）")
+                     : QStringLiteral("Agent 运行中 · 只读档位（token 仅本轮有效）");
     } else if (!lastError_.isEmpty()) {
         status = QStringLiteral("Agent 异常 · %1").arg(lastError_.left(120));
     } else if (sessionReady) {
-        status = QStringLiteral("桥接就绪 · 等待启动 Agent（只读档位）");
+        status = QStringLiteral("桥接就绪 · 等待启动 Agent（%1档位）")
+                     .arg(profileCombo_ &&
+                                  profileCombo_->currentData().toInt() ==
+                                      static_cast<int>(Profile::Edit)
+                              ? QStringLiteral("可编辑")
+                              : QStringLiteral("只读"));
     } else {
         status = QStringLiteral("未启动");
     }
@@ -459,6 +584,9 @@ void AgentSessionDialog::updateUi() {
     configEdit_->setText(configPath_);
 
     promptEdit_->setEnabled(!agentRunning);
+    // A profile is fixed for the life of a turn (and its token), so it can only be
+    // changed while no CLI process runs; changing it rotates the turn below.
+    if (profileCombo_) profileCombo_->setEnabled(!agentRunning);
     // Starting also restarts a stopped bridge, so the launch button must stay
     // usable after 结束会话; otherwise the open panel has no way forward.
     launchButton_->setEnabled(!agentRunning);
@@ -490,6 +618,215 @@ void AgentSessionDialog::updateUi() {
 void AgentSessionDialog::copyFallbackCommand() {
     if (fallbackCommand_.isEmpty()) return;
     QGuiApplication::clipboard()->setText(fallbackCommand_);
+}
+
+void AgentSessionDialog::finishTurnForReview() {
+    if (!bridge_ || turnId_.isEmpty()) return;
+    // endTurn builds the authoritative ChangeSet from the live documents and the
+    // undo stack; the review then reads that record, never the agent's narrative.
+    if (bridge_->isTurnActive(turnId_)) bridge_->endTurn(turnId_);
+    reviewTurnId_ = turnId_;
+    turnId_.clear();
+    refreshReview();
+}
+
+void AgentSessionDialog::refreshReview() {
+    if (!reviewTree_ || !bridge_) return;
+
+    // Prefer the live turn while one is running (its calls stream in); otherwise
+    // show the last turn that ended, which is the one the buttons can revert.
+    const QString turnId = !turnId_.isEmpty() ? turnId_ : reviewTurnId_;
+    const AgentBridge::TurnReview review = bridge_->turnReview(turnId);
+    const core::TurnManager::TurnChangeSet& set = bridge_->changeSet(turnId);
+
+    int okCalls = 0;
+    int failedCalls = 0;
+    for (const QJsonValue& value : review.toolCalls) {
+        const QJsonObject call = value.toObject();
+        if (call.value(QStringLiteral("ok")).toBool()) {
+            ++okCalls;
+        } else {
+            ++failedCalls;
+        }
+    }
+
+    QString summary;
+    if (turnId.isEmpty()) {
+        summary = QStringLiteral("尚无轮次。启动 Agent 后，本轮的工具调用与节点变更会显示在这里。");
+    } else {
+        summary = QStringLiteral("轮次 %1 · 状态 %2 · 工具 %3 次（成功 %4 / 失败 %5）")
+                      .arg(turnId.left(18), lastTurnStatus_)
+                      .arg(review.toolCalls.size())
+                      .arg(okCalls)
+                      .arg(failedCalls);
+        if (lastTurnDurationMs_ >= 0) {
+            summary += QStringLiteral(" · 耗时 %1 ms").arg(lastTurnDurationMs_);
+        }
+    }
+    reviewSummary_->setText(summary);
+
+    reviewTree_->clear();
+
+    // Node changes grouped by document; each node expands to its property diffs.
+    QHash<QString, QTreeWidgetItem*> docItems;
+    QTreeWidgetItem* changesRoot = nullptr;
+    for (const QJsonValue& value : review.nodeChanges) {
+        const QJsonObject change = value.toObject();
+        const QString docId = change.value(QStringLiteral("docId")).toString();
+        const QString nodeId = change.value(QStringLiteral("nodeId")).toString();
+        const QString nodeName = change.value(QStringLiteral("nodeName")).toString();
+        const QString action = change.value(QStringLiteral("action")).toString();
+
+        if (!changesRoot) {
+            changesRoot = new QTreeWidgetItem(reviewTree_,
+                                              {QStringLiteral("节点变更")});
+            changesRoot->setFirstColumnSpanned(true);
+            changesRoot->setExpanded(true);
+        }
+        QTreeWidgetItem*& docItem = docItems[docId];
+        if (!docItem) {
+            docItem = new QTreeWidgetItem(changesRoot, {docId});
+            docItem->setFirstColumnSpanned(true);
+            docItem->setExpanded(true);
+        }
+        auto* nodeItem = new QTreeWidgetItem(docItem, {QStringLiteral("%1 · %2")
+                                                           .arg(nodeName, action)});
+        nodeItem->setData(0, kRoleDocId, docId);
+        nodeItem->setData(0, kRoleNodeId, nodeId);
+        nodeItem->setToolTip(0, QStringLiteral("双击定位到该节点"));
+
+        for (const QJsonValue& changeValue :
+             change.value(QStringLiteral("changes")).toArray()) {
+            const QJsonObject property = changeValue.toObject();
+            auto* propertyItem = new QTreeWidgetItem(
+                nodeItem,
+                {property.value(QStringLiteral("property")).toString(),
+                 formatJsonValue(property.value(QStringLiteral("before"))),
+                 formatJsonValue(property.value(QStringLiteral("after")))});
+            propertyItem->setData(0, kRoleDocId, docId);
+            propertyItem->setData(0, kRoleNodeId, nodeId);
+        }
+        nodeItem->setExpanded(true);
+    }
+
+    // Every tool call, in arrival order; failures keep their error code (7.4).
+    if (!review.toolCalls.isEmpty()) {
+        auto* callsRoot =
+            new QTreeWidgetItem(reviewTree_, {QStringLiteral("工具调用")});
+        callsRoot->setFirstColumnSpanned(true);
+        callsRoot->setExpanded(true);
+        for (const QJsonValue& value : review.toolCalls) {
+            const QJsonObject call = value.toObject();
+            const bool ok = call.value(QStringLiteral("ok")).toBool();
+            QString label = QStringLiteral("%1 · %2")
+                                .arg(shortToolName(call.value(QStringLiteral("tool")).toString()),
+                                     ok ? QStringLiteral("OK")
+                                        : QStringLiteral("失败 %1").arg(
+                                              call.value(QStringLiteral("errorCode")).toString()));
+            const qint64 durationMs = call.value(QStringLiteral("durationMs")).toInteger(-1);
+            auto* callItem = new QTreeWidgetItem(
+                callsRoot, {label,
+                            durationMs >= 0 ? QStringLiteral("%1 ms").arg(durationMs)
+                                            : QString(),
+                            call.value(QStringLiteral("summary")).toString()});
+            callItem->setToolTip(2, call.value(QStringLiteral("summary")).toString());
+        }
+    }
+
+    const bool anyChanged = std::any_of(
+        set.documents.begin(), set.documents.end(),
+        [](const core::TurnManager::DocumentChange& change) { return change.changed(); });
+
+    // The live turn has no sealed ChangeSet yet, so neither button may act on it.
+    const bool live = !turnId.isEmpty() && turnId == turnId_;
+    QString undoReason;
+    const bool turnRevertible =
+        !live && anyChanged && bridge_->canUndoTurn(turnId, &undoReason);
+    // A UI undo/redo after a panel undo can restore the turn's steps; drop the
+    // sticky "already undone" marker once the turn is revertible again.
+    if (reviewUndone_ && turnRevertible) reviewUndone_ = false;
+    const bool canUndo = !reviewUndone_ && turnRevertible;
+    if (undoButton_) undoButton_->setEnabled(canUndo);
+    if (rollbackButton_) {
+        rollbackButton_->setEnabled(!reviewUndone_ && !live && anyChanged);
+    }
+
+    QString statusText;
+    if (turnId.isEmpty()) {
+        statusText.clear();
+    } else if (reviewUndone_) {
+        statusText = QStringLiteral("本轮已撤销。");
+    } else if (live && !anyChanged) {
+        statusText = QStringLiteral("本轮进行中，尚未修改文档。");
+    } else if (live) {
+        statusText = QStringLiteral("本轮进行中，结束后可整轮撤销。");
+    } else if (!anyChanged) {
+        statusText = QStringLiteral("本轮没有修改文档，无可撤销内容。");
+    } else if (canUndo) {
+        statusText = QStringLiteral("本轮改动可整轮撤销。");
+    } else {
+        statusText = undoReason.isEmpty() ? QStringLiteral("本轮改动当前无法自动撤销。")
+                                          : undoReason;
+    }
+    if (reviewStatus_) reviewStatus_->setText(statusText);
+}
+
+void AgentSessionDialog::onReviewItemActivated(QTreeWidgetItem* item) {
+    if (!item) return;
+    const QString docId = item->data(0, kRoleDocId).toString();
+    const QString nodeId = item->data(0, kRoleNodeId).toString();
+    if (docId.isEmpty() || nodeId.isEmpty()) return;
+    emit reviewNodeActivated(docId, nodeId);
+}
+
+void AgentSessionDialog::undoReviewedTurn() {
+    if (!bridge_ || reviewTurnId_.isEmpty()) return;
+    QString error;
+    if (!bridge_->undoTurn(reviewTurnId_, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法撤销本轮"),
+                             error.isEmpty() ? QStringLiteral("撤销失败。") : error);
+        refreshReview();
+        return;
+    }
+    reviewUndone_ = true;
+    appendLog(QStringLiteral("[%1] 已撤销本轮 %2 的改动。")
+                  .arg(timestamp(), reviewTurnId_.left(18)));
+    refreshReview();
+}
+
+void AgentSessionDialog::rollbackReviewedTurn() {
+    if (!bridge_ || reviewTurnId_.isEmpty()) return;
+    // Double confirmation: this discards every user edit made after the turn.
+    const auto first = QMessageBox::warning(
+        this, QStringLiteral("强制回滚到轮前快照"),
+        QStringLiteral(
+            "将把本轮改动过的文档恢复为轮次开始前的快照。\n"
+            "本轮之后你在这些文档里做的修改也会一并丢弃，且不会进入撤销栈。\n\n"
+            "确定继续？"),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (first != QMessageBox::Yes) return;
+    const auto second = QMessageBox::warning(
+        this, QStringLiteral("再次确认"),
+        QStringLiteral("此操作不可撤销，确认丢弃本轮之后的用户编辑？"),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (second != QMessageBox::Yes) return;
+
+    QString error;
+    QString warning;
+    if (!bridge_->forceRollbackTurn(reviewTurnId_, &error, &warning)) {
+        QMessageBox::warning(this, QStringLiteral("回滚失败"),
+                             error.isEmpty() ? QStringLiteral("回滚失败。") : error);
+        refreshReview();
+        return;
+    }
+    reviewUndone_ = true;
+    appendLog(QStringLiteral("[%1] 已强制回滚本轮 %2 的文档快照。")
+                  .arg(timestamp(), reviewTurnId_.left(18)));
+    if (!warning.isEmpty()) {
+        appendLog(QStringLiteral("[%1] %2").arg(timestamp(), warning));
+        QMessageBox::information(this, QStringLiteral("回滚完成"), warning);
+    }
+    refreshReview();
 }
 
 void AgentSessionDialog::appendLog(const QString& text) {

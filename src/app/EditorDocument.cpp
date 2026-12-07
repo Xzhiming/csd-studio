@@ -3,8 +3,14 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <atomic>
 
 namespace csdstudio::app {
+
+std::uint64_t EditorDocument::nextStableId() {
+    static std::atomic<std::uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 bool EditorDocument::openFile(const QString& filePath, QString* errorOut) {
     std::string err;

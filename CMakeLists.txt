@@ -41,6 +41,7 @@ add_library(csdstudio_core STATIC
     src/core/xml/AttributeCodec.cpp
     src/core/xml/XmlDocument.cpp
     src/core/command/UndoStack.cpp
+    src/core/command/TurnManager.cpp
     src/core/scene/SceneModel.cpp
     src/core/scene/CsdTemplates.cpp
     src/core/workspace/WorkspacePaths.cpp

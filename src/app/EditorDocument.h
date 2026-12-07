@@ -2,6 +2,7 @@
 
 #include <QPointF>
 #include <QString>
+#include <cstdint>
 #include <set>
 #include <string>
 #include <vector>
@@ -20,6 +21,11 @@ public:
 
     QString filePath() const { return QString::fromStdString(session_.filePath()); }
     QString displayTitle() const;
+
+    // Stable identity for the lifetime of this document instance. Unlike the
+    // object address it is never reused, so the Agent bridge can key turn
+    // snapshots by it even after a closed document's memory is recycled.
+    std::uint64_t stableId() const { return stableId_; }
 
     csdstudio::core::CsdEditorSession& session() { return session_; }
     const csdstudio::core::CsdEditorSession& session() const { return session_; }
@@ -70,9 +76,11 @@ public:
     const std::vector<csd2csb::LintIssue>& lintIssues() const { return lintIssues_; }
 
 private:
+    static std::uint64_t nextStableId();
     static std::string pathToKey(const std::vector<int>& p);
     std::string lockKeyFor(const std::vector<int>& path) const;
 
+    const std::uint64_t stableId_ = nextStableId();
     csdstudio::core::CsdEditorSession session_;
     bool hasSelection_ = false;
     std::vector<int> selectedPath_;

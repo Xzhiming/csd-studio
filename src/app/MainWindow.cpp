@@ -814,15 +814,59 @@ void MainWindow::showAgentBridgeDialog() {
     }
 
     if (!agentHost_) agentHost_ = new agent::MainWindowAgentHost(this);
-    if (!agentBridge_) agentBridge_ = new agent::AgentBridge(agentHost_, this);
+    if (!agentBridge_) {
+        agentBridge_ = new agent::AgentBridge(agentHost_, this);
+        // Agent writes and panel-driven undo go through the same byte-patch stack as
+        // user edits, so every view has to re-read the document (design doc 7.2/7.4).
+        connect(agentBridge_, &agent::AgentBridge::documentsEdited, this, [this]() {
+            // A write tool may have changed structure, so rebuild the hierarchy;
+            // refreshTree preserves expanded branches for transform-only edits.
+            if (activeDocument()) syncAllViewsForActiveDocument(true, true);
+        });
+        connect(agentBridge_, &agent::AgentBridge::turnEnded, this, [this](const QString&) {
+            if (!activeDocument()) return;
+            syncAllViewsForActiveDocument(true, true);
+        });
+    }
     if (!agentDialog_) {
         auto* dialog = new agent::AgentSessionDialog(agentBridge_, this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &agent::AgentSessionDialog::reviewNodeActivated, this,
+                [this](const QString& docId, const QString& nodeId) {
+                    revealAgentNode(docId, nodeId);
+                });
         agentDialog_ = dialog;
     }
     agentDialog_->show();
     agentDialog_->raise();
     agentDialog_->activateWindow();
+}
+
+bool MainWindow::revealAgentNode(const QString& docId, const QString& nodeId) {
+    if (!agentBridge_) return false;
+    EditorDocument* doc = agentBridge_->document(docId);
+    if (!doc) return false;
+
+    // Switch tabs if the change belongs to another document.
+    for (int i = 0; i < static_cast<int>(documents_.size()); ++i) {
+        if (documents_[static_cast<size_t>(i)].get() == doc) {
+            if (i != activeTabIndex_) docTabBar_->setCurrentIndex(i);
+            break;
+        }
+    }
+    if (activeDocument() != doc) return false;
+
+    std::vector<int> path;
+    if (!agentBridge_->resolveNodeId(*doc, nodeId, &path)) return false;
+
+    doc->setSelection(path);
+    hierarchyPanel_->refreshTree();
+    hierarchyPanel_->syncSelectionFromDocument(true);
+    inspectorPanel_->refreshInspector(true);
+    if (timelinePanel_) timelinePanel_->syncNodeSelection();
+    viewport_->update();
+    updateWindowAndTabTitles();
+    return true;
 }
 
 bool MainWindow::clickInspectorCheckboxForSmoke(const QString& textFragment) {
@@ -2998,6 +3042,9 @@ void MainWindow::onUndo() {
         timelinePanel_->refresh();
         viewport_->update();
         updateWindowAndTabTitles();
+        // Undoing/redoing a user edit can move an Agent turn's steps out of (or
+        // back into) the top of the stack, so the Review panel must re-check it.
+        if (agentBridge_) agentBridge_->notifyTurnStateChanged();
     }
 }
 
@@ -3014,6 +3061,9 @@ void MainWindow::onRedo() {
         timelinePanel_->refresh();
         viewport_->update();
         updateWindowAndTabTitles();
+        // Undoing/redoing a user edit can move an Agent turn's steps out of (or
+        // back into) the top of the stack, so the Review panel must re-check it.
+        if (agentBridge_) agentBridge_->notifyTurnStateChanged();
     }
 }
 

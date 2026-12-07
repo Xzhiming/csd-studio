@@ -52,6 +52,10 @@ QJsonArray ToolRegistry::toolsJson(Profile profile) const {
         customMeta.insert(QStringLiteral("com.csdstudio/targetType"), meta.targetType);
         customMeta.insert(QStringLiteral("com.csdstudio/requiresConfirmation"),
                           meta.requiresConfirmation);
+        if (!meta.requiresAtLeastOne.isEmpty()) {
+            customMeta.insert(QStringLiteral("com.csdstudio/requiresAtLeastOne"),
+                              QJsonArray::fromStringList(meta.requiresAtLeastOne));
+        }
         tool.insert(QStringLiteral("_meta"), customMeta);
 
         tools.append(tool);

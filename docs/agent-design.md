@@ -1116,6 +1116,14 @@ AgentEvent {
 > `test_agent_launcher`（假 CLI）覆盖正常流、认证失败、工具调用生命周期与取消；
 > `test_agent_conversation_view` 覆盖卡片状态流转与清空。已知限制：`capture_viewport`
 > 当前包含选中框/网格叠加层。
+>
+> P0 加固（2026-12-10）：审计改为按会话目录
+> `sessions/<sessionId>/events.jsonl`，会话绑定 projectRoot，记录 turn/tool/callId/
+> 参数摘要/结果摘要/耗时/错误码/effects，参数中的疑似密钥字段递归脱敏，单文件 10 MB
+> 轮转、保留最近 5 个会话；协议侧补 `Accept: application/json, text/event-stream`
+> 校验（否则 406）、通知请求先鉴权再返回 202、首次 `initialize` 容忍携带 session 头；
+> 子进程环境显式追加 `NO_PROXY` / `no_proxy` 回环条目。`test_agent_bridge` 同时断言
+> 只读档位恰好暴露 12 个工具、写工具不可见，`test_agent_launcher` 断言代理变量。
 
 验收：
 
@@ -1135,6 +1143,29 @@ AgentEvent {
 - `NodeRef` 稳定身份与 `STALE_NODE` / `STALE_REVISION`。
 - ChangeSet 生成、Review 面板最小版、撤销本轮。
 - 权限档位与确认弹窗。
+
+> 实施状态（2026-12-11）：P1 骨架已完成。
+> `CsdEditorSession` 增加 `revision`（用户编辑、Agent 写入、撤销/重做 +1；保存不变；
+> 重新加载归 1 并开启新的 undo epoch），`UndoStep` 带 `origin` / `turnId` / `stepId`，
+> 合并只发生在同 `mergeKey` 且同 origin/turn 的步骤之间；`UndoStack` 新增
+> `mark` / `canUndoRange` / `canUndoTurn` / `undoRange` / `commitUndoRange`。
+> `TurnManager` 记录 Turn 开始时的 revision、undo epoch、undo cursor 与源文本，
+> 结束 Turn 生成 `TurnChangeSet`，`undoTurn` 先整体校验再逐文档应用 inverse patches，
+> 任一文档不满足（已关闭、已重载、其后有用户编辑）即整体拒绝并返回 CONFLICT。
+> `get_documents` / `get_editor_state` / `get_hierarchy` / `get_node(s)` / `get_selection` /
+> `find_nodes` / `get_lint_issues` 输出 `revision`，节点输出附 `stable`（`path:` 形式为 false）。
+>
+> P1 写入工具与 Review 最小版（2026-12-12）：新增 `set_node_transform`（位置 / 尺寸 /
+> 缩放 / 旋转 / 锚点 / 翻转 / 透明度，一次调用合并为一个 `UndoStep`，按 turn 归属可撤销）
+> 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
+> `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
+> `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，
+> 无实际变化不递增 revision。`AgentBridge::turnReview` 由工具实际结果生成变更节点列表与
+> 属性 before/after（不采信 Agent 自述）。会话页新增「Review」页：顶部轮次摘要 / 状态 /
+> 耗时 / 工具调用数，主体按文档分组列出变更节点（点击定位并聚焦视口）与属性前后值，
+> 工具调用逐条列出 OK/失败与错误码，底部 `撤销本轮`（冲突时禁用并显示原因）与
+> `强制回滚到轮前快照`（二次确认，提示丢弃本轮之后的用户编辑）。权限档位可在会话页切换
+> （只读 / 可编辑），切换后下一轮按新档位启动。
 
 验收：
 

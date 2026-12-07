@@ -1,5 +1,6 @@
 #include "app/agent/AgentBridge.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -29,6 +30,69 @@ namespace csdstudio::app::agent {
 namespace {
 
 constexpr qint64 kAuditRotateBytes = 10 * 1024 * 1024;
+constexpr int kAuditKeepSessions = 5;
+constexpr int kAuditTextLimit = 300;
+// Ended turns kept for the Review panel. Each record holds one full snapshot per
+// open document, so this must be bounded.
+constexpr std::size_t kKeepTurns = 32;
+
+// Short, stable tag for a project root. Audit sessions are named "<tag>-<time>-<id>"
+// so retention can be applied per project instead of across every project that
+// shares the app-data directory.
+QString projectTag(const QString& projectRoot) {
+    if (projectRoot.isEmpty()) return QStringLiteral("noproj");
+    const QByteArray digest =
+        QCryptographicHash::hash(projectRoot.toUtf8(), QCryptographicHash::Sha1).toHex();
+    return QString::fromLatin1(digest.left(8));
+}
+
+// Field names that must never reach disk verbatim (design doc 10.4 / 12.3).
+bool looksSecretKey(const QString& key) {
+    const QString lower = key.toLower();
+    return lower.contains(QStringLiteral("token")) ||
+           lower.contains(QStringLiteral("secret")) ||
+           lower.contains(QStringLiteral("password")) ||
+           lower.contains(QStringLiteral("api_key")) ||
+           lower.contains(QStringLiteral("apikey")) ||
+           lower.contains(QStringLiteral("authorization")) ||
+           lower.contains(QStringLiteral("credential"));
+}
+
+QJsonValue redactValue(const QJsonValue& value, int depth) {
+    if (depth > 6) return QStringLiteral("<too deep>");
+    if (value.isObject()) {
+        QJsonObject object;
+        const QJsonObject source = value.toObject();
+        for (auto it = source.begin(); it != source.end(); ++it) {
+            object.insert(it.key(),
+                          looksSecretKey(it.key()) ? QJsonValue(QStringLiteral("***"))
+                                                   : redactValue(it.value(), depth + 1));
+        }
+        return object;
+    }
+    if (value.isArray()) {
+        QJsonArray array;
+        for (const QJsonValue& item : value.toArray()) {
+            array.append(redactValue(item, depth + 1));
+        }
+        return array;
+    }
+    if (value.isString()) {
+        const QString text = value.toString();
+        // Bearer tokens sometimes appear inside otherwise innocuous strings.
+        if (text.startsWith(QStringLiteral("Bearer "), Qt::CaseInsensitive)) {
+            return QStringLiteral("Bearer ***");
+        }
+    }
+    return value;
+}
+
+QString boundedText(const QString& text) {
+    const QString compact = text.simplified();
+    return compact.size() > kAuditTextLimit
+               ? compact.left(kAuditTextLimit) + QStringLiteral("…")
+               : compact;
+}
 
 QByteArray compactJson(const QJsonObject& object) {
     return QJsonDocument(object).toJson(QJsonDocument::Compact);
@@ -119,8 +183,11 @@ QJsonObject buildHierarchyNode(const core::SceneNode& node,
     ++count;
 
     QJsonObject object;
-    object.insert(QStringLiteral("nodeId"),
-                  index.byPath.value(AgentBridge::pathKey(node.scenePath)));
+    const QString nodeId = index.byPath.value(AgentBridge::pathKey(node.scenePath));
+    object.insert(QStringLiteral("nodeId"), nodeId);
+    // path:<a/b/c> IDs shift after structural edits; tag:/action:/root do not.
+    object.insert(QStringLiteral("stable"),
+                  !nodeId.startsWith(QLatin1String("path:")));
     object.insert(QStringLiteral("name"), QString::fromStdString(node.name));
     object.insert(QStringLiteral("ctype"), QString::fromStdString(node.ctype));
     object.insert(QStringLiteral("tag"), node.tag);
@@ -161,29 +228,27 @@ QString toolResultText(const ToolResult& result) {
 
 class AgentAuditLog {
 public:
-    explicit AgentAuditLog(QString directory) : directory_(std::move(directory)) {}
+    explicit AgentAuditLog(QString filePath) : filePath_(std::move(filePath)) {}
 
     void log(const QJsonObject& entry) {
-        if (directory_.isEmpty()) return;
-        QDir dir(directory_);
-        if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) return;
+        if (filePath_.isEmpty()) return;
+        QFileInfo info(filePath_);
+        if (!info.dir().exists() && !info.dir().mkpath(QStringLiteral("."))) return;
 
-        const QString path = dir.filePath(QStringLiteral("audit.jsonl"));
-        QFileInfo info(path);
         if (info.exists() && info.size() > kAuditRotateBytes) {
-            const QString rotated = path + QStringLiteral(".1");
+            const QString rotated = filePath_ + QStringLiteral(".1");
             QFile::remove(rotated);
-            QFile::rename(path, rotated);
+            QFile::rename(filePath_, rotated);
         }
 
-        QFile file(path);
+        QFile file(filePath_);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) return;
         file.write(compactJson(entry));
         file.write("\n");
     }
 
 private:
-    QString directory_;
+    QString filePath_;
 };
 
 // ---------------------------------------------------------------------------
@@ -197,6 +262,7 @@ AgentBridge::AgentBridge(AgentHost* host, QObject* parent) : QObject(parent), ho
     http_ = new McpHttpServer(this);
     http_->setHandler([this](const HttpRequest& request) { return handleHttp(request); });
     registerReadTools(tools_, *this);
+    registerEditTools(tools_, *this);
 }
 
 AgentBridge::~AgentBridge() {
@@ -249,18 +315,233 @@ AgentBridge::Turn AgentBridge::beginTurn(Profile profile) {
         turn.token = QString::fromLatin1(raw.toHex());
     } while (turn.token.isEmpty() || turnsByToken_.contains(turn.token));
 
+    // Keep per-turn records bounded; only ended turns are eligible, so the turn
+    // being started is never pruned.
+    const std::vector<std::string> pruned = turnManager_.pruneEndedTurns(kKeepTurns);
+    for (const auto& id : pruned) reviews_.remove(QString::fromStdString(id));
+
     turnsByToken_.insert(turn.token, turn);
     tokenByTurn_.insert(turn.turnId, turn.token);
+    reviews_.insert(turn.turnId, TurnReview{});
+    turnManager_.beginTurn(turn.turnId.toStdString(), turnDocuments());
+    beginSessionTurn(turn);
     return turn;
 }
 
 bool AgentBridge::endTurn(const QString& turnId) {
     const auto it = tokenByTurn_.find(turnId);
     if (it == tokenByTurn_.end()) return false;
+    const Turn turn = turnsByToken_.value(it.value());
+
+    const core::TurnManager::TurnChangeSet changeSet = collectTurn(turnId);
+    logTurnEnd(turn, changeSet);
+
     turnsByToken_.remove(it.value());
     tokenByTurn_.erase(it);
     removeMcpConfig(turnId);
+    emit turnEnded(turnId);
     return true;
+}
+
+std::vector<core::TurnManager::Document> AgentBridge::turnDocuments() {
+    std::vector<core::TurnManager::Document> documents;
+    if (!host_) return documents;
+    refreshDocIds();
+    const int count = host_->documentCount();
+    for (int i = 0; i < count; ++i) {
+        EditorDocument* document = host_->documentAt(i);
+        if (!document) continue;
+        const QString id = docIds_.value(document);
+        if (id.isEmpty()) continue;
+        core::TurnManager::Document entry;
+        entry.key = id.toStdString();
+        entry.filePath = displayPath(document->filePath()).toStdString();
+        entry.session = &document->session();
+        documents.push_back(std::move(entry));
+    }
+    return documents;
+}
+
+core::TurnManager::TurnChangeSet AgentBridge::collectTurn(const QString& turnId) {
+    // Seal any open merge group so a later user edit cannot coalesce into the
+    // agent's last step and silently enlarge (or invalidate) the turn's range.
+    for (auto& document : turnDocuments()) {
+        if (document.session) document.session->sealMergeGroup();
+    }
+    return turnManager_.endTurn(turnId.toStdString(), turnDocuments());
+}
+
+const core::TurnManager::TurnChangeSet& AgentBridge::changeSet(const QString& turnId) const {
+    return turnManager_.changeSet(turnId.toStdString());
+}
+
+bool AgentBridge::canUndoTurn(const QString& turnId, QString* reasonOut) {
+    std::string reason;
+    const bool ok =
+        turnManager_.undoAvailable(turnId.toStdString(), turnDocuments(), &reason);
+    if (!ok && reasonOut) *reasonOut = QString::fromStdString(reason);
+    return ok;
+}
+
+bool AgentBridge::undoTurn(const QString& turnId, QString* errorOut) {
+    if (isTurnActive(turnId)) {
+        if (errorOut) *errorOut = QStringLiteral("本轮仍在进行中，无法撤销。");
+        return false;
+    }
+    std::string error;
+    const bool ok =
+        turnManager_.undoTurn(turnId.toStdString(), turnDocuments(), &error);
+    if (!ok && errorOut) *errorOut = QString::fromStdString(error);
+    logTurnRevert(turnId, QStringLiteral("turn.undo"), ok,
+                  ok ? QString() : QString::fromStdString(error));
+    if (ok) emit documentsEdited();
+    return ok;
+}
+
+bool AgentBridge::forceRollbackTurn(const QString& turnId, QString* errorOut,
+                                    QString* warningOut) {
+    auto fail = [&](const QString& reason) {
+        if (errorOut) *errorOut = reason;
+        logTurnRevert(turnId, QStringLiteral("turn.force_rollback"), false, reason);
+        return false;
+    };
+
+    if (isTurnActive(turnId)) {
+        return fail(QStringLiteral("本轮仍在进行中，无法回滚。"));
+    }
+    const std::string key = turnId.toStdString();
+    if (!turnManager_.hasTurn(key)) {
+        return fail(QStringLiteral("未知的 Turn。"));
+    }
+    if (changeSet(turnId).documents.empty()) collectTurn(turnId);
+    const core::TurnManager::TurnChangeSet& set = changeSet(turnId);
+    if (set.documents.empty()) {
+        return fail(QStringLiteral("本轮没有修改文档。"));
+    }
+
+    // Pass 1: validate every changed document without touching any of them, so a
+    // failure half-way through cannot leave the project partially rolled back.
+    struct Plan {
+        core::CsdEditorSession* session = nullptr;
+        const core::TurnManager::Snapshot* snapshot = nullptr;
+    };
+    const std::vector<core::TurnManager::Document> documents = turnDocuments();
+    std::vector<Plan> plans;
+    int closedCount = 0;
+    for (const auto& change : set.documents) {
+        if (change.closed) {
+            ++closedCount;
+            continue;
+        }
+        if (!change.changed()) continue;
+        const core::TurnManager::Snapshot* snap = turnManager_.snapshot(key, change.key);
+        if (!snap) return fail(QStringLiteral("缺少轮前快照，无法强制回滚。"));
+        core::CsdEditorSession* session = nullptr;
+        for (const auto& doc : documents) {
+            if (doc.key == change.key) {
+                session = doc.session;
+                break;
+            }
+        }
+        if (!session) {
+            // Closed after endTurn: it has no live session, so only its content
+            // could be restored. Skip it and tell the user below.
+            ++closedCount;
+            continue;
+        }
+        std::string parseError;
+        if (!core::XmlDocument::parse(snap->source, &parseError).root()) {
+            return fail(QStringLiteral("轮前快照已损坏，无法强制回滚。"));
+        }
+        plans.push_back(Plan{session, snap});
+    }
+    if (plans.empty()) {
+        if (closedCount > 0) return fail(QStringLiteral("文档已关闭，无法强制回滚。"));
+        return fail(QStringLiteral("本轮没有修改文档。"));
+    }
+
+    // Pass 2: restore each snapshot, reclaiming the clean/dirty state the document
+    // had before the turn.
+    for (const auto& plan : plans) {
+        std::string error;
+        if (!plan.session->restoreSnapshot(plan.snapshot->source,
+                                           plan.snapshot->dirty, &error)) {
+            return fail(QString::fromStdString(error));
+        }
+    }
+
+    const QString warning =
+        closedCount > 0
+            ? QStringLiteral("有 %1 个文档在本轮结束后被关闭，未能回滚。").arg(closedCount)
+            : QString();
+    if (warningOut) *warningOut = warning;
+    logTurnRevert(turnId, QStringLiteral("turn.force_rollback"), true, warning);
+    emit documentsEdited();
+    return true;
+}
+
+bool AgentBridge::isTurnActive(const QString& turnId) const {
+    return tokenByTurn_.contains(turnId);
+}
+
+void AgentBridge::notifyTurnStateChanged() {
+    emit turnStateChanged();
+}
+
+AgentBridge::TurnReview AgentBridge::turnReview(const QString& turnId) const {
+    return reviews_.value(turnId);
+}
+
+void AgentBridge::recordNodeChange(const QString& turnId, const QJsonObject& change) {
+    if (turnId.isEmpty() || change.isEmpty()) return;
+    reviews_[turnId].nodeChanges.append(change);
+}
+
+void AgentBridge::logTurnEnd(const Turn& turn,
+                             const core::TurnManager::TurnChangeSet& changeSet) {
+    const QString sessionId = ensureAuditSession();
+    if (sessionId.isEmpty()) return;
+    if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("ts"),
+                 QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    entry.insert(QStringLiteral("event"), QStringLiteral("turn.end"));
+    entry.insert(QStringLiteral("sessionId"), sessionId);
+    entry.insert(QStringLiteral("turnId"), turn.turnId);
+    entry.insert(QStringLiteral("undoAvailable"), changeSet.undoAvailable);
+    int changedCount = 0;
+    for (const auto& change : changeSet.documents) {
+        if (change.changed()) ++changedCount;
+    }
+    entry.insert(QStringLiteral("changedDocuments"), changedCount);
+    if (!changeSet.undoBlockedReason.empty()) {
+        entry.insert(QStringLiteral("undoBlockedReason"),
+                     QString::fromStdString(changeSet.undoBlockedReason));
+    }
+    audit_->log(entry);
+}
+
+void AgentBridge::logTurnRevert(const QString& turnId, const QString& event, bool ok,
+                                const QString& detail) {
+    const QString sessionId = ensureAuditSession();
+    if (sessionId.isEmpty()) return;
+    if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("ts"),
+                 QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    entry.insert(QStringLiteral("event"), event);
+    entry.insert(QStringLiteral("sessionId"), sessionId);
+    entry.insert(QStringLiteral("turnId"), turnId);
+    entry.insert(QStringLiteral("ok"), ok);
+    if (!detail.isEmpty()) {
+        // Failure reason on error; on success it records what was skipped (for a
+        // force rollback that could not include every document).
+        entry.insert(ok ? QStringLiteral("warning") : QStringLiteral("reason"),
+                     boundedText(detail));
+    }
+    audit_->log(entry);
 }
 
 AgentBridge::Turn* AgentBridge::turnForToken(const QString& token) {
@@ -328,19 +609,112 @@ void AgentBridge::removeMcpConfig(const QString& turnId) {
 void AgentBridge::setAuditDirectory(const QString& directory) {
     auditDirectory_ = directory;
     audit_.reset();
+    auditSessionId_.clear();
+    auditProjectRoot_.clear();
 }
 
-void AgentBridge::logToolCall(const QString& turnId, const QString& tool, bool ok,
-                              const QString& errorCode, qint64 durationMs) {
-    if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditDirectory_);
+QString AgentBridge::auditFilePath() const {
+    if (auditSessionId_.isEmpty()) return QString();
+    return QDir(auditDirectory_)
+        .filePath(QStringLiteral("sessions/%1/events.jsonl").arg(auditSessionId_));
+}
+
+QString AgentBridge::ensureAuditSession() {
+    if (auditDirectory_.isEmpty()) return QString();
+
+    // A session is bound to one project root (design doc 5.5). Switching projects
+    // starts a new session rather than appending to the old project's audit trail.
+    const QString projectRoot = host_ ? host_->projectRoot() : QString();
+    if (!auditSessionId_.isEmpty() && projectRoot == auditProjectRoot_) {
+        return auditSessionId_;
+    }
+
+    const QDir sessions(QDir(auditDirectory_).filePath(QStringLiteral("sessions")));
+    if (!sessions.exists() && !sessions.mkpath(QStringLiteral("."))) return QString();
+
+    const QString tag = projectTag(projectRoot);
+    auditSessionId_ = tag + QLatin1Char('-') +
+                      QDateTime::currentDateTimeUtc().toString(
+                          QStringLiteral("yyyyMMdd-HHmmss")) +
+                      QLatin1Char('-') +
+                      QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    auditProjectRoot_ = projectRoot;
+    audit_.reset();
+
+    // Keep only the most recent sessions for this project. Date order still holds
+    // within a tag because the timestamp follows the fixed tag. The new session
+    // directory does not exist yet, so leave room for it.
+    QStringList existing =
+        sessions.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (int i = existing.size() - 1; i >= 0; --i) {
+        if (!existing.at(i).startsWith(tag + QLatin1Char('-'))) existing.removeAt(i);
+    }
+    for (int i = 0; i + (kAuditKeepSessions - 1) < existing.size(); ++i) {
+        QDir(sessions.filePath(existing.at(i))).removeRecursively();
+    }
+    return auditSessionId_;
+}
+
+void AgentBridge::beginSessionTurn(const Turn& turn) {
+    const QString sessionId = ensureAuditSession();
+    if (sessionId.isEmpty()) return;
+
+    if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
+
     QJsonObject entry;
     entry.insert(QStringLiteral("ts"),
                  QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-    entry.insert(QStringLiteral("turnId"), turnId);
+    entry.insert(QStringLiteral("event"), QStringLiteral("turn.begin"));
+    entry.insert(QStringLiteral("sessionId"), sessionId);
+    entry.insert(QStringLiteral("turnId"), turn.turnId);
+    entry.insert(QStringLiteral("profile"), profileName(turn.profile));
+    entry.insert(QStringLiteral("projectRoot"),
+                 host_ ? host_->projectRoot() : QString());
+    audit_->log(entry);
+}
+
+void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
+                              const QString& callId,
+                              const QJsonObject& arguments,
+                              const ToolResult& result, qint64 durationMs) {
+    const QString sessionId = ensureAuditSession();
+    if (sessionId.isEmpty()) return;
+    if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("ts"),
+                 QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    entry.insert(QStringLiteral("event"), QStringLiteral("tool.call"));
+    entry.insert(QStringLiteral("sessionId"), sessionId);
+    entry.insert(QStringLiteral("turnId"), turn.turnId);
     entry.insert(QStringLiteral("tool"), tool);
-    entry.insert(QStringLiteral("ok"), ok);
-    if (!ok) entry.insert(QStringLiteral("errorCode"), errorCode);
+    entry.insert(QStringLiteral("callId"), callId);
+    entry.insert(QStringLiteral("ok"), result.ok);
     entry.insert(QStringLiteral("durationMs"), durationMs);
+
+    // Parameters and results are summarised, never stored in full: no complete
+    // XML or image bytes reach the audit file (design doc 10.4).
+    const QJsonObject redacted = redactValue(arguments, 0).toObject();
+    entry.insert(QStringLiteral("params"),
+                 QString::fromUtf8(compactJson(redacted)).left(kAuditTextLimit));
+    if (result.ok) {
+        entry.insert(QStringLiteral("resultSummary"), boundedText(result.summary));
+    } else {
+        entry.insert(QStringLiteral("errorCode"), result.errorCode);
+        entry.insert(QStringLiteral("resultSummary"),
+                     boundedText(result.errorMessage));
+    }
+
+    // Effects come from the registry so the audit trail can be filtered by them.
+    const ToolMeta* meta = tools_.meta(tool);
+    if (meta) {
+        QJsonArray effects;
+        for (const ToolEffect effect : meta->effects) {
+            effects.append(toolEffectName(effect));
+        }
+        entry.insert(QStringLiteral("effects"), effects);
+        entry.insert(QStringLiteral("targetType"), meta->targetType);
+    }
     audit_->log(entry);
 }
 
@@ -351,23 +725,31 @@ void AgentBridge::logToolCall(const QString& turnId, const QString& tool, bool o
 void AgentBridge::refreshDocIds() {
     if (!host_) return;
     QSet<EditorDocument*> live;
+    QSet<QString> liveIds;
     const int count = host_->documentCount();
     for (int i = 0; i < count; ++i) {
         EditorDocument* document = host_->documentAt(i);
         if (!document) continue;
         live.insert(document);
-        if (!docIds_.contains(document)) {
-            const QString id = QStringLiteral("doc_%1").arg(nextDocId_++);
-            docIds_.insert(document, id);
-            docsById_.insert(id, document);
-        }
+        // stableId is process-unique and never reused, so the docId survives the
+        // document being closed and another one opening at the same heap address.
+        const QString id = QStringLiteral("doc_%1").arg(document->stableId());
+        liveIds.insert(id);
+        docIds_.insert(document, id);
+        docsById_.insert(id, document);
     }
     for (auto it = docIds_.begin(); it != docIds_.end();) {
-        if (!live.contains(it.key())) {
-            docsById_.remove(it.value());
-            it = docIds_.erase(it);
-        } else {
+        if (live.contains(it.key())) {
             ++it;
+        } else {
+            it = docIds_.erase(it);
+        }
+    }
+    for (auto it = docsById_.begin(); it != docsById_.end();) {
+        if (liveIds.contains(it.key())) {
+            ++it;
+        } else {
+            it = docsById_.erase(it);
         }
     }
 }
@@ -482,6 +864,9 @@ QJsonObject AgentBridge::nodeJson(const core::SceneNode& node, const QString& no
                                   bool includeAll) const {
     QJsonObject object;
     object.insert(QStringLiteral("nodeId"), nodeId);
+    // path:<a/b/c> IDs shift after structural edits; tag:/action:/root do not.
+    object.insert(QStringLiteral("stable"),
+                  !nodeId.startsWith(QLatin1String("path:")));
     QJsonArray scenePath;
     for (const int index : node.scenePath) scenePath.append(index);
     object.insert(QStringLiteral("scenePath"), scenePath);
@@ -745,12 +1130,6 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
         return sendRpc(400, rpcError(id, -32600, QStringLiteral("非法 JSON-RPC 请求。")));
     }
 
-    // Notifications (no id) are acknowledged with 202 and never carry a body.
-    if (method.startsWith(QLatin1String("notifications/"))) {
-        response.status = 202;
-        return response;
-    }
-
     const QString token = bearerToken(request);
     Turn* turn = nullptr;
     if (!token.isEmpty()) {
@@ -768,9 +1147,26 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
                        {{QStringLiteral("WWW-Authenticate"), QStringLiteral("Bearer")}});
     }
 
+    // Design doc 6.1: the client must accept both response shapes. Browsers and
+    // probes send a bare `*/*`, which is deliberately rejected.
+    const QString accept = request.headers.value(QStringLiteral("accept")).toLower();
+    if (!accept.contains(QLatin1String("application/json")) ||
+        !accept.contains(QLatin1String("text/event-stream"))) {
+        return sendRpc(406,
+                       rpcError(id, -32000,
+                                QStringLiteral("Accept 必须同时包含 application/json 与 "
+                                               "text/event-stream。")));
+    }
+
+    // Design doc 6.2: when the client supplies Mcp-Session-Id, it must match the
+    // turn's binding. `initialize` is the one exception: a client that has not
+    // yet seen our response may retry with a stale header, and the turn has no
+    // session to compare against until initialize succeeds.
     const QString sessionHeader =
         request.headers.value(QStringLiteral("mcp-session-id"));
-    if (!sessionHeader.isEmpty() &&
+    const bool firstInitialize =
+        method == QLatin1String("initialize") && turn->sessionId.isEmpty();
+    if (!sessionHeader.isEmpty() && !firstInitialize &&
         (turn->sessionId.isEmpty() || sessionHeader != turn->sessionId)) {
         return sendRpc(404, rpcError(id, -32002, QStringLiteral("未知的 MCP 会话。")));
     }
@@ -785,6 +1181,19 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
             return sendRpc(400, rpcError(id, -32600,
                                          QStringLiteral("不支持的 MCP 协议版本。")));
         }
+    }
+
+    // Notifications (no id) are acknowledged with 202 and never carry a body.
+    // Authentication comes first: an unauthenticated peer must not be able to
+    // learn that the endpoint is live, nor bind a notification to a turn.
+    if (method.startsWith(QLatin1String("notifications/"))) {
+        if (!turn->initialized) {
+            return sendRpc(400,
+                           rpcError(id, -32002,
+                                    QStringLiteral("请先调用 initialize 建立 MCP 会话。")));
+        }
+        response.status = 202;
+        return response;
     }
 
     if (method == QLatin1String("initialize")) {
@@ -850,7 +1259,8 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
                                          QStringLiteral("缺少工具名称。")));
         }
         const QJsonObject arguments = params.value(QStringLiteral("arguments")).toObject();
-        const ToolResult toolResult = dispatchTool(name, arguments, *turn);
+        QString callId;
+        const ToolResult toolResult = dispatchTool(name, arguments, *turn, &callId);
 
         QJsonArray content;
         QJsonObject textItem;
@@ -869,9 +1279,7 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
         QJsonObject structured;
         structured.insert(QStringLiteral("ok"), toolResult.ok);
         structured.insert(QStringLiteral("tool"), name);
-        structured.insert(QStringLiteral("callId"),
-                          QStringLiteral("call_") +
-                              QUuid::createUuid().toString(QUuid::WithoutBraces));
+        structured.insert(QStringLiteral("callId"), callId);
         structured.insert(QStringLiteral("turnId"), turn->turnId);
         structured.insert(QStringLiteral("timestamp"),
                           QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
@@ -905,14 +1313,52 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
 }
 
 ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arguments,
-                                     Turn& turn) {
+                                     Turn& turn, QString* callIdOut) {
     QElapsedTimer timer;
     timer.start();
+
+    // One callId per dispatch, shared by the audit entry and the structured
+    // result so the two can be correlated.
+    const QString callId =
+        QStringLiteral("call_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (callIdOut) *callIdOut = callId;
 
     // Every outcome, including unknown/permission-denied tools, is audited and
     // surfaced to the UI. Otherwise probes and denied calls leave no trace.
     auto finish = [&](const ToolResult& result) {
-        logToolCall(turn.turnId, name, result.ok, result.errorCode, timer.elapsed());
+        const qint64 durationMs = timer.elapsed();
+        logToolCall(turn, name, callId, arguments, result, durationMs);
+        // The Review panel reads this record, not the agent's narrative (7.3).
+        QJsonObject call;
+        call.insert(QStringLiteral("tool"), name);
+        call.insert(QStringLiteral("callId"), callId);
+        call.insert(QStringLiteral("ok"), result.ok);
+        if (!result.ok) call.insert(QStringLiteral("errorCode"), result.errorCode);
+        call.insert(QStringLiteral("summary"), boundedText(result.ok ? result.summary
+                                                                   : result.errorMessage));
+        call.insert(QStringLiteral("durationMs"), durationMs);
+        reviews_[turn.turnId].toolCalls.append(call);
+        if (result.ok) {
+            // Prefer the handler's own verdict when it reports one; otherwise only
+            // effects that can mutate open document content refresh the views.
+            // (Opening, saving, exporting or configuring previews does not.)
+            const QJsonValue changed = result.data.value(QStringLiteral("changed"));
+            if (changed.isBool()) {
+                if (changed.toBool()) emit documentsEdited();
+            } else if (const ToolMeta* meta = tools_.meta(name)) {
+                for (const ToolEffect effect : meta->effects) {
+                    if (effect == ToolEffect::SceneWrite ||
+                        effect == ToolEffect::NodeCreate ||
+                        effect == ToolEffect::NodeDelete ||
+                        effect == ToolEffect::NodePropertyWrite ||
+                        effect == ToolEffect::EditorSelectionWrite ||
+                        effect == ToolEffect::UndoRedo) {
+                        emit documentsEdited();
+                        break;
+                    }
+                }
+            }
+        }
         emit toolCallFinished(turn.turnId, name, result.ok, result.errorCode);
         return result;
     };

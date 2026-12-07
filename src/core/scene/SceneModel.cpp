@@ -646,6 +646,10 @@ bool CsdEditorSession::loadFromString(const std::string& xmlSource,
     filePath_ = filePath;
     xmlDoc_ = std::move(parsed);
     undoStack_.clear();
+    revision_ = 1;
+    editOrigin_ = "user";
+    editTurnId_.clear();
+    applyEditContext();
     rebuildSceneTree();
     if (!sceneRoot_) {
         if (errorOut) *errorOut = "No <ObjectData> scene root found in CSD";
@@ -733,6 +737,7 @@ bool CsdEditorSession::undo() {
     if (!undoStack_.canUndo()) return false;
     xmlDoc_ = undoStack_.undo(xmlDoc_);
     undoStack_.commitUndo();
+    bumpRevision();
     rebuildSceneTree();
     return true;
 }
@@ -741,7 +746,85 @@ bool CsdEditorSession::redo() {
     if (!undoStack_.canRedo()) return false;
     xmlDoc_ = undoStack_.redo(xmlDoc_);
     undoStack_.commitRedo();
+    bumpRevision();
     rebuildSceneTree();
+    return true;
+}
+
+void CsdEditorSession::bumpRevision() {
+    ++revision_;
+}
+
+void CsdEditorSession::applyEditContext() {
+    undoStack_.setContext(editOrigin_.empty() ? std::string("user") : editOrigin_, editTurnId_);
+}
+
+void CsdEditorSession::setEditContext(const std::string& origin, const std::string& turnId) {
+    editOrigin_ = origin.empty() ? "user" : origin;
+    editTurnId_ = editOrigin_ == "user" ? std::string() : turnId;
+    applyEditContext();
+}
+
+// Pushes a step and rebuilds the tree as one content change. Every mutation path
+// funnels here so revision stays in sync with the undo stack.
+void CsdEditorSession::commitStep(UndoStep step) {
+    undoStack_.pushExecuted(std::move(step));
+    bumpRevision();
+    rebuildSceneTree();
+}
+
+std::vector<std::string> CsdEditorSession::undoStepIdsForTurn(const std::string& turnId,
+                                                              std::size_t begin,
+                                                              std::size_t end) const {
+    return undoStack_.stepIdsForTurn(turnId, begin, end);
+}
+
+bool CsdEditorSession::canUndoRange(std::size_t begin, std::size_t end,
+                                    std::string* reasonOut) const {
+    return undoStack_.canUndoRange(xmlDoc_, begin, end, reasonOut);
+}
+
+bool CsdEditorSession::canUndoTurn(const std::string& turnId, std::size_t begin,
+                                   std::size_t end, std::string* reasonOut) const {
+    return undoStack_.canUndoTurn(xmlDoc_, turnId, begin, end, reasonOut);
+}
+
+bool CsdEditorSession::undoRangeTo(std::size_t begin, std::size_t end, std::string* errorOut) {
+    std::string reason;
+    if (!undoStack_.canUndoRange(xmlDoc_, begin, end, &reason)) {
+        if (errorOut) *errorOut = reason.empty() ? "cannot undo range" : reason;
+        return false;
+    }
+    xmlDoc_ = undoStack_.undoRange(xmlDoc_, begin, end);
+    undoStack_.commitUndoRange(begin);
+    bumpRevision();
+    rebuildSceneTree();
+    return true;
+}
+
+bool CsdEditorSession::restoreSnapshot(const std::string& source, bool wasDirtyBefore,
+                                       std::string* errorOut) {
+    std::string parseErr;
+    XmlDocument parsed = XmlDocument::parse(source, &parseErr);
+    if (!parsed.root()) {
+        if (errorOut) *errorOut = parseErr.empty() ? "Invalid CSD XML" : parseErr;
+        return false;
+    }
+    xmlDoc_ = std::move(parsed);
+    undoStack_.clear();
+    // The restored content is the pre-turn state: if it was not the last saved
+    // state, the document must stay dirty so closing still prompts to save.
+    if (wasDirtyBefore) undoStack_.markDirty();
+    // Rollback happens outside any tool dispatch; never keep an agent context.
+    editOrigin_ = "user";
+    editTurnId_.clear();
+    applyEditContext();
+    bumpRevision();
+    rebuildSceneTree();
+    if (!sceneRoot_) {
+        if (errorOut) *errorOut = "No <ObjectData> scene root found in CSD";
+        return false;
+    }
     return true;
 }
 
@@ -797,8 +880,7 @@ bool CsdEditorSession::applyBatchNodeOps(const std::vector<NodeOpsSpec>& batch,
 
     if (!anyChanged) return false;
     xmlDoc_ = std::move(working);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
     return true;
 }
 
@@ -831,8 +913,7 @@ bool CsdEditorSession::removeNodeAttr(const std::vector<int>& scenePath,
     step.forwardPatches.push_back(*maybePatch);
     step.inversePatches.push_back(std::move(inv));
     xmlDoc_ = std::move(nextDoc);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
     return true;
 }
 
@@ -887,6 +968,99 @@ bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
     }
 
     return applyNodeOps(scenePath, ops, label.empty() ? "Move Node" : label, mergeKey);
+}
+
+bool CsdEditorSession::applyNodeTransform(const std::vector<int>& scenePath,
+                                          const TransformEdit& edit,
+                                          const std::string& label) {
+    const SceneNode* node = nodeAt(scenePath);
+    if (!node || !edit.any()) return false;
+
+    // Resolve the requested values, defaulting missing fields to the current state.
+    const float x = edit.hasPosition ? edit.position.x : node->position.x;
+    const float y = edit.hasPosition ? edit.position.y : node->position.y;
+    const float w = edit.hasSize ? edit.size.x : node->size.x;
+    const float h = edit.hasSize ? edit.size.y : node->size.y;
+    const float ax = edit.hasAnchor ? edit.anchor.x : node->anchorPoint.x;
+    const float ay = edit.hasAnchor ? edit.anchor.y : node->anchorPoint.y;
+
+    std::vector<ChildPatchSpec> ops;
+    if (edit.hasPosition) {
+        ops.push_back({"Position", "X", formatFloat4(x)});
+        ops.push_back({"Position", "Y", formatFloat4(y)});
+    }
+    if (edit.hasSize) {
+        ops.push_back({"Size", "X", formatFloat4(w)});
+        ops.push_back({"Size", "Y", formatFloat4(h)});
+    }
+    if (edit.hasAnchor) {
+        ops.push_back({"AnchorPoint", "ScaleX", formatFloat4(ax)});
+        ops.push_back({"AnchorPoint", "ScaleY", formatFloat4(ay)});
+    }
+    if (edit.hasScale) {
+        ops.push_back({"Scale", "ScaleX", formatFloat4(edit.scale.x)});
+        ops.push_back({"Scale", "ScaleY", formatFloat4(edit.scale.y)});
+    }
+    if (edit.hasRotationSkew) {
+        ops.push_back({"", "RotationSkewX", formatFloat4(edit.rotationSkew.x)});
+        ops.push_back({"", "RotationSkewY", formatFloat4(edit.rotationSkew.y)});
+    }
+    if (edit.hasFlipX) {
+        ops.push_back({"", "FlipX", formatBool(edit.flipX)});
+    }
+    if (edit.hasFlipY) {
+        ops.push_back({"", "FlipY", formatBool(edit.flipY)});
+    }
+    if (edit.hasAlpha) {
+        ops.push_back({"", "Alpha", std::to_string(edit.alpha)});
+    }
+
+    // Keep LayoutComponent margins & PrePosition synchronized, same as setNodePosition.
+    if (const SceneNode* parent = parentOf(scenePath)) {
+        const XmlElement* xmlEl = xmlDoc_.elementAt(node->xmlPath);
+        const float pw = parent->size.x;
+        const float ph = parent->size.y;
+        if (xmlEl) {
+            const float left = x - ax * w;
+            const float bottom = y - ay * h;
+            const float right = pw - (left + w);
+            const float top = ph - (bottom + h);
+            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
+                xmlEl->findAttr("LeftMargin")) {
+                ops.push_back({"", "LeftMargin", formatFloat4(left)});
+            }
+            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
+                xmlEl->findAttr("RightMargin")) {
+                ops.push_back({"", "RightMargin", formatFloat4(right)});
+            }
+            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
+                xmlEl->findAttr("TopMargin")) {
+                ops.push_back({"", "TopMargin", formatFloat4(top)});
+            }
+            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
+                xmlEl->findAttr("BottomMargin")) {
+                ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
+            }
+            if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PrePosition") &&
+                (edit.hasPosition || edit.hasAnchor)) {
+                // Same guard as setNodePosition(): never write percentages into an
+                // empty <PrePosition /> whose percent positioning is disabled.
+                const XmlElement* pre = xmlEl->findFirstChild("PrePosition");
+                if (!pre->attrs.empty() || node->posPercentXEnabled ||
+                    node->posPercentYEnabled) {
+                    ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
+                    ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
+                }
+            }
+            if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PreSize") &&
+                (edit.hasSize || edit.hasAnchor)) {
+                ops.push_back({"PreSize", "X", formatFloat4(w / pw)});
+                ops.push_back({"PreSize", "Y", formatFloat4(h / ph)});
+            }
+        }
+    }
+
+    return applyNodeOps(scenePath, ops, label, "");
 }
 
 bool CsdEditorSession::setNodeMargin(const std::vector<int>& scenePath,
@@ -1303,8 +1477,7 @@ bool CsdEditorSession::addNode(const std::vector<int>& parentScenePath,
     step.inversePatches.push_back(std::move(inverse));
 
     xmlDoc_ = std::move(nextDoc);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
 
     if (newScenePathOut) {
         *newScenePathOut = parentScenePath;
@@ -1330,8 +1503,7 @@ bool CsdEditorSession::removeNode(const std::vector<int>& scenePath) {
     step.inversePatches.push_back(std::move(inverse));
 
     xmlDoc_ = std::move(nextDoc);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
     return true;
 }
 
@@ -1457,8 +1629,7 @@ bool CsdEditorSession::moveNode(const std::vector<int>& scenePath,
     step.inversePatches.push_back(inverseInsert);
 
     xmlDoc_ = std::move(moved);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
     (void)wasClean;
 
     if (newScenePathOut) {
@@ -1557,8 +1728,7 @@ bool CsdEditorSession::duplicateNode(const std::vector<int>& scenePath,
     step.inversePatches.push_back(std::move(inverse));
 
     xmlDoc_ = std::move(nextDoc);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
 
     if (newScenePathOut) {
         *newScenePathOut = scenePath;
@@ -1684,8 +1854,7 @@ bool CsdEditorSession::pasteNodesXml(const std::vector<int>& parentScenePath,
     if (step.forwardPatches.empty()) return false;
 
     xmlDoc_ = std::move(working);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
 
     if (newScenePathsOut) {
         newScenePathsOut->clear();
@@ -2295,8 +2464,7 @@ bool CsdEditorSession::commitAnimationEdit(XmlDocument&& doc,
                                           bool anyChanged) {
     if (!anyChanged || step.forwardPatches.empty()) return false;
     xmlDoc_ = std::move(doc);
-    undoStack_.pushExecuted(std::move(step));
-    rebuildSceneTree();
+    commitStep(std::move(step));
     return true;
 }
 

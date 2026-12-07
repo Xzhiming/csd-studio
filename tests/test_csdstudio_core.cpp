@@ -13,6 +13,7 @@
 #include "csd2csb/CsdJsonSerializer.h"
 #include "csd2csb/CsdLinter.h"
 #include "csd2csb/CsdSerializer.h"
+#include "core/command/TurnManager.h"
 #include "core/scene/CsdTemplates.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
@@ -132,6 +133,214 @@ void testDragMoveCoalescingAndChildTagInsert() {
     assert(session.nodeAt({0})->color.b == 32);
     assert(session.undo());
     assert(session.xmlDocument().source() == kFixtureCsd);
+}
+
+void testRevisionAndTurnManager() {
+    // Revision starts at 1 after load and bumps on every content change, including
+    // undo/redo; saving does not change it.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        assert(session.revision() == 1);
+
+        assert(session.setNodePosition({0}, 110.0f, 210.0f));
+        assert(session.revision() == 2);
+        assert(session.undo());
+        assert(session.revision() == 3);
+        assert(session.redo());
+        assert(session.revision() == 4);
+        const std::uint64_t beforeSave = session.revision();
+        std::string saveErr;
+        const std::string tmp = (std::filesystem::temp_directory_path() /
+                                 "csdstudio_revision_test.csd")
+                                    .string();
+        assert(session.saveToFile(tmp, &saveErr));
+        assert(session.revision() == beforeSave);
+        std::filesystem::remove(tmp);
+
+        // A reload restarts at 1 and starts a fresh undo epoch.
+        const std::uint64_t epoch = session.undoStackEpoch();
+        assert(session.loadFromString(kFixtureCsd));
+        assert(session.revision() == 1);
+        assert(session.undoStackEpoch() != epoch);
+    }
+
+    // TurnManager: agent-tagged edits are collected per turn and reverted atomically.
+    {
+        CsdEditorSession a;
+        CsdEditorSession b;
+        assert(a.loadFromString(kFixtureCsd));
+        assert(b.loadFromString(kFixtureCsd));
+        const std::string aOriginal = a.xmlDocument().source();
+        const std::string bOriginal = b.xmlDocument().source();
+
+        TurnManager manager;
+        const std::vector<TurnManager::Document> docs = {
+            {"doc_a", "a.csd", &a}, {"doc_b", "b.csd", &b}};
+        manager.beginTurn("turn_1", docs);
+
+        a.setEditContext("agent", "turn_1");
+        b.setEditContext("agent", "turn_1");
+        assert(a.setNodePosition({0}, 50.0f, 60.0f));
+        assert(b.setNodePosition({0}, 70.0f, 80.0f));
+        assert(a.revision() == 2);
+        assert(b.revision() == 2);
+
+        const TurnManager::TurnChangeSet changeSet = manager.endTurn("turn_1", docs);
+        assert(!changeSet.empty());
+        assert(changeSet.undoAvailable);
+        assert(changeSet.documents.size() == 2);
+        assert(!changeSet.documents[0].stepIds.empty());
+        assert(!changeSet.documents[1].stepIds.empty());
+
+        std::string undoErr;
+        assert(manager.undoTurn("turn_1", docs, &undoErr));
+        assert(a.xmlDocument().source() == aOriginal);
+        assert(b.xmlDocument().source() == bOriginal);
+        assert(a.revision() == 3);
+        assert(b.revision() == 3);
+    }
+
+    // A user edit after the turn blocks "undo this turn" (CONFLICT), no partial revert.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        const std::string original = session.xmlDocument().source();
+        TurnManager manager;
+        const std::vector<TurnManager::Document> docs = {{"doc_a", "a.csd", &session}};
+        manager.beginTurn("turn_2", docs);
+
+        session.setEditContext("agent", "turn_2");
+        assert(session.setNodePosition({0}, 50.0f, 60.0f));
+        session.clearEditContext();
+        assert(session.setNodePosition({0}, 90.0f, 100.0f)); // user edit on top
+
+        const TurnManager::TurnChangeSet changeSet = manager.endTurn("turn_2", docs);
+        assert(!changeSet.undoAvailable);
+        assert(!changeSet.undoBlockedReason.empty());
+        std::string undoErr;
+        assert(!manager.undoTurn("turn_2", docs, &undoErr));
+        assert(!undoErr.empty());
+        // Nothing was reverted.
+        assert(session.xmlDocument().source() != original);
+        assert(session.nodeAt({0})->position.x == 90.0f);
+    }
+
+    // A closed document makes "undo this turn" unavailable.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        TurnManager manager;
+        manager.beginTurn("turn_3", {{"doc_a", "a.csd", &session}});
+        session.setEditContext("agent", "turn_3");
+        assert(session.setNodePosition({0}, 5.0f, 6.0f));
+        // Empty live-document list: the document was closed.
+        const TurnManager::TurnChangeSet changeSet = manager.endTurn("turn_3", {});
+        assert(!changeSet.undoAvailable);
+        std::string undoErr;
+        assert(!manager.undoTurn("turn_3", {}, &undoErr));
+    }
+
+    // undoAvailable() is live: the recorded ChangeSet stays "available", but an
+    // edit made after the turn disables the button until the user undoes it.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        TurnManager manager;
+        const std::vector<TurnManager::Document> docs = {{"doc_a", "a.csd", &session}};
+        manager.beginTurn("turn_4", docs);
+        session.setEditContext("agent", "turn_4");
+        assert(session.setNodePosition({0}, 50.0f, 60.0f));
+        session.clearEditContext();
+        const TurnManager::TurnChangeSet changeSet = manager.endTurn("turn_4", docs);
+        assert(changeSet.undoAvailable);
+
+        std::string reason;
+        assert(manager.undoAvailable("turn_4", docs, &reason));
+
+        assert(session.setNodePosition({0}, 90.0f, 100.0f)); // user edit on top
+        reason.clear();
+        assert(!manager.undoAvailable("turn_4", docs, &reason));
+        assert(!reason.empty());
+
+        // Undoing the user's step leaves the turn's step below the cursor, so the
+        // turn range is no longer the top of the stack and the live check stays false.
+        assert(session.undo());
+        assert(session.nodeAt({0})->position.x == 50.0f);
+        reason.clear();
+        assert(!manager.undoAvailable("turn_4", docs, &reason));
+
+        // The user can still reach the pre-turn state by undoing twice by hand.
+        assert(session.undo());
+        assert(session.nodeAt({0})->position.x == 100.0f);
+
+        // Unknown turn.
+        assert(!manager.undoAvailable("turn_missing", docs));
+    }
+
+    // pruneEndedTurns drops the oldest ended turns and never touches a live one.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        TurnManager manager;
+        const std::vector<TurnManager::Document> docs = {{"doc_a", "a.csd", &session}};
+        manager.beginTurn("turn_p1", docs);
+        manager.endTurn("turn_p1", docs);
+        manager.beginTurn("turn_p2", docs);
+        manager.endTurn("turn_p2", docs);
+        manager.beginTurn("turn_p3", docs); // still live
+        const std::vector<std::string> removed = manager.pruneEndedTurns(2);
+        assert(removed.size() == 1);
+        assert(removed[0] == "turn_p1");
+        assert(!manager.hasTurn("turn_p1"));
+        assert(manager.hasTurn("turn_p2"));
+        assert(manager.hasTurn("turn_p3"));
+    }
+
+    // Partial flip edits keep the untouched axis.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        TransformEdit both;
+        both.hasFlip = true;
+        both.hasFlipX = true;
+        both.hasFlipY = true;
+        both.flipX = true;
+        both.flipY = true;
+        assert(session.applyNodeTransform({0}, both));
+        assert(session.nodeAt({0})->flipX);
+        assert(session.nodeAt({0})->flipY);
+
+        TransformEdit xOnly;
+        xOnly.hasFlip = true;
+        xOnly.hasFlipX = true;
+        xOnly.flipX = false;
+        assert(session.applyNodeTransform({0}, xOnly));
+        assert(!session.nodeAt({0})->flipX);
+        assert(session.nodeAt({0})->flipY); // y was not in the request
+    }
+
+    // restoreSnapshot restores the snapshot's clean/dirty state.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        const std::string cleanSource = session.xmlDocument().source();
+        assert(!session.isDirty());
+
+        assert(session.setNodePosition({0}, 5.0f, 6.0f));
+        const std::string dirtySource = session.xmlDocument().source();
+        assert(session.isDirty());
+
+        std::string restoreErr;
+        assert(session.restoreSnapshot(dirtySource, true, &restoreErr));
+        assert(session.isDirty());
+        assert(session.xmlDocument().source() == dirtySource);
+
+        assert(session.restoreSnapshot(cleanSource, false, &restoreErr));
+        assert(!session.isDirty());
+        assert(session.xmlDocument().source() == cleanSource);
+        assert(!session.canUndo());
+    }
 }
 
 void testStructuralNodeEditing() {
@@ -1696,6 +1905,7 @@ int main() {
     run("testCodec", testCodec);
     run("testPureSceneHierarchyAndInPlaceEdit", testPureSceneHierarchyAndInPlaceEdit);
     run("testDragMoveCoalescingAndChildTagInsert", testDragMoveCoalescingAndChildTagInsert);
+    run("testRevisionAndTurnManager", testRevisionAndTurnManager);
     run("testStructuralNodeEditing", testStructuralNodeEditing);
     run("testExportPathOverrides", testExportPathOverrides);
     run("testNewFileTemplates", testNewFileTemplates);

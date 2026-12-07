@@ -112,10 +112,14 @@ RunResult runLauncher(const QString& configPath) {
 
 void testHappyPath(const QString& dir) {
     const QString dumpPath = dir + QStringLiteral("/args.txt");
+    const QString envPath = dir + QStringLiteral("/env.txt");
     const QString exePath = dir + QStringLiteral("/fake-claude");
     const QByteArray body =
         "{ for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done; } > " +
         shellQuote(dumpPath).toUtf8() +
+        "\n"
+        "{ printf '%s\\n' \"$NO_PROXY\"; printf '%s\\n' \"$no_proxy\"; } > " +
+        shellQuote(envPath).toUtf8() +
         "\n"
         "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_1\","
         "\"mcp_servers\":[{\"name\":\"csdstudio\",\"status\":\"connected\"}]}'\n"
@@ -155,6 +159,16 @@ void testHappyPath(const QString& dir) {
 
     for (const QString& arg : args) {
         assert(!arg.contains(QStringLiteral("SECRET_TOKEN")));
+    }
+
+    // Loopback must bypass any proxy, in both spellings (design doc 6.1).
+    const QStringList envLines = readDump(envPath);
+    assert(envLines.size() == 2);
+    for (const QString& line : envLines) {
+        const QStringList entries = line.split(QLatin1Char(','));
+        assert(entries.contains(QStringLiteral("127.0.0.1")));
+        assert(entries.contains(QStringLiteral("localhost")));
+        assert(entries.contains(QStringLiteral("::1")));
     }
 }
 

@@ -32,6 +32,34 @@ struct ResourceSpec {
     std::string plist;
 };
 
+// Partial transform edit: only fields with has* set are written. Applied as a
+// single undo step so a multi-field Agent edit is one revision bump.
+struct TransformEdit {
+    bool hasPosition = false;
+    bool hasSize = false;
+    bool hasAnchor = false;
+    bool hasScale = false;
+    bool hasRotationSkew = false;
+    bool hasFlip = false;
+    // Per-axis flags: writing only the supplied axis keeps the other one intact.
+    bool hasFlipX = false;
+    bool hasFlipY = false;
+    bool hasAlpha = false;
+    Vec2f position{0.0f, 0.0f};
+    Vec2f size{0.0f, 0.0f};
+    Vec2f anchor{0.0f, 0.0f};
+    Vec2f scale{1.0f, 1.0f};
+    Vec2f rotationSkew{0.0f, 0.0f};
+    bool flipX = false;
+    bool flipY = false;
+    int alpha = 255;
+
+    bool any() const {
+        return hasPosition || hasSize || hasAnchor || hasScale || hasRotationSkew ||
+               hasFlip || hasAlpha;
+    }
+};
+
 // Pure Cocos Studio Scene Graph node (excludes XML property sub-tags like <Position>, <Size>, etc.)
 struct SceneNode {
     std::vector<int> scenePath; // Path in SceneNode tree ([] for root ObjectData, [0, 2] for child)
@@ -338,6 +366,39 @@ public:
     bool undo();
     bool redo();
 
+    // Content revision: bumped on every content change (user edit, agent write,
+    // undo/redo). Saving does not change it. Starts at 1 after load.
+    std::uint64_t revision() const { return revision_; }
+
+    // Origin/turn tagging for subsequent edits. The agent path sets "agent" + turnId
+    // before dispatching a tool; everything else stays "user".
+    void setEditContext(const std::string& origin, const std::string& turnId = {});
+    void clearEditContext() { setEditContext("user", {}); }
+    const std::string& editOrigin() const { return editOrigin_; }
+
+    // Undo marks and per-turn reversion (design doc 7.2).
+    UndoMark undoMark() const { return undoStack_.mark(); }
+    std::size_t undoStepCount() const { return undoStack_.stepCount(); }
+    std::size_t undoCursor() const { return undoStack_.cursor(); }
+    std::uint64_t undoStackEpoch() const { return undoStack_.stackEpoch(); }
+    std::vector<std::string> undoStepIdsForTurn(const std::string& turnId,
+                                                std::size_t begin,
+                                                std::size_t end) const;
+    // Reverts the contiguous top range [begin, end) as one revision bump. Returns
+    // false with a reason when the range is not the safe top of the stack.
+    bool canUndoRange(std::size_t begin, std::size_t end, std::string* reasonOut) const;
+    // Same as canUndoRange() but also requires every step in the range to belong to
+    // `turnId`; interleaved user steps or steps from another turn block the revert.
+    bool canUndoTurn(const std::string& turnId, std::size_t begin, std::size_t end,
+                     std::string* reasonOut) const;
+    bool undoRangeTo(std::size_t begin, std::size_t end, std::string* errorOut);
+    // Restores the whole document source from a snapshot (force rollback). Bumps
+    // revision, clears undo/redo history, resets the edit context, and marks the
+    // document dirty when `wasDirtyBefore` is true (the restored pre-turn content
+    // did not match the last save).
+    bool restoreSnapshot(const std::string& source, bool wasDirtyBefore,
+                         std::string* errorOut);
+
     // Formatting helpers matching Cocos Studio's "%.4f" convention
     static std::string formatFloat4(float v);
     static std::string formatBool(bool v) { return v ? "True" : "False"; }
@@ -369,6 +430,12 @@ public:
                          float y,
                          const std::string& mergeKey = "",
                          const std::string& label = "");
+
+    // Applies any subset of transform fields as one atomic undo step. Mirrors the
+    // per-field setters (position keeps LayoutComponent margins/PrePosition in sync).
+    bool applyNodeTransform(const std::vector<int>& scenePath,
+                            const TransformEdit& edit,
+                            const std::string& label = "Transform Node");
 
     // Move the node so the given layout margin edge matches `value`
     // ("LeftMargin" / "RightMargin" / "TopMargin" / "BottomMargin").
@@ -602,6 +669,13 @@ private:
     std::unique_ptr<SceneNode> sceneRoot_;
     size_t sceneNodeCount_ = 0;
     AnimationData animation_;
+    std::uint64_t revision_ = 1;
+    std::string editOrigin_ = "user";
+    std::string editTurnId_;
+
+    void bumpRevision();
+    void applyEditContext();
+    void commitStep(UndoStep step);
 };
 
 } // namespace csdstudio::core

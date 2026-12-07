@@ -12,6 +12,7 @@
 #include "app/agent/AgentTypes.h"
 #include "app/agent/McpHttpServer.h"
 #include "app/agent/ToolRegistry.h"
+#include "core/command/TurnManager.h"
 
 namespace csdstudio::app {
 class EditorDocument;
@@ -48,6 +49,14 @@ public:
         QHash<QString, QString> byPath; // pathKey(scenePath) -> nodeId
     };
 
+    // Authoritative per-turn record for the Review panel (design doc 7.3): the
+    // tool calls this turn made and the node property changes its write handlers
+    // reported. Never derived from the agent's own narrative.
+    struct TurnReview {
+        QJsonArray toolCalls;   // {tool, ok, errorCode, summary, durationMs}
+        QJsonArray nodeChanges; // {docId, nodeId, nodeName, action, changes[]}
+    };
+
     explicit AgentBridge(AgentHost* host, QObject* parent = nullptr);
     ~AgentBridge() override;
 
@@ -61,6 +70,33 @@ public:
     Turn* turnForToken(const QString& token);
     const Turn* turnForToken(const QString& token) const;
 
+    // Per-turn change set and reversion (design doc 7.2 / 7.3). endTurn() builds
+    // the ChangeSet from the live documents and the undo stack; the panel reads it
+    // and may then call undoTurn() / forceRollbackTurn().
+    const core::TurnManager::TurnChangeSet& changeSet(const QString& turnId) const;
+    // All-or-nothing revert of the turn's agent steps. Returns false with a reason
+    // when the turn is not the safe top of the undo stack.
+    bool undoTurn(const QString& turnId, QString* errorOut);
+    // Live check for the panel: re-evaluates the current undo stacks, so an edit
+    // made after the turn disables "撤销本轮" without waiting for a new endTurn.
+    bool canUndoTurn(const QString& turnId, QString* reasonOut = nullptr);
+    // Restores every changed document from its pre-turn snapshot, discarding any
+    // user edits made after the turn. Intended for the panel's double-confirm path.
+    // Documents that were closed before the turn ended cannot be restored; when
+    // `warningOut` is non-null it receives a description of what was left alone.
+    bool forceRollbackTurn(const QString& turnId, QString* errorOut,
+                           QString* warningOut = nullptr);
+    // True while `turnId` still owns a live MCP token (its own tool call is running).
+    bool isTurnActive(const QString& turnId) const;
+    // Emits turnStateChanged(); the host calls this after a user edit or undo/redo
+    // so the Review panel re-evaluates whether the turn can still be reverted.
+    void notifyTurnStateChanged();
+    // Tool calls and node changes recorded for the turn, in arrival order.
+    TurnReview turnReview(const QString& turnId) const;
+    // Adds one node change to the turn's review; called by write handlers through
+    // the ToolContext so the panel does not have to parse the tool's summary.
+    void recordNodeChange(const QString& turnId, const QJsonObject& change);
+
     QString mcpConfigJson(const Turn& turn) const;
     // Writes the config to a 0600 temp file and returns its path.
     QString mcpConfigPath(const Turn& turn);
@@ -68,6 +104,9 @@ public:
 
     // Tests and UI can redirect audit output away from the real app-data dir.
     void setAuditDirectory(const QString& directory);
+    // Current audit session (bound to projectRoot) and its events.jsonl path.
+    QString auditSessionId() const { return auditSessionId_; }
+    QString auditFilePath() const;
 
     AgentHost* host() const { return host_; }
     ToolRegistry& tools() { return tools_; }
@@ -104,13 +143,35 @@ public:
 signals:
     void toolCallFinished(const QString& turnId, const QString& tool, bool ok,
                           const QString& errorCode);
+    // Emitted after endTurn() built the ChangeSet, so the panel can refresh Review
+    // and the main window can repaint documents the agent wrote.
+    void turnEnded(const QString& turnId);
+    // Emitted after any successful write to an open document (agent or panel-driven
+    // undo), so views refresh even before the turn ends.
+    void documentsEdited();
+    // The open documents changed outside the agent (host undo/redo); the Review
+    // panel should re-check the turn's revertibility without a full view rebuild.
+    void turnStateChanged();
 
 private:
     HttpResponse handleHttp(const HttpRequest& request);
     ToolResult dispatchTool(const QString& name, const QJsonObject& arguments,
-                            Turn& turn);
-    void logToolCall(const QString& turnId, const QString& tool, bool ok,
-                     const QString& errorCode, qint64 durationMs);
+                            Turn& turn, QString* callIdOut = nullptr);
+    void logToolCall(const Turn& turn, const QString& tool, const QString& callId,
+                     const QJsonObject& arguments, const ToolResult& result,
+                     qint64 durationMs);
+    // Session directory for the current project root, created on demand.
+    QString ensureAuditSession();
+    void beginSessionTurn(const Turn& turn);
+    // Current open documents in TurnManager form (key = docId, path = displayPath).
+    std::vector<core::TurnManager::Document> turnDocuments();
+    // Seals merge groups and collects the turn's steps; returns the ChangeSet.
+    core::TurnManager::TurnChangeSet collectTurn(const QString& turnId);
+    void logTurnEnd(const Turn& turn, const core::TurnManager::TurnChangeSet& changeSet);
+    // Audits panel-driven reversion ("turn.undo" / "turn.force_rollback").
+    // `detail` is the failure reason, or on success a warning about what was skipped.
+    void logTurnRevert(const QString& turnId, const QString& event, bool ok,
+                       const QString& detail);
 
     void refreshDocIds();
 
@@ -119,14 +180,18 @@ private:
     McpHttpServer* http_ = nullptr;
     std::unique_ptr<AgentAuditLog> audit_;
     QString auditDirectory_;
+    QString auditSessionId_;
+    QString auditProjectRoot_;
 
     QHash<QString, Turn> turnsByToken_;     // token -> Turn
     QHash<QString, QString> tokenByTurn_;   // turnId -> token
     QHash<QString, QString> configPaths_;   // turnId -> temp MCP config path
 
+    core::TurnManager turnManager_;
+    QHash<QString, TurnReview> reviews_;    // turnId -> review record
+
     QHash<EditorDocument*, QString> docIds_;
     QHash<QString, EditorDocument*> docsById_;
-    int nextDocId_ = 1;
 };
 
 } // namespace csdstudio::app::agent

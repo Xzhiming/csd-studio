@@ -62,6 +62,9 @@ struct ToolMeta {
     bool requiresConfirmation = false;
     Profile minProfile = Profile::Read;
     QJsonObject inputSchema;
+    // Property names of which at least one must be supplied (design doc 17.1);
+    // emitted as com.csdstudio/requiresAtLeastOne and enforced by the handler.
+    QStringList requiresAtLeastOne;
 };
 
 struct ToolImage {

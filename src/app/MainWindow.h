@@ -104,6 +104,9 @@ private:
     void closeTabAt(int index);
     // Lazily creates the read-only Agent bridge and opens its session window.
     void showAgentBridgeDialog();
+    // Review panel click-to-locate: switches to the document, selects the node by
+    // its bridge id, reveals it in the hierarchy and focuses the viewport.
+    bool revealAgentNode(const QString& docId, const QString& nodeId);
     // Same as closeTabAt but reports whether the tab was really closed (false when
     // the user cancels at the unsaved-changes prompt or saving fails).
     bool closeDocumentTab(int index);

@@ -103,6 +103,21 @@ QProcessEnvironment minimalEnvironment(const QString& program) {
 #endif
     if (!path.isEmpty()) env.insert(QStringLiteral("PATH"), path);
 
+    // Design doc 6.1: loopback must never go through a proxy. Inherited entries
+    // are kept, and the loopback hosts are appended in both spellings because
+    // libcurl honours the lowercase form on Unix.
+    const QStringList loopback = {QStringLiteral("127.0.0.1"),
+                                  QStringLiteral("localhost"),
+                                  QStringLiteral("::1")};
+    for (const QString& key : {QStringLiteral("NO_PROXY"), QStringLiteral("no_proxy")}) {
+        QStringList entries =
+            env.value(key).split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString& host : loopback) {
+            if (!entries.contains(host)) entries.append(host);
+        }
+        env.insert(key, entries.join(QLatin1Char(',')));
+    }
+
     return env;
 }
 

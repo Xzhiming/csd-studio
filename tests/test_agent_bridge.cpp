@@ -147,6 +147,7 @@ struct RequestOptions {
     QString method = QStringLiteral("POST");
     QString path = QStringLiteral("/mcp");
     QString contentType = QStringLiteral("application/json");
+    QString accept = QStringLiteral("application/json, text/event-stream");
 };
 
 QByteArray buildRequest(quint16 port, const RequestOptions& options) {
@@ -158,7 +159,9 @@ QByteArray buildRequest(quint16 port, const RequestOptions& options) {
                " HTTP/1.1\r\n";
     request += "Host: " + host.toUtf8() + "\r\n";
     request += "Content-Type: " + options.contentType.toUtf8() + "\r\n";
-    request += "Accept: application/json, text/event-stream\r\n";
+    if (!options.accept.isEmpty()) {
+        request += "Accept: " + options.accept.toUtf8() + "\r\n";
+    }
     if (!options.token.isEmpty()) {
         request += "Authorization: Bearer " + options.token + "\r\n";
     }
@@ -204,6 +207,28 @@ QJsonObject callTool(quint16 port, const QByteArray& token, const QString& sessi
     const RawResponse response = sendRaw(port, buildRequest(port, options));
     assert(response.status == 200);
     return jsonResult(response);
+}
+
+// Runs initialize + notifications/initialized for `token` and returns the session.
+QString initSession(quint16 port, const QByteArray& token) {
+    QJsonObject params;
+    params.insert(QStringLiteral("protocolVersion"), QStringLiteral("2025-06-18"));
+    params.insert(QStringLiteral("capabilities"), QJsonObject());
+    params.insert(QStringLiteral("clientInfo"),
+                  QJsonObject{{QStringLiteral("name"), QStringLiteral("test")},
+                              {QStringLiteral("version"), QStringLiteral("1")}});
+    RequestOptions options;
+    options.token = token;
+    options.body = rpcBody(QStringLiteral("initialize"), 1, params);
+    const RawResponse response = sendRaw(port, buildRequest(port, options));
+    assert(response.status == 200);
+    const QString sessionId = response.headers.value(QStringLiteral("mcp-session-id"));
+    assert(!sessionId.isEmpty());
+
+    options.sessionId = sessionId;
+    options.body = rpcBody(QStringLiteral("notifications/initialized"), 1, QJsonObject());
+    assert(sendRaw(port, buildRequest(port, options)).status == 202);
+    return sessionId;
 }
 
 } // namespace
@@ -306,9 +331,36 @@ int main(int argc, char** argv) {
         options.contentType = QStringLiteral("text/plain");
         options.body = rpcBody(QStringLiteral("ping"), 1, QJsonObject());
         assert(sendRaw(port, buildRequest(port, options)).status == 415);
+
+        // Design doc 6.1 requires both response shapes in Accept.
+        options = RequestOptions();
+        options.token = turn.token.toLatin1();
+        options.accept = QStringLiteral("*/*");
+        options.body = rpcBody(QStringLiteral("ping"), 1, QJsonObject());
+        assert(sendRaw(port, buildRequest(port, options)).status == 406);
+
+        options = RequestOptions();
+        options.token = turn.token.toLatin1();
+        options.accept.clear();
+        options.body = rpcBody(QStringLiteral("ping"), 1, QJsonObject());
+        assert(sendRaw(port, buildRequest(port, options)).status == 406);
     }
 
-    // Initialize.
+    // Notifications are authenticated before they are acknowledged.
+    {
+        RequestOptions options;
+        options.body = rpcBody(QStringLiteral("notifications/initialized"), 1,
+                               QJsonObject());
+        assert(sendRaw(port, buildRequest(port, options)).status == 401);
+
+        options.token = turn.token.toLatin1();
+        // Authenticated but before initialize: still refused.
+        assert(sendRaw(port, buildRequest(port, options)).status == 400);
+    }
+
+    // Initialize. A stale session header on the very first initialize is
+    // tolerated (the client has not seen our session yet); the response binds
+    // the turn to the new session.
     QString sessionId;
     {
         QJsonObject params;
@@ -319,6 +371,7 @@ int main(int argc, char** argv) {
                                   {QStringLiteral("version"), QStringLiteral("1")}});
         RequestOptions options;
         options.token = turn.token.toLatin1();
+        options.sessionId = QStringLiteral("stale-session");
         options.body = rpcBody(QStringLiteral("initialize"), 1, params);
         const RawResponse response = sendRaw(port, buildRequest(port, options));
         assert(response.status == 200);
@@ -332,6 +385,19 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("name"))
                    .toString() == QStringLiteral("csdstudio"));
+    }
+
+    // An authenticated notification after initialize is acknowledged with 202
+    // and no body.
+    {
+        RequestOptions options;
+        options.token = turn.token.toLatin1();
+        options.sessionId = sessionId;
+        options.body = rpcBody(QStringLiteral("notifications/initialized"), 1,
+                               QJsonObject());
+        const RawResponse response = sendRaw(port, buildRequest(port, options));
+        assert(response.status == 202);
+        assert(response.body.isEmpty());
     }
 
     // Session mismatch is rejected.
@@ -366,6 +432,17 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("capture_viewport")));
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
+
+        // P0 acceptance: exactly the 12 read tools, nothing that writes or
+        // reaches the shell/filesystem.
+        const QSet<QString> expected = {
+            QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
+            QStringLiteral("get_editor_state"), QStringLiteral("get_hierarchy"),
+            QStringLiteral("get_node"),         QStringLiteral("get_nodes"),
+            QStringLiteral("get_selection"),    QStringLiteral("find_nodes"),
+            QStringLiteral("get_resources"),    QStringLiteral("get_lint_issues"),
+            QStringLiteral("get_preview_state"), QStringLiteral("capture_viewport")};
+        assert(names == expected);
     }
 
     // get_documents / get_editor_state.
@@ -398,12 +475,16 @@ int main(int argc, char** argv) {
         const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
         docId = data.value(QStringLiteral("docId")).toString();
         assert(!docId.isEmpty());
+        // Revision is surfaced so write tools can send expectedRevision later.
+        assert(data.value(QStringLiteral("revision")).toInt() >= 1);
         const QJsonObject root = data.value(QStringLiteral("root")).toObject();
         assert(root.value(QStringLiteral("nodeId")).toString() == QStringLiteral("root"));
+        assert(root.value(QStringLiteral("stable")).toBool());
         const QJsonArray children = root.value(QStringLiteral("children")).toArray();
         assert(children.size() == 1);
         assert(children.first().toObject().value(QStringLiteral("nodeId")).toString() ==
                QStringLiteral("tag:1001"));
+        assert(children.first().toObject().value(QStringLiteral("stable")).toBool());
     }
 
     // get_node / get_selection / find_nodes.
@@ -553,9 +634,16 @@ int main(int argc, char** argv) {
     }
 
     // Unknown tools fail visibly and are audited like any other call.
+    QString unknownToolCallId;
     {
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("path"), QStringLiteral("ui/Test.csd"));
+        arguments.insert(QStringLiteral("token"), QStringLiteral("plain-secret-123"));
+        arguments.insert(QStringLiteral("nested"),
+                         QJsonObject{{QStringLiteral("apiKey"),
+                                      QStringLiteral("nested-secret-456")}});
         const QJsonObject result = callTool(port, turn.token.toLatin1(), sessionId,
-                                            QStringLiteral("no_such_tool"), QJsonObject());
+                                            QStringLiteral("no_such_tool"), arguments);
         const QJsonObject structured =
             result.value(QStringLiteral("structuredContent")).toObject();
         assert(!structured.value(QStringLiteral("ok")).toBool());
@@ -563,6 +651,8 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("code"))
                    .toString() == QStringLiteral("NOT_FOUND"));
+        unknownToolCallId = structured.value(QStringLiteral("callId")).toString();
+        assert(!unknownToolCallId.isEmpty());
         assert(failedToolCalls.contains(QStringLiteral("no_such_tool")));
     }
 
@@ -582,14 +672,101 @@ int main(int argc, char** argv) {
     assert(!profileAllows(Profile::Read, ToolEffect::SceneWrite));
     assert(profileAllows(Profile::Edit, ToolEffect::SceneWrite));
 
-    // Audit log records tool calls without leaking the token.
+    // The read turn cannot call a write tool; the denial is audited.
     {
-        QFile audit(root + QStringLiteral("/audit/audit.jsonl"));
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        arguments.insert(QStringLiteral("expectedRevision"),
+                         static_cast<qint64>(host.document.session().revision()));
+        arguments.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 50}, {QStringLiteral("y"), 60}});
+        const QJsonObject structured =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("set_node_transform"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(!structured.value(QStringLiteral("ok")).toBool());
+        assert(structured.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("PERMISSION_DENIED"));
+        assert(failedToolCalls.contains(QStringLiteral("set_node_transform")));
+    }
+
+    // undo_turn is gated the same way: a read turn cannot revert anything.
+    {
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("turnId"), QStringLiteral("turn_previous"));
+        arguments.insert(QStringLiteral("confirm"), true);
+        const QJsonObject structured =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("undo_turn"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(!structured.value(QStringLiteral("ok")).toBool());
+        assert(structured.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("PERMISSION_DENIED"));
+        assert(failedToolCalls.contains(QStringLiteral("undo_turn")));
+    }
+
+    // Audit log: one file per session, bound to the project root, with the tool
+    // call summarised and the token absent (design doc 10.4).
+    {
+        const QString auditPath = bridge.auditFilePath();
+        assert(!bridge.auditSessionId().isEmpty());
+        assert(auditPath.endsWith(QStringLiteral("/sessions/%1/events.jsonl")
+                                      .arg(bridge.auditSessionId())));
+        assert(QFileInfo::exists(auditPath));
+
+        QFile audit(auditPath);
         assert(audit.open(QIODevice::ReadOnly));
         const QByteArray contents = audit.readAll();
         assert(contents.contains("get_documents"));
         assert(contents.contains("no_such_tool"));
+        assert(contents.contains(bridge.auditSessionId().toLatin1()));
+        assert(contents.contains(turn.turnId.toLatin1()));
+        assert(contents.contains("\"effects\""));
+        assert(contents.contains("\"durationMs\""));
         assert(!contents.contains(turn.token.toLatin1()));
+
+        // Paths are kept, secret-looking fields are redacted at any depth. The
+        // params field is a bounded JSON string, so inspect it after decoding.
+        assert(contents.contains("ui/Test.csd"));
+        assert(!contents.contains("plain-secret-123"));
+        assert(!contents.contains("nested-secret-456"));
+
+        bool sawRedactedParams = false;
+        for (const QByteArray& line : contents.split('\n')) {
+            const QJsonObject entry = QJsonDocument::fromJson(line).object();
+            const QString params = entry.value(QStringLiteral("params")).toString();
+            if (params.contains(QStringLiteral("\"token\":\"***\""))) {
+                sawRedactedParams = true;
+                assert(params.contains(QStringLiteral("\"apiKey\":\"***\"")));
+            }
+        }
+        assert(sawRedactedParams);
+
+        // Each call is its own line with a unique callId.
+        QSet<QString> callIds;
+        int toolLines = 0;
+        for (const QByteArray& line : contents.split('\n')) {
+            if (line.trimmed().isEmpty()) continue;
+            const QJsonObject entry = QJsonDocument::fromJson(line).object();
+            if (entry.value(QStringLiteral("event")).toString() !=
+                QStringLiteral("tool.call")) {
+                continue;
+            }
+            ++toolLines;
+            const QString callId = entry.value(QStringLiteral("callId")).toString();
+            assert(!callId.isEmpty());
+            assert(!callIds.contains(callId));
+            callIds.insert(callId);
+        }
+        assert(toolLines >= 2);
+        // The audit callId matches the one returned in structuredContent.
+        assert(callIds.contains(unknownToolCallId));
     }
 
     // Ending the turn invalidates the token and deletes the temp config.
@@ -600,6 +777,334 @@ int main(int argc, char** argv) {
         options.token = turn.token.toLatin1();
         options.body = rpcBody(QStringLiteral("ping"), 1, QJsonObject());
         assert(sendRaw(port, buildRequest(port, options)).status == 401);
+    }
+
+    // ---- P1 write tools: edit profile -------------------------------------
+    const std::string sourceBeforeEdit = host.document.session().xmlDocument().source();
+    const qint64 revisionBeforeEdit =
+        static_cast<qint64>(host.document.session().revision());
+
+    const AgentBridge::Turn editTurn = bridge.beginTurn(Profile::Edit);
+    assert(!editTurn.token.isEmpty());
+    const QString editSession = initSession(port, editTurn.token.toLatin1());
+
+    // Edit profile exposes the write tools; read tools are still listed.
+    {
+        RequestOptions options;
+        options.token = editTurn.token.toLatin1();
+        options.sessionId = editSession;
+        options.body = rpcBody(QStringLiteral("tools/list"), 2, QJsonObject());
+        const RawResponse response = sendRaw(port, buildRequest(port, options));
+        assert(response.status == 200);
+        const QJsonArray tools = jsonResult(response).value(QStringLiteral("tools")).toArray();
+        QSet<QString> names;
+        bool sawTransform = false;
+        for (const QJsonValue& value : tools) {
+            const QJsonObject tool = value.toObject();
+            names.insert(tool.value(QStringLiteral("name")).toString());
+            if (tool.value(QStringLiteral("name")).toString() ==
+                QStringLiteral("set_node_transform")) {
+                sawTransform = true;
+                const QJsonObject annotations =
+                    tool.value(QStringLiteral("annotations")).toObject();
+                assert(!annotations.value(QStringLiteral("readOnlyHint")).toBool());
+                const QJsonObject meta = tool.value(QStringLiteral("_meta")).toObject();
+                const QJsonArray atLeastOne =
+                    meta.value(QStringLiteral("com.csdstudio/requiresAtLeastOne")).toArray();
+                assert(atLeastOne.contains(QJsonValue(QStringLiteral("position"))));
+            }
+        }
+        assert(names.contains(QStringLiteral("get_node")));
+        assert(sawTransform);
+    }
+
+    // STALE_NODE is reported before any write.
+    {
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:999999"));
+        arguments.insert(QStringLiteral("expectedRevision"), revisionBeforeEdit);
+        arguments.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 1}, {QStringLiteral("y"), 2}});
+        const QJsonObject structured =
+            callTool(port, editTurn.token.toLatin1(), editSession,
+                     QStringLiteral("set_node_transform"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(!structured.value(QStringLiteral("ok")).toBool());
+        assert(structured.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("STALE_NODE"));
+    }
+
+    // No transform field at all is INVALID_ARGS.
+    {
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        arguments.insert(QStringLiteral("expectedRevision"), revisionBeforeEdit);
+        const QJsonObject structured =
+            callTool(port, editTurn.token.toLatin1(), editSession,
+                     QStringLiteral("set_node_transform"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(!structured.value(QStringLiteral("ok")).toBool());
+        assert(structured.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+    }
+
+    // A successful write bumps the revision and edits the XML.
+    {
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        arguments.insert(QStringLiteral("expectedRevision"), revisionBeforeEdit);
+        arguments.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 50}, {QStringLiteral("y"), 60}});
+        arguments.insert(QStringLiteral("alpha"), 128);
+        const QJsonObject structured =
+            callTool(port, editTurn.token.toLatin1(), editSession,
+                     QStringLiteral("set_node_transform"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(structured.value(QStringLiteral("ok")).toBool());
+        const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+        assert(data.value(QStringLiteral("changed")).toBool());
+        assert(data.value(QStringLiteral("revision")).toVariant().toLongLong() ==
+               revisionBeforeEdit + 1);
+        assert(host.document.session().revision() ==
+               static_cast<std::uint64_t>(revisionBeforeEdit + 1));
+
+        const csdstudio::core::SceneNode* node = host.document.session().nodeAt({0});
+        assert(node != nullptr);
+        assert(node->position.x == 50.0f && node->position.y == 60.0f);
+        assert(node->alpha == 128);
+        assert(host.document.session().xmlDocument().source() != sourceBeforeEdit);
+
+        // The edit is tagged with this turn so undoTurn can find it.
+        assert(host.document.session().editOrigin() == "user");
+        const auto stepIds = host.document.session().undoStepIdsForTurn(
+            editTurn.turnId.toStdString(), 0, host.document.session().undoStepCount());
+        assert(stepIds.size() == 1);
+    }
+
+    // Replaying the same write with the old revision is rejected.
+    {
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        arguments.insert(QStringLiteral("expectedRevision"), revisionBeforeEdit);
+        arguments.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 1}, {QStringLiteral("y"), 2}});
+        const QJsonObject structured =
+            callTool(port, editTurn.token.toLatin1(), editSession,
+                     QStringLiteral("set_node_transform"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(!structured.value(QStringLiteral("ok")).toBool());
+        const QJsonObject error = structured.value(QStringLiteral("error")).toObject();
+        assert(error.value(QStringLiteral("code")).toString() ==
+               QStringLiteral("STALE_REVISION"));
+        assert(error.value(QStringLiteral("details"))
+                   .toObject()
+                   .value(QStringLiteral("currentRevision"))
+                   .toVariant()
+                   .toLongLong() == revisionBeforeEdit + 1);
+    }
+
+    // A no-op write does not bump the revision.
+    {
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        arguments.insert(QStringLiteral("expectedRevision"), revisionBeforeEdit + 1);
+        arguments.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 50}, {QStringLiteral("y"), 60}});
+        const QJsonObject structured =
+            callTool(port, editTurn.token.toLatin1(), editSession,
+                     QStringLiteral("set_node_transform"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(structured.value(QStringLiteral("ok")).toBool());
+        assert(!structured.value(QStringLiteral("data"))
+                    .toObject()
+                    .value(QStringLiteral("changed"))
+                    .toBool());
+        assert(host.document.session().revision() ==
+               static_cast<std::uint64_t>(revisionBeforeEdit + 1));
+    }
+
+    // Undo restores the exact pre-edit bytes.
+    assert(host.document.session().undo());
+    assert(host.document.session().xmlDocument().source() == sourceBeforeEdit);
+    assert(host.document.session().revision() ==
+           static_cast<std::uint64_t>(revisionBeforeEdit + 2));
+
+    // Redo brings the turn's edit back.
+    assert(host.document.session().redo());
+    assert(host.document.session().xmlDocument().source() != sourceBeforeEdit);
+
+    // The Review record is built from tool outcomes, not the agent's narrative.
+    {
+        const AgentBridge::TurnReview review = bridge.turnReview(editTurn.turnId);
+        // The review records exactly the calls this turn made, in arrival order:
+        // three rejected attempts, the successful write, and the no-op retry.
+        int transformCalls = 0;
+        QStringList errorCodes;
+        for (const QJsonValue& value : review.toolCalls) {
+            const QJsonObject call = value.toObject();
+            if (call.value(QStringLiteral("tool")).toString() !=
+                QStringLiteral("set_node_transform")) {
+                continue;
+            }
+            ++transformCalls;
+            if (!call.value(QStringLiteral("ok")).toBool()) {
+                errorCodes.append(call.value(QStringLiteral("errorCode")).toString());
+            }
+        }
+        assert(transformCalls == 5);
+        assert(errorCodes == (QStringList{QStringLiteral("STALE_NODE"),
+                                          QStringLiteral("INVALID_ARGS"),
+                                          QStringLiteral("STALE_REVISION")}));
+        assert(review.nodeChanges.size() == 1);
+        const QJsonObject change = review.nodeChanges.at(0).toObject();
+        assert(change.value(QStringLiteral("nodeId")).toString() ==
+               QStringLiteral("tag:1001"));
+        const QJsonArray properties = change.value(QStringLiteral("changes")).toArray();
+        assert(properties.size() == 2);
+        const QJsonObject position = properties.at(0).toObject();
+        assert(position.value(QStringLiteral("property")).toString() ==
+               QStringLiteral("position"));
+        assert(position.value(QStringLiteral("before"))
+                   .toObject()
+                   .value(QStringLiteral("x"))
+                   .toDouble() == 10.0);
+        assert(position.value(QStringLiteral("after"))
+                   .toObject()
+                   .value(QStringLiteral("x"))
+                   .toDouble() == 50.0);
+    }
+
+    assert(bridge.endTurn(editTurn.turnId));
+
+    // endTurn built the ChangeSet: one changed document, revertible from the top.
+    {
+        const auto& set = bridge.changeSet(editTurn.turnId);
+        assert(set.turnId == editTurn.turnId.toStdString());
+        assert(set.documents.size() == 1);
+        assert(set.documents.at(0).changed());
+        assert(set.documents.at(0).revisionBefore ==
+               static_cast<std::uint64_t>(revisionBeforeEdit));
+        assert(set.documents.at(0).revisionAfter ==
+               static_cast<std::uint64_t>(revisionBeforeEdit + 3));
+        assert(set.documents.at(0).stepIds.size() == 1);
+        assert(set.undoAvailable);
+        assert(set.undoBlockedReason.empty());
+    }
+
+    // A later turn can revert the earlier one through the MCP tool: the full
+    // read -> edit -> undo demonstration (design doc 5.4).
+    {
+        const AgentBridge::Turn undoer = bridge.beginTurn(Profile::Edit);
+        const QString undoerSession = initSession(port, undoer.token.toLatin1());
+
+        // Its own turn is busy; an unknown turn does not exist.
+        QJsonObject selfArgs;
+        selfArgs.insert(QStringLiteral("turnId"), undoer.turnId);
+        selfArgs.insert(QStringLiteral("confirm"), true);
+        {
+            const QJsonObject structured =
+                callTool(port, undoer.token.toLatin1(), undoerSession,
+                         QStringLiteral("undo_turn"), selfArgs)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("BUSY"));
+        }
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("turnId"), QStringLiteral("turn_missing"));
+            const QJsonObject structured =
+                callTool(port, undoer.token.toLatin1(), undoerSession,
+                         QStringLiteral("undo_turn"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("NOT_FOUND"));
+        }
+        // Without confirm the tool asks the user first.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("turnId"), editTurn.turnId);
+            const QJsonObject structured =
+                callTool(port, undoer.token.toLatin1(), undoerSession,
+                         QStringLiteral("undo_turn"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("NEEDS_CONFIRMATION"));
+            assert(host.document.session().xmlDocument().source() != sourceBeforeEdit);
+        }
+        // Confirmed: the turn's edit is gone and the bytes match the pre-turn source.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("turnId"), editTurn.turnId);
+            arguments.insert(QStringLiteral("confirm"), true);
+            const QJsonObject structured =
+                callTool(port, undoer.token.toLatin1(), undoerSession,
+                         QStringLiteral("undo_turn"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(host.document.session().xmlDocument().source() == sourceBeforeEdit);
+        }
+        assert(bridge.endTurn(undoer.turnId));
+    }
+
+    // A user edit after the turn blocks the range undo; force rollback restores the
+    // pre-turn snapshot anyway (design doc 7.2 item 10).
+    {
+        const qint64 baseRevision =
+            static_cast<qint64>(host.document.session().revision());
+        const std::string sourceBeforeSecond = host.document.session().xmlDocument().source();
+        const AgentBridge::Turn second = bridge.beginTurn(Profile::Edit);
+        const QString secondSession = initSession(port, second.token.toLatin1());
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        arguments.insert(QStringLiteral("expectedRevision"), baseRevision);
+        arguments.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 70}, {QStringLiteral("y"), 80}});
+        {
+            const QJsonObject structured =
+                callTool(port, second.token.toLatin1(), secondSession,
+                         QStringLiteral("set_node_transform"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("ok")).toBool());
+        }
+        assert(bridge.endTurn(second.turnId));
+
+        // Simulate the user dragging the node afterwards.
+        csdstudio::core::TransformEdit userEdit;
+        userEdit.hasPosition = true;
+        userEdit.position = {1.0f, 2.0f};
+        assert(host.document.session().applyNodeTransform({0}, userEdit,
+                                                          std::string("Drag")));
+
+        QString error;
+        QString reason;
+        assert(!bridge.canUndoTurn(second.turnId, &reason));
+        assert(!reason.isEmpty());
+        assert(!bridge.undoTurn(second.turnId, &error));
+        assert(!error.isEmpty());
+
+        assert(bridge.forceRollbackTurn(second.turnId, &error));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeSecond);
     }
 
     bridge.stop();
