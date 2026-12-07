@@ -1,6 +1,6 @@
 # 架构重构设计
 
-> 状态：已确认，分阶段实施中（阶段 1–3 完成，阶段 4 进行中）
+> 状态：已确认，阶段 1–4 完成
 > 范围：`src/app` 的分层与职责边界；`src/core`、`csd2csb` 只做内部拆分，不改变对外行为
 > 原则：行为不变、工具协议不变、撤销语义不变、每个阶段独立可回滚
 
@@ -328,9 +328,9 @@ struct AgentToolContext {
   - 已完成（可读性拆分）：`InspectorPanel` 3280 → 385 行，按属性分区拆到 `InspectorPanelSections.cpp`，控件专属特性再按 ctype 拆到 `InspectorPanelWidgetSections.cpp`；`TimelinePanel` 1812 → 621 行，按播放/关键帧/片段拆成三个部分类实现；`ResourceTreeModel` 从 `ResourcePanel.cpp` 抽到独立头文件；`ResourcePanel` 2124 → 837 行，搜索/索引、悬停预览、文件操作分别拆到 `ResourcePanelSearch/Preview/Files.cpp`，共享小工具放进 `ResourcePanelSupport.h`。
   - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单/文本规则）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 26 个测试通过。
   - 已完成（依赖护栏）：`MainWindow` 的节点结构/资源/属性写入也改经 `NodeEditService`；`scripts/check_architecture.py` 检查 core 无 Qt、views 无 session 直写、transport 无领域类型、Agent 工具无 session 直写，并作为 ctest 运行。
-- 阶段 4（视图层拆分）：进行中。
+- 阶段 4（视图层拆分）：完成。
   - 已完成：`InspectorPanel`、`TimelinePanel`、`ResourcePanel` 已按职责拆分；`ResourcePanel` 的搜索/索引、悬停预览、文件操作已独立成文件；`TimelineTrackView` 按布局/绘制/输入拆成三个实现文件；`--smoke-*` 命令行入口与自动化动作迁到 `app/SmokeRunner`，`MainWindow` 不再暴露 smoke helper。
-  - 剩余：`SceneModel.cpp` 仍是下一批可拆对象。
+  - 已完成（core 内部拆分）：`SceneModel.cpp` 3149 → 1847 行，动画编辑与求值逻辑移到 `SceneModelAnimation.cpp`，共享的 XML 定位/解析小工具放进 `SceneModelInternal.h`。
 
 当前主要文件规模（阶段 1–3 完成后）：
 
@@ -342,6 +342,7 @@ struct AgentToolContext {
 | `src/app/panels/InspectorPanel*.cpp` | 385 + 1245 + 1585 | 分发骨架 + 属性分区 + 控件专属分区 |
 | `src/app/panels/TimelinePanel*.cpp` | 621 + 273 + 832 + 171 | 骨架 / 播放 / 关键帧 / 片段 |
 | `src/app/panels/TimelineTrackView*.cpp` | 505 + 263 + 384 | 布局与选择 / 绘制 / 输入 |
+| `src/core/scene/SceneModel*.cpp` | 1847 + 1297 | 文档/节点编辑 / 动画编辑与求值 |
 | `src/app/agent/AgentTools*.cpp` | 18（聚合）+ 各域 286–985 | 按工具域拆分 |
 | `src/app/viewport/SceneViewport*.cpp` | 137（骨架）+ 434/1048/974/196 | 相机 / 渲染 / 交互 / 对齐 |
 | `src/app/controllers/DocumentEditController.cpp` | 216 | 两个编辑服务的组合入口 |

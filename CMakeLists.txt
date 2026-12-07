@@ -43,6 +43,8 @@ add_library(csdstudio_core STATIC
     src/core/command/UndoStack.cpp
     src/core/command/TurnManager.cpp
     src/core/scene/SceneModel.cpp
+    src/core/scene/SceneModelInternal.h
+    src/core/scene/SceneModelAnimation.cpp
     src/core/scene/NodePropertySchema.cpp
     src/core/scene/CsdTemplates.cpp
     src/core/workspace/WorkspacePaths.cpp
