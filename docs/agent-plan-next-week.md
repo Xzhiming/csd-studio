@@ -96,3 +96,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   已完成并补测试。
 - 12-07 续七：`set_node_alpha`（Alpha 属性）与 `set_node_color`（CColor 部分 RGBA）
   已完成并补测试；`a` 通道不等同于节点 Alpha。
+- 12-07 续八：`align_nodes` / `distribute_nodes`（委托画布选中项对齐/分布，
+  `relativeTo=selection`，锁定节点跳过；位置逐节点记入 Review，可按轮撤销）
+  已完成并补桥接与 SceneViewport 测试。

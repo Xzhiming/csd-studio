@@ -800,6 +800,83 @@ QImage MainWindow::captureViewport(bool includeOverlay, QString* errorOut) {
     return viewport_->grabViewport(includeOverlay);
 }
 
+bool MainWindow::alignAgentNodes(const QString& docId,
+                                 const std::vector<std::vector<int>>& paths,
+                                 const QString& mode, QString* errorOut) {
+    EditorDocument* doc = activeDocument();
+    if (!doc || !agentBridge_ || agentBridge_->document(docId) != doc) {
+        if (errorOut) *errorOut = QStringLiteral("目标文档不是当前活动标签。");
+        return false;
+    }
+    AlignMode alignMode;
+    if (mode == QLatin1String("left")) {
+        alignMode = AlignMode::Left;
+    } else if (mode == QLatin1String("hcenter")) {
+        alignMode = AlignMode::HorizontalCenter;
+    } else if (mode == QLatin1String("right")) {
+        alignMode = AlignMode::Right;
+    } else if (mode == QLatin1String("top")) {
+        alignMode = AlignMode::Top;
+    } else if (mode == QLatin1String("vcenter")) {
+        alignMode = AlignMode::VerticalCenter;
+    } else if (mode == QLatin1String("bottom")) {
+        alignMode = AlignMode::Bottom;
+    } else {
+        if (errorOut) *errorOut = QStringLiteral("未知对齐方式：%1").arg(mode);
+        return false;
+    }
+    if (!viewport_) {
+        if (errorOut) *errorOut = QStringLiteral("画布不可用。");
+        return false;
+    }
+
+    const std::vector<std::vector<int>> previous = doc->selectionPaths();
+    doc->setSelectionPaths(paths);
+    // Force a synchronous paint so the viewport's pick items (world boxes) reflect
+    // the current document before aligning; updates from earlier tool calls may
+    // still be queued.
+    (void)viewport_->grab();
+    const bool changed = viewport_->alignSelection(alignMode);
+    doc->setSelectionPaths(previous);
+    hierarchyPanel_->syncSelectionFromDocument();
+    inspectorPanel_->refreshInspector(true);
+    viewport_->update();
+    return changed;
+}
+
+bool MainWindow::distributeAgentNodes(const QString& docId,
+                                      const std::vector<std::vector<int>>& paths,
+                                      const QString& axis, QString* errorOut) {
+    EditorDocument* doc = activeDocument();
+    if (!doc || !agentBridge_ || agentBridge_->document(docId) != doc) {
+        if (errorOut) *errorOut = QStringLiteral("目标文档不是当前活动标签。");
+        return false;
+    }
+    DistributeMode distributeMode;
+    if (axis == QLatin1String("x") || axis == QLatin1String("horizontal")) {
+        distributeMode = DistributeMode::Horizontal;
+    } else if (axis == QLatin1String("y") || axis == QLatin1String("vertical")) {
+        distributeMode = DistributeMode::Vertical;
+    } else {
+        if (errorOut) *errorOut = QStringLiteral("未知分布轴：%1").arg(axis);
+        return false;
+    }
+    if (!viewport_) {
+        if (errorOut) *errorOut = QStringLiteral("画布不可用。");
+        return false;
+    }
+
+    const std::vector<std::vector<int>> previous = doc->selectionPaths();
+    doc->setSelectionPaths(paths);
+    (void)viewport_->grab(); // same reason as alignAgentNodes
+    const bool changed = viewport_->distributeSelection(distributeMode);
+    doc->setSelectionPaths(previous);
+    hierarchyPanel_->syncSelectionFromDocument();
+    inspectorPanel_->refreshInspector(true);
+    viewport_->update();
+    return changed;
+}
+
 void MainWindow::showAgentBridgeDialog() {
     QSettings settings;
     if (!settings.value(QStringLiteral("agent/enabled"), false).toBool()) {

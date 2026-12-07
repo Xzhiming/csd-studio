@@ -14,7 +14,9 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -81,6 +83,80 @@ public:
         QImage image(64, 32, QImage::Format_ARGB32);
         image.fill(Qt::red);
         return image;
+    }
+
+    // Test-only equivalents of the viewport's selection tools. Real world-space
+    // math lives in SceneViewport and is covered by test_scene_viewport; here we
+    // only need the same simple top-level semantics so the bridge plumbing,
+    // Review rows and turn attribution can be exercised.
+    bool alignNodes(const QString&, const std::vector<std::vector<int>>& paths,
+                    const QString& mode, QString*) override {
+        if (mode != QStringLiteral("left") || paths.size() < 2) return false;
+        auto leftOf = [this](const std::vector<int>& path, float* left, float* outX) {
+            const auto* node = document.session().nodeAt(path);
+            if (!node) return false;
+            *left = node->position.x - node->anchorPoint.x * node->size.x;
+            *outX = node->position.x;
+            return true;
+        };
+        float target = 0.0f;
+        bool hasTarget = false;
+        for (const auto& path : paths) {
+            float left = 0.0f;
+            float x = 0.0f;
+            if (!leftOf(path, &left, &x)) return false;
+            if (!hasTarget || left < target) target = left;
+            hasTarget = true;
+        }
+        bool changed = false;
+        for (const auto& path : paths) {
+            const auto* node = document.session().nodeAt(path);
+            if (!node) return false;
+            float left = 0.0f;
+            float x = 0.0f;
+            leftOf(path, &left, &x);
+            const float nextX = target + node->anchorPoint.x * node->size.x;
+            if (std::fabs(nextX - x) < 1e-4f) continue;
+            changed = document.session().setNodePosition(path, nextX, node->position.y) ||
+                      changed;
+        }
+        return changed;
+    }
+
+    bool distributeNodes(const QString&, const std::vector<std::vector<int>>& paths,
+                         const QString& axis, QString*) override {
+        if (axis != QStringLiteral("x") || paths.size() < 3) return false;
+        struct Box {
+            std::vector<int> path;
+            float left = 0.0f;
+            float width = 0.0f;
+            float anchorX = 0.0f;
+            float y = 0.0f;
+        };
+        std::vector<Box> boxes;
+        for (const auto& path : paths) {
+            const auto* node = document.session().nodeAt(path);
+            if (!node) return false;
+            boxes.push_back({path, node->position.x - node->anchorPoint.x * node->size.x,
+                             node->size.x, node->anchorPoint.x, node->position.y});
+        }
+        std::sort(boxes.begin(), boxes.end(),
+                  [](const Box& a, const Box& b) { return a.left < b.left; });
+        float span = boxes.back().left + boxes.back().width - boxes.front().left;
+        float sum = 0.0f;
+        for (const auto& box : boxes) sum += box.width;
+        const float gap = (span - sum) / static_cast<float>(boxes.size() - 1);
+        bool changed = false;
+        float cursor = boxes.front().left;
+        for (const auto& box : boxes) {
+            const float nextX = cursor + box.anchorX * box.width;
+            if (std::fabs(nextX - (box.left + box.anchorX * box.width)) >= 1e-4f) {
+                changed = document.session().setNodePosition(box.path, nextX, box.y) ||
+                          changed;
+            }
+            cursor += box.width + gap;
+        }
+        return changed;
     }
 
     EditorDocument document;
@@ -1823,6 +1899,157 @@ int main(int argc, char** argv) {
         QString undoError;
         assert(bridge.undoTurn(colorTurn.turnId, &undoError));
         assert(host.document.session().xmlDocument().source() == sourceBeforeColor);
+    }
+
+    // align_nodes / distribute_nodes: delegated to the host's layout tools, with
+    // validation, Review rows and per-turn undo.
+    {
+        const std::string sourceBeforeAlign =
+            host.document.session().xmlDocument().source();
+        const int baseCount = host.document.session().sceneNodeCount();
+        const AgentBridge::Turn alignTurn = bridge.beginTurn(Profile::Edit);
+        const QString alignSession = initSession(port, alignTurn.token.toLatin1());
+
+        auto callAlign = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, alignTurn.token.toLatin1(), alignSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        QStringList ids;
+        const QStringList names = {QStringLiteral("AlignA"), QStringLiteral("AlignB"),
+                                   QStringLiteral("AlignC")};
+        const QList<double> xs = {100.0, 300.0, 700.0};
+        for (int i = 0; i < names.size(); ++i) {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), names.at(i));
+            arguments.insert(QStringLiteral("position"),
+                             QJsonObject{{QStringLiteral("x"), xs.at(i)},
+                                         {QStringLiteral("y"), 100}});
+            arguments.insert(QStringLiteral("size"),
+                             QJsonObject{{QStringLiteral("width"), 100},
+                                         {QStringLiteral("height"), 50}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject created = callAlign(QStringLiteral("create_node"), arguments);
+            assert(created.value(QStringLiteral("ok")).toBool());
+            ids.append(created.value(QStringLiteral("data"))
+                           .toObject()
+                           .value(QStringLiteral("nodeId"))
+                           .toString());
+        }
+
+        // Even spacing moves the middle node from 300 to 400.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"),
+                             QJsonArray{ids.at(0), ids.at(1), ids.at(2)});
+            arguments.insert(QStringLiteral("axis"), QStringLiteral("x"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callAlign(QStringLiteral("distribute_nodes"),
+                                                     arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("changed"))
+                       .toBool());
+            const csdstudio::core::SceneNode* middle =
+                host.document.session().findByName("AlignB");
+            assert(middle != nullptr);
+            assert(std::fabs(middle->position.x - 400.0f) < 1e-4f);
+        }
+
+        // Left alignment pulls the rightmost node to x=100.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"),
+                             QJsonArray{ids.at(0), ids.at(2)});
+            arguments.insert(QStringLiteral("mode"), QStringLiteral("left"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callAlign(QStringLiteral("align_nodes"),
+                                                     arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("changed"))
+                       .toBool());
+            const csdstudio::core::SceneNode* right =
+                host.document.session().findByName("AlignC");
+            assert(right != nullptr);
+            assert(std::fabs(right->position.x - 100.0f) < 1e-4f);
+
+            const qint64 before = currentRevision();
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject repeated = callAlign(QStringLiteral("align_nodes"),
+                                                   arguments);
+            assert(repeated.value(QStringLiteral("ok")).toBool());
+            assert(!repeated.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+        }
+
+        // Unsupported references, unknown modes and too-small batches are rejected.
+        {
+            QJsonObject relative;
+            relative.insert(QStringLiteral("nodeIds"),
+                            QJsonArray{ids.at(0), ids.at(1)});
+            relative.insert(QStringLiteral("mode"), QStringLiteral("left"));
+            relative.insert(QStringLiteral("relativeTo"), QStringLiteral("parent"));
+            relative.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject relativeResult = callAlign(QStringLiteral("align_nodes"),
+                                                         relative);
+            assert(relativeResult.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("UNSUPPORTED"));
+
+            QJsonObject badMode = relative;
+            badMode.remove(QStringLiteral("relativeTo"));
+            badMode.insert(QStringLiteral("mode"), QStringLiteral("diagonal"));
+            assert(callAlign(QStringLiteral("align_nodes"), badMode)
+                       .value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject tooFew;
+            tooFew.insert(QStringLiteral("nodeIds"), QJsonArray{ids.at(0), ids.at(1)});
+            tooFew.insert(QStringLiteral("axis"), QStringLiteral("x"));
+            tooFew.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(callAlign(QStringLiteral("distribute_nodes"), tooFew)
+                       .value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        // Review records the two successful layout operations in order.
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(alignTurn.turnId);
+            const QStringList expectedActions = {
+                QStringLiteral("create_node"), QStringLiteral("create_node"),
+                QStringLiteral("create_node"), QStringLiteral("distribute_nodes"),
+                QStringLiteral("align_nodes")};
+            assert(review.nodeChanges.size() == expectedActions.size());
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        assert(bridge.endTurn(alignTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(alignTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeAlign);
+        assert(host.document.session().sceneNodeCount() == baseCount);
     }
 
     // set_node_resource: slot whitelist, existence/atlas-frame validation, no-op

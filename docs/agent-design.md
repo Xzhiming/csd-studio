@@ -551,7 +551,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，`Alpha` 归 `set_node_alpha`，节点 `CColor` 归 `set_node_color`，避免同一属性存在多条写入路径。
 >
-> `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。
+> `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。P1 只开放 `relativeTo=selection`（相对父级/画布在 P2 补齐），实现直接复用画布的选中项对齐/分布（世界坐标、考虑旋转与缩放），因此要求目标文档是当前活动标签；锁定节点跳过并在结果中提示，操作可按轮撤销。
 >
 > `capture_viewport` 返回 PNG、像素尺寸与 `devicePixelRatio`；截图前按需隐藏选中框、网格和参考线，不改变文档内容。
 >
@@ -1179,6 +1179,9 @@ AgentEvent {
 > 常用状态补充 `set_node_alpha`（写 `Alpha` 属性，0-255）与 `set_node_color`（写 `CColor`，
 > 支持部分 RGBA 通道；`a` 通道是 `CColor.A`，节点 `Alpha` 属性用 `set_node_alpha`；
 > 同值为 no-op）。
+> 布局补充 `align_nodes` / `distribute_nodes`：经 `AgentHost` 委托给画布自身的
+> 选中项对齐/分布（世界坐标，考虑旋转/缩放），`relativeTo=selection`；目标文档须为
+> 当前活动标签，锁定节点跳过并提示；位置变化逐节点记入 Review，可按轮撤销。
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，

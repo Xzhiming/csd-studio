@@ -59,6 +59,16 @@ public:
     QJsonObject previewState() const;
     QImage captureViewport(bool includeOverlay = false, QString* errorOut = nullptr);
 
+    // Agent bridge: align/distribute scene paths through the viewport's own
+    // selection tools. The target document must be the active tab; the user's
+    // previous selection is restored afterwards.
+    bool alignAgentNodes(const QString& docId,
+                         const std::vector<std::vector<int>>& paths,
+                         const QString& mode, QString* errorOut);
+    bool distributeAgentNodes(const QString& docId,
+                              const std::vector<std::vector<int>>& paths,
+                              const QString& axis, QString* errorOut);
+
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.
     void restoreSessionDocuments();

@@ -30,6 +30,11 @@ public:
 
     QJsonObject previewState() const override;
     QImage captureViewport(bool includeOverlay, QString* errorOut) override;
+    bool alignNodes(const QString& docId, const std::vector<std::vector<int>>& paths,
+                    const QString& mode, QString* errorOut) override;
+    bool distributeNodes(const QString& docId,
+                         const std::vector<std::vector<int>>& paths,
+                         const QString& axis, QString* errorOut) override;
 
 private:
     MainWindow* window_ = nullptr;

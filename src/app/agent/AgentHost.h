@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QSize>
 #include <QString>
+#include <vector>
 
 namespace csdstudio::app {
 class EditorDocument;
@@ -36,6 +37,29 @@ public:
         Q_UNUSED(includeOverlay);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持截图。");
         return QImage();
+    }
+
+    // Align/distribute scene paths through the editor's own selection tools so the
+    // result matches what the user sees. `mode` is one of
+    // left/hcenter/right/top/vcenter/bottom; `axis` is x or y. Returning false with
+    // an empty errorOut means "already in place" (no change), not a failure.
+    virtual bool alignNodes(const QString& docId,
+                            const std::vector<std::vector<int>>& paths,
+                            const QString& mode, QString* errorOut) {
+        Q_UNUSED(docId);
+        Q_UNUSED(paths);
+        Q_UNUSED(mode);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持对齐。");
+        return false;
+    }
+    virtual bool distributeNodes(const QString& docId,
+                                 const std::vector<std::vector<int>>& paths,
+                                 const QString& axis, QString* errorOut) {
+        Q_UNUSED(docId);
+        Q_UNUSED(paths);
+        Q_UNUSED(axis);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持分布。");
+        return false;
     }
 };
 

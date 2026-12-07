@@ -7,6 +7,7 @@
 #include <QMimeData>
 #include <QTemporaryDir>
 #include <cassert>
+#include <cmath>
 #include <memory>
 
 #include "app/DragDrop.h"
@@ -24,6 +25,26 @@ constexpr const char* kSceneXml = R"(<GameProjectFile>
   <Content ctype="GameProjectContent"><Content>
     <ObjectData Name="Root" ctype="GameNodeObjectData">
       <Size X="1334" Y="750" />
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+// Three unrotated siblings of equal size at x = 100 / 300 / 700.
+constexpr const char* kAlignXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="1334" Y="750" />
+      <Children>
+        <AbstractNodeData Name="A" Tag="1" ctype="SingleNodeObjectData">
+          <Size X="100" Y="50" /><Position X="100" Y="100" /><Children />
+        </AbstractNodeData>
+        <AbstractNodeData Name="B" Tag="2" ctype="SingleNodeObjectData">
+          <Size X="100" Y="50" /><Position X="300" Y="100" /><Children />
+        </AbstractNodeData>
+        <AbstractNodeData Name="C" Tag="3" ctype="SingleNodeObjectData">
+          <Size X="100" Y="50" /><Position X="700" Y="100" /><Children />
+        </AbstractNodeData>
+      </Children>
     </ObjectData>
   </Content></Content>
 </GameProjectFile>)";
@@ -130,6 +151,31 @@ void testGrabViewportOverlayToggle(const QString& root) {
     assert(withOverlayAgain == withOverlay);
 }
 
+// The viewport's align/distribute math is what the Agent tools delegate to, so
+// verify it end-to-end on rendered (world-space) boxes.
+void testAlignAndDistribute(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kAlignXml));
+
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(800, 600);
+    viewport.grab(); // paints once so pick items / world boxes exist
+
+    doc.setSelectionPaths({{0}, {1}, {2}});
+    assert(viewport.distributeSelection(app::DistributeMode::Horizontal));
+    assert(std::fabs(doc.session().nodeAt({1})->position.x - 400.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 100.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({2})->position.x - 700.0f) < 1e-4f);
+
+    doc.setSelectionPaths({{0}, {2}});
+    assert(viewport.alignSelection(app::AlignMode::Left));
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 100.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({2})->position.x - 100.0f) < 1e-4f);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -151,5 +197,6 @@ int main(int argc, char** argv) {
     testImageDropRequestsSprite(imagePath);
     testNonImageDropIgnored(textPath);
     testGrabViewportOverlayToggle(dir.path());
+    testAlignAndDistribute(dir.path());
     return 0;
 }
