@@ -112,7 +112,7 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   已完成并补桥接测试；整轮撤销后 CSD 字节级还原。
 - 12-07 续十二（P2 保存与导出）：`save_document`（写回 `.csd`、clean no-op）与
   `export_document`（CSB/JSON、saveFirst、DOCUMENT_DIRTY、自定义 outDir 需 Full）
-  已完成并补桥接测试；已知限制为尚未做 `diskHash` 外部修改校验。
+  已完成并补桥接测试；`diskHash` 外部修改校验见续二十三。
 - 12-07 续十三（P2 Skill 体系）：新增 `AgentSkillLibrary` 与
   `packaging/agent/skills/manifest.json`，首批 6 个内置 Skill（UI 布局、文本字体、
   图集资源、时间轴、导出诊断、预览验证）；`initialize.instructions` 注入索引，
