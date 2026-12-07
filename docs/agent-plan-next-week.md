@@ -150,3 +150,7 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 - 12-07 续二十三（P2 外部修改保护）：`EditorDocument` 打开/保存后记录源文件
   SHA-256；Agent 保存与导出 saveFirst 前检测磁盘变化，不一致返回
   `EXTERNAL_CHANGE` 且不覆盖；用户手动保存照常写回并刷新哈希。已补桥接测试。
+- 12-07 续二十四（P2 项目级 Skill）：支持 `<project>/.csdstudio/skills`，默认关闭；
+  工程设置中展示来源目录与各 Skill 的 revision/路径/sha256，用户确认后按工程根
+  持久化信任；启用后同名覆盖内置，`list_skills` / `read_skill` 返回 `source`。已补
+  单元测试。

@@ -10,6 +10,7 @@
 #include "app/ResourceAudit.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentSessionDialog.h"
+#include "app/agent/AgentSkills.h"
 #include "app/agent/MainWindowAgentHost.h"
 #include "app/atlas/AtlasBatch.h"
 #include "app/atlas/AtlasSourceIndex.h"
@@ -61,6 +62,30 @@
 
 namespace csdstudio::app {
 
+namespace {
+
+// Project Skills are trusted per project root and only after explicit consent.
+const char* kTrustedProjectSkillRootsKey = "agent/trustedProjectSkillRoots";
+
+QString canonicalProjectRoot(const core::WorkspacePaths& paths) {
+    const QString root = pathToQString(paths.projectRoot());
+    const QString canonical = QFileInfo(root).canonicalFilePath();
+    return QDir::cleanPath(canonical.isEmpty() ? root : canonical);
+}
+
+QStringList trustedProjectSkillRoots() {
+    return QSettings().value(QLatin1String(kTrustedProjectSkillRootsKey)).toStringList();
+}
+
+void setProjectSkillRootTrusted(const QString& root, bool trusted) {
+    QStringList roots = trustedProjectSkillRoots();
+    roots.removeAll(root);
+    if (trusted) roots.append(root);
+    QSettings().setValue(QLatin1String(kTrustedProjectSkillRootsKey), roots);
+}
+
+} // namespace
+
 void MainWindow::onOpenCsdDialog() {
     const QString startDir = pathToQString(paths_.csdRoot());
     const QStringList files = QFileDialog::getOpenFileNames(
@@ -111,6 +136,15 @@ void MainWindow::loadProjectSettings() {
     projectExportFormat_ = settings.exportFormat;
     applyDesignResolution(projectDesignResolution_);
     updateExportDirUi();
+
+    // Built-in Skills always load; project Skills load only if this root was
+    // trusted earlier through the project settings confirmation.
+    auto& skillLibrary = agent::AgentSkillLibrary::instance();
+    const QString skillRoot = pathToQString(paths_.projectRoot());
+    skillLibrary.setProjectRoot(skillRoot);
+    skillLibrary.setProjectSkillsEnabled(
+        trustedProjectSkillRoots().contains(canonicalProjectRoot(paths_)));
+    skillLibrary.refresh();
 }
 
 void MainWindow::onProjectSettings() {
@@ -197,6 +231,23 @@ void MainWindow::onProjectSettings() {
     writeCfg->setChecked(!cfgFiles.isEmpty());
     form->addRow(writeCfg);
 
+    // Project-level Agent Skills are opt-in per project: the user sees the source
+    // directory and every SKILL.md hash before enabling them.
+    const QString skillRoot = pathToQString(paths_.projectRoot());
+    const QString skillDir = agent::projectSkillsDir(skillRoot);
+    const bool hasProjectSkills =
+        QFileInfo::exists(skillDir + QStringLiteral("/manifest.json"));
+    auto* projectSkillsCheck =
+        new QCheckBox(QStringLiteral("启用项目级 Agent Skill（.csdstudio/skills）"), &dialog);
+    projectSkillsCheck->setChecked(agent::AgentSkillLibrary::instance()
+                                       .projectSkillsEnabled());
+    projectSkillsCheck->setEnabled(hasProjectSkills);
+    if (!hasProjectSkills) {
+        projectSkillsCheck->setToolTip(
+            QStringLiteral("未找到 %1").arg(skillDir));
+    }
+    form->addRow(projectSkillsCheck);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                          &dialog);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -229,6 +280,53 @@ void MainWindow::onProjectSettings() {
     projectExportFormat_ = next.exportFormat;
     applyDesignResolution(projectDesignResolution_);
     updateExportDirUi();
+
+    // Project Skill trust: enabling requires an explicit confirmation showing the
+    // source directory and every pinned hash.
+    auto& skillLibrary = agent::AgentSkillLibrary::instance();
+    const bool wasProjectSkillsEnabled = skillLibrary.projectSkillsEnabled();
+    bool enableProjectSkills = projectSkillsCheck->isChecked() && hasProjectSkills;
+    if (enableProjectSkills && !wasProjectSkillsEnabled) {
+        QString previewError;
+        const auto previews = agent::previewProjectSkills(skillRoot, &previewError);
+        if (previews.empty()) {
+            QMessageBox::warning(
+                this, QStringLiteral("启用项目级 Agent Skill"),
+                previewError.isEmpty() ? QStringLiteral("未找到可用的项目 Skill。")
+                                       : previewError);
+            enableProjectSkills = false;
+        } else {
+            QString details = QStringLiteral("来源目录：%1\n").arg(skillDir);
+            for (const agent::AgentSkillPreview& preview : previews) {
+                details += QStringLiteral("\n%1 (revision %2)\n  %3\n  sha256: %4\n")
+                               .arg(preview.name)
+                               .arg(preview.revision)
+                               .arg(preview.sourcePath, preview.sha256);
+                if (!preview.available) {
+                    details += QStringLiteral("  不可用：%1\n").arg(preview.unavailableReason);
+                }
+            }
+            const auto answer = QMessageBox::question(
+                this, QStringLiteral("启用项目级 Agent Skill"),
+                QStringLiteral("项目级 Skill 会覆盖同名内置 Skill，其正文将提供给模型。\n"
+                               "确认来源与哈希无误后再启用。\n\n%1")
+                    .arg(details),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (answer != QMessageBox::Yes) enableProjectSkills = false;
+        }
+        projectSkillsCheck->setChecked(enableProjectSkills);
+    }
+    skillLibrary.setProjectRoot(skillRoot);
+    skillLibrary.setProjectSkillsEnabled(enableProjectSkills);
+    skillLibrary.refresh();
+    setProjectSkillRootTrusted(canonicalProjectRoot(paths_), enableProjectSkills);
+    if (enableProjectSkills != wasProjectSkillsEnabled) {
+        outputPanel_->appendLog(
+            enableProjectSkills
+                ? QStringLiteral("已启用项目级 Agent Skill：%1").arg(skillDir)
+                : QStringLiteral("已停用项目级 Agent Skill。"));
+    }
+
     const QString fmtLabel =
         (next.exportFormat == ExportFormat::Json) ? QStringLiteral("JSON") : QStringLiteral("CSB");
     outputPanel_->appendLog(

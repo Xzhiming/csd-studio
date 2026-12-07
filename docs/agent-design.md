@@ -1243,6 +1243,16 @@ P2 Skill 体系（12-07）：
 - `initialize.instructions` 注入 Skill 索引（名称 + 描述 + 可用性）；`list_skills` /
   `read_skill` 提供按需读取，避免把全文塞进 system prompt。
 
+P2 项目级 Skill（12-07）：
+
+- 项目可在 `<project>/.csdstudio/skills` 提供与内置相同格式的 `manifest.json` +
+  `SKILL.md`；默认不加载，避免把项目内容当指令。
+- 工程设置对话框提供「启用项目级 Agent Skill」开关；首次启用前展示来源目录、每个
+  Skill 的 revision、路径与 `sha256`，用户确认后按工程根写入 QSettings 信任列表。
+- 启用后项目 Skill 合并进索引，同名条目覆盖内置 Skill；`list_skills` / `read_skill`
+  返回 `source`（`builtin` / `project`），`initialize.instructions` 对项目条目标注
+  `[project]`。正文仍按 manifest `sha256` 校验，篡改后拒绝读取。
+
 P2 Activity 时间线（12-07）：
 
 - 审计仍按项目会话写入 `sessions/<id>/events.jsonl`（`turn.begin` / `tool.call` /
@@ -1356,7 +1366,9 @@ P2 set_node_visible（12-07）：
 1. 产品默认 Agent 运行时选 Claude Code CLI，还是内置 SDK/API？这决定安装包体积、密钥与权限体验。
 2. 是否允许 Agent 保存文档？建议默认允许，但保存属于 `DocumentSave` 效果，Review 中单独标注。
 3. 撤销本轮时，是否连带撤销用户在本轮之后的手动修改？默认不：存在后续用户编辑即拒绝撤销；另提供“强制回滚到轮前快照”，会丢弃后续编辑并需二次确认。
-4. Skill 是否需要支持用户自定义/项目级覆盖？建议 P2 支持项目级 `.csdstudio/skills` 覆盖，但默认不自动启用，需展示来源/哈希并由用户确认。
+4. Skill 是否需要支持用户自定义/项目级覆盖？P2 已支持项目级 `.csdstudio/skills`
+   覆盖：默认不自动启用，工程设置中展示来源/哈希并经用户确认后生效；用户级目录
+   仍在后续评估。
 5. 设计图输入、图片附件是否需要第一期支持？建议 P3，不纳入 P0~P2 验收。
 
 ---

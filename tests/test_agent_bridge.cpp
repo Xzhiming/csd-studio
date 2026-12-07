@@ -656,11 +656,11 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("name"))
                    .toString() == QStringLiteral("csdstudio"));
-        // The built-in skill index is injected into initialize instructions so
-        // the client knows which skills it can read without tools/list.
+        // The skill index is injected into initialize instructions so the client
+        // knows which skills it can read without tools/list.
         const QString instructions =
             result.value(QStringLiteral("instructions")).toString();
-        assert(instructions.contains(QStringLiteral("Built-in skills")));
+        assert(instructions.contains(QStringLiteral("Skills (read full text with read_skill)")));
         assert(instructions.contains(QStringLiteral("csd-ui-composition")));
     }
 
@@ -1004,6 +1004,75 @@ int main(int argc, char** argv) {
             qputenv("CSDSTUDIO_SKILLS_DIR", previousDir);
         }
         library.refresh();
+    }
+
+    // Project-level skills are opt-in and can override a built-in by name.
+    {
+        QTemporaryDir projectDir;
+        assert(projectDir.isValid());
+        const QString projectRoot = projectDir.path();
+        const QString dir = projectSkillsDir(projectRoot);
+        assert(QDir().mkpath(dir + QStringLiteral("/project-demo")));
+        assert(QDir().mkpath(dir + QStringLiteral("/csd-timeline")));
+
+        const QByteArray projectContent = "# Project Demo\n\nproject body\n";
+        writeFile(dir + QStringLiteral("/project-demo/SKILL.md"), projectContent);
+        const QByteArray overrideContent = "# Timeline Override\n\nProject override body\n";
+        writeFile(dir + QStringLiteral("/csd-timeline/SKILL.md"), overrideContent);
+
+        auto entryFor = [](const QString& name, const QString& description,
+                           const QByteArray& content) {
+            QJsonObject entry;
+            entry.insert(QStringLiteral("name"), name);
+            entry.insert(QStringLiteral("description"), description);
+            entry.insert(QStringLiteral("revision"), 3);
+            entry.insert(QStringLiteral("sha256"),
+                         QString::fromLatin1(
+                             QCryptographicHash::hash(content, QCryptographicHash::Sha256)
+                                 .toHex()));
+            entry.insert(QStringLiteral("tools"), QJsonArray{QStringLiteral("get_node")});
+            entry.insert(QStringLiteral("requires"),
+                         QJsonArray{QStringLiteral("ProjectRead")});
+            return entry;
+        };
+        QJsonObject manifest;
+        manifest.insert(QStringLiteral("skills"),
+                        QJsonArray{entryFor(QStringLiteral("project-demo"),
+                                            QStringLiteral("Project demo."), projectContent),
+                                   entryFor(QStringLiteral("csd-timeline"),
+                                            QStringLiteral("Project override."),
+                                            overrideContent)});
+        writeFile(dir + QStringLiteral("/manifest.json"),
+                  QJsonDocument(manifest).toJson());
+
+        const auto previews = previewProjectSkills(projectRoot, nullptr);
+        assert(previews.size() == 2);
+
+        AgentSkillLibrary& library = AgentSkillLibrary::instance();
+        library.setProjectRoot(projectRoot);
+        library.setProjectSkillsEnabled(false);
+        library.refresh();
+        assert(library.find(QStringLiteral("project-demo")) == nullptr);
+        const AgentSkill* timeline = library.find(QStringLiteral("csd-timeline"));
+        assert(timeline != nullptr);
+        assert(timeline->source == QStringLiteral("builtin"));
+
+        library.setProjectSkillsEnabled(true);
+        library.refresh();
+        const AgentSkill* projectDemo = library.find(QStringLiteral("project-demo"));
+        assert(projectDemo != nullptr);
+        assert(projectDemo->available);
+        assert(projectDemo->source == QStringLiteral("project"));
+        timeline = library.find(QStringLiteral("csd-timeline"));
+        assert(timeline != nullptr);
+        assert(timeline->source == QStringLiteral("project"));
+        assert(timeline->content.contains("Project override"));
+        assert(skillIndexText().contains(QStringLiteral("[project]")));
+
+        library.setProjectSkillsEnabled(false);
+        library.setProjectRoot(QString());
+        library.refresh();
+        assert(library.find(QStringLiteral("project-demo")) == nullptr);
     }
 
     // Activity timeline replays the persisted audit trail and tolerates a

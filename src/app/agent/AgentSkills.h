@@ -7,9 +7,12 @@
 
 namespace csdstudio::app::agent {
 
-// One built-in Skill loaded from packaging/agent/skills. The manifest pins the
-// file hash; a mismatch keeps the entry visible (available=false) but hides its
-// content, so the model can report the problem instead of trusting it.
+// One Skill loaded from a manifest. Built-in Skills come from
+// packaging/agent/skills; project Skills come from <project>/.csdstudio/skills
+// and are only loaded after the user explicitly trusts that project. The
+// manifest pins the file hash; a mismatch keeps the entry visible
+// (available=false) but hides its content, so the model can report the problem
+// instead of trusting it.
 struct AgentSkill {
     QString name;
     QString description;
@@ -18,19 +21,40 @@ struct AgentSkill {
     QStringList tools;
     QStringList requires;
     QString sourcePath;
+    QString source; // "builtin" | "project"
     QByteArray content;
     bool available = false;
     QString unavailableReason;
 };
 
-// Process-wide built-in Skill index. Discovery order: CSDSTUDIO_SKILLS_DIR,
+// Metadata shown in the project-settings confirmation before enabling project
+// Skills. Content is not included.
+struct AgentSkillPreview {
+    QString name;
+    int revision = 0;
+    QString sha256;
+    QString sourcePath;
+    bool available = false;
+    QString unavailableReason;
+};
+
+// Process-wide Skill index. Built-in discovery order: CSDSTUDIO_SKILLS_DIR,
 // the app bundle, then the repository's packaging/agent/skills (development).
+// Project Skills are merged from <projectRoot>/.csdstudio/skills only when
+// explicitly enabled; a project entry overrides a built-in with the same name.
 class AgentSkillLibrary {
 public:
     static AgentSkillLibrary& instance();
 
     // Rescans disk. Safe to call repeatedly; used by tests with a temp directory.
     void refresh();
+
+    // Project Skills are default-off: the host sets the root on project load and
+    // enables it only after the user confirms the source directory and hashes.
+    void setProjectRoot(const QString& projectRoot);
+    const QString& projectRoot() const { return projectRoot_; }
+    void setProjectSkillsEnabled(bool enabled);
+    bool projectSkillsEnabled() const { return projectSkillsEnabled_; }
 
     const std::vector<AgentSkill>& skills() const { return skills_; }
     const AgentSkill* find(const QString& name) const;
@@ -42,8 +66,17 @@ private:
 
     std::vector<AgentSkill> skills_;
     QString sourceDir_;
+    QString projectRoot_;
+    bool projectSkillsEnabled_ = false;
     bool loaded_ = false;
 };
+
+// Directory holding a project's Skills (may not exist).
+QString projectSkillsDir(const QString& projectRoot);
+
+// Parses <projectRoot>/.csdstudio/skills/manifest.json for the confirmation UI.
+std::vector<AgentSkillPreview> previewProjectSkills(const QString& projectRoot,
+                                                    QString* errorOut = nullptr);
 
 // One-line index injected into the MCP initialize instructions.
 QString skillIndexText();

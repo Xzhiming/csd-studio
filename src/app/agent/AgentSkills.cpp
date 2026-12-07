@@ -12,6 +12,8 @@
 #include <QSet>
 #include <QStringList>
 
+#include <algorithm>
+
 namespace csdstudio::app::agent {
 
 namespace {
@@ -49,11 +51,87 @@ QStringList stringList(const QJsonValue& value) {
     return result;
 }
 
+// Loads every entry in <dir>/manifest.json. Invalid entries stay in the result
+// with `available=false` and a reason, so callers can surface the problem.
+std::vector<AgentSkill> loadManifestSkills(const QString& dir, const QString& source,
+                                           QString* errorOut) {
+    std::vector<AgentSkill> skills;
+    QFile manifestFile(dir + QStringLiteral("/manifest.json"));
+    if (!manifestFile.open(QIODevice::ReadOnly)) {
+        if (errorOut) *errorOut = QStringLiteral("无法读取 manifest.json。");
+        return skills;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument manifest =
+        QJsonDocument::fromJson(manifestFile.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !manifest.isObject()) {
+        if (errorOut) *errorOut = QStringLiteral("manifest.json 不是有效的 JSON 对象。");
+        return skills;
+    }
+    const QJsonArray entries =
+        manifest.object().value(QStringLiteral("skills")).toArray();
+
+    QSet<QString> seen;
+    for (const QJsonValue& entry : entries) {
+        if (!entry.isObject()) continue;
+        const QJsonObject object = entry.toObject();
+        AgentSkill skill;
+        skill.name = object.value(QStringLiteral("name")).toString().trimmed();
+        if (skill.name.isEmpty() || seen.contains(skill.name)) continue;
+        // The name becomes a path component; reject traversal for both built-in
+        // and project manifests.
+        if (skill.name.contains(QLatin1Char('/')) ||
+            skill.name.contains(QLatin1Char('\\')) ||
+            skill.name == QLatin1String(".") || skill.name == QLatin1String("..")) {
+            continue;
+        }
+        seen.insert(skill.name);
+        skill.source = source;
+        skill.description = object.value(QStringLiteral("description")).toString();
+        skill.revision = object.value(QStringLiteral("revision")).toInt();
+        skill.sha256 = object.value(QStringLiteral("sha256")).toString().toLower();
+        skill.tools = stringList(object.value(QStringLiteral("tools")));
+        skill.requires = stringList(object.value(QStringLiteral("requires")));
+        skill.sourcePath = dir + QStringLiteral("/") + skill.name +
+                           QStringLiteral("/SKILL.md");
+
+        QFile file(skill.sourcePath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            skill.unavailableReason = QStringLiteral("无法读取 SKILL.md。");
+            skills.push_back(std::move(skill));
+            continue;
+        }
+        skill.content = file.readAll();
+        if (skill.sha256.isEmpty()) {
+            skill.unavailableReason = QStringLiteral("manifest 缺少 sha256。");
+        } else if (sha256Hex(skill.content) != skill.sha256) {
+            skill.unavailableReason = QStringLiteral("sha256 与 manifest 不一致。");
+        } else {
+            skill.available = true;
+        }
+        skills.push_back(std::move(skill));
+    }
+    return skills;
+}
+
 } // namespace
+
+QString projectSkillsDir(const QString& projectRoot) {
+    if (projectRoot.isEmpty()) return QString();
+    return QDir::cleanPath(projectRoot + QStringLiteral("/.csdstudio/skills"));
+}
 
 AgentSkillLibrary& AgentSkillLibrary::instance() {
     static AgentSkillLibrary library;
     return library;
+}
+
+void AgentSkillLibrary::setProjectRoot(const QString& projectRoot) {
+    projectRoot_ = projectRoot;
+}
+
+void AgentSkillLibrary::setProjectSkillsEnabled(bool enabled) {
+    projectSkillsEnabled_ = enabled;
 }
 
 void AgentSkillLibrary::refresh() {
@@ -68,59 +146,30 @@ void AgentSkillLibrary::refresh() {
             break;
         }
     }
-    if (dir.isEmpty()) return;
-    sourceDir_ = dir;
-
-    QFile manifestFile(dir + QStringLiteral("/manifest.json"));
-    if (!manifestFile.open(QIODevice::ReadOnly)) return;
-    QJsonParseError parseError;
-    const QJsonDocument manifest =
-        QJsonDocument::fromJson(manifestFile.readAll(), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !manifest.isObject()) {
-        return;
+    if (!dir.isEmpty()) {
+        sourceDir_ = dir;
+        skills_ = loadManifestSkills(dir, QStringLiteral("builtin"), nullptr);
+        loaded_ = true;
     }
-    const QJsonArray entries =
-        manifest.object().value(QStringLiteral("skills")).toArray();
 
-    QSet<QString> seen;
-    for (const QJsonValue& entry : entries) {
-        if (!entry.isObject()) continue;
-        const QJsonObject object = entry.toObject();
-        AgentSkill skill;
-        skill.name = object.value(QStringLiteral("name")).toString().trimmed();
-        if (skill.name.isEmpty() || seen.contains(skill.name)) continue;
-        // The name becomes a path component; reject traversal even though the
-        // built-in manifest is shipped with the app.
-        if (skill.name.contains(QLatin1Char('/')) ||
-            skill.name.contains(QLatin1Char('\\')) ||
-            skill.name == QLatin1String(".") || skill.name == QLatin1String("..")) {
-            continue;
-        }
-        seen.insert(skill.name);
-        skill.description = object.value(QStringLiteral("description")).toString();
-        skill.revision = object.value(QStringLiteral("revision")).toInt();
-        skill.sha256 = object.value(QStringLiteral("sha256")).toString().toLower();
-        skill.tools = stringList(object.value(QStringLiteral("tools")));
-        skill.requires = stringList(object.value(QStringLiteral("requires")));
-        skill.sourcePath = dir + QStringLiteral("/") + skill.name +
-                           QStringLiteral("/SKILL.md");
+    if (!projectSkillsEnabled_ || projectRoot_.isEmpty()) return;
+    const QString projectDir = projectSkillsDir(projectRoot_);
+    if (!QFileInfo::exists(projectDir + QStringLiteral("/manifest.json"))) return;
 
-        QFile file(skill.sourcePath);
-        if (!file.open(QIODevice::ReadOnly)) {
-            skill.unavailableReason = QStringLiteral("无法读取 SKILL.md。");
-            skills_.push_back(std::move(skill));
-            continue;
-        }
-        skill.content = file.readAll();
-        if (skill.sha256.isEmpty()) {
-            skill.unavailableReason = QStringLiteral("manifest 缺少 sha256。");
-        } else if (sha256Hex(skill.content) != skill.sha256) {
-            skill.unavailableReason = QStringLiteral("sha256 与 manifest 不一致。");
-        } else {
-            skill.available = true;
-        }
-        skills_.push_back(std::move(skill));
-    }
+    std::vector<AgentSkill> projectSkills =
+        loadManifestSkills(projectDir, QStringLiteral("project"), nullptr);
+    if (projectSkills.empty()) return;
+
+    // A trusted project Skill overrides a built-in with the same name.
+    QSet<QString> projectNames;
+    for (const AgentSkill& skill : projectSkills) projectNames.insert(skill.name);
+    skills_.erase(std::remove_if(skills_.begin(), skills_.end(),
+                                 [&projectNames](const AgentSkill& skill) {
+                                     return projectNames.contains(skill.name);
+                                 }),
+                  skills_.end());
+    for (AgentSkill& skill : projectSkills) skills_.push_back(std::move(skill));
+    if (sourceDir_.isEmpty()) sourceDir_ = projectDir;
     loaded_ = true;
 }
 
@@ -131,14 +180,40 @@ const AgentSkill* AgentSkillLibrary::find(const QString& name) const {
     return nullptr;
 }
 
+std::vector<AgentSkillPreview> previewProjectSkills(const QString& projectRoot,
+                                                    QString* errorOut) {
+    std::vector<AgentSkillPreview> previews;
+    const QString dir = projectSkillsDir(projectRoot);
+    if (dir.isEmpty() ||
+        !QFileInfo::exists(dir + QStringLiteral("/manifest.json"))) {
+        if (errorOut) *errorOut = QStringLiteral("项目中没有 .csdstudio/skills/manifest.json。");
+        return previews;
+    }
+    for (const AgentSkill& skill : loadManifestSkills(dir, QStringLiteral("project"),
+                                                      errorOut)) {
+        AgentSkillPreview preview;
+        preview.name = skill.name;
+        preview.revision = skill.revision;
+        preview.sha256 = skill.sha256;
+        preview.sourcePath = skill.sourcePath;
+        preview.available = skill.available;
+        preview.unavailableReason = skill.unavailableReason;
+        previews.push_back(std::move(preview));
+    }
+    return previews;
+}
+
 QString skillIndexText() {
     AgentSkillLibrary& library = AgentSkillLibrary::instance();
     if (!library.loaded()) library.refresh();
     if (library.skills().empty()) return QString();
-    QString text = QStringLiteral("Built-in skills (read full text with read_skill):");
+    QString text = QStringLiteral("Skills (read full text with read_skill):");
     for (const AgentSkill& skill : library.skills()) {
-        text += QStringLiteral("\n- %1: %2%3")
+        text += QStringLiteral("\n- %1: %2%3%4")
                     .arg(skill.name, skill.description,
+                         skill.source == QLatin1String("project")
+                             ? QStringLiteral(" [project]")
+                             : QString(),
                          skill.available ? QString()
                                          : QStringLiteral(" (unavailable: %1)")
                                                .arg(skill.unavailableReason));

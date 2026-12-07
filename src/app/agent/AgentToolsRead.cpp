@@ -1221,9 +1221,9 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
             stringProp(QStringLiteral("Optional skill name to list one entry.")));
         registry.add(
             makeMeta(
-                QStringLiteral("list_skills"), QStringLiteral("列出内置 Skill"),
-                QStringLiteral("List built-in skills with description, required tools "
-                               "and manifest verification state."),
+                QStringLiteral("list_skills"), QStringLiteral("列出 Skill"),
+                QStringLiteral("List built-in and trusted project skills with description, "
+                               "required tools and manifest verification state."),
                 {ToolEffect::ProjectRead}, QStringLiteral("skill"),
                 objectSchema(properties, QStringList())),
             [](const QJsonObject& arguments, const ToolContext&) {
@@ -1242,6 +1242,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                     entry.insert(QStringLiteral("description"), skill.description);
                     entry.insert(QStringLiteral("revision"), skill.revision);
                     entry.insert(QStringLiteral("sha256"), skill.sha256);
+                    entry.insert(QStringLiteral("source"), skill.source);
                     entry.insert(QStringLiteral("tools"),
                                  QJsonArray::fromStringList(skill.tools));
                     entry.insert(QStringLiteral("requires"),
@@ -1261,7 +1262,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 ToolResult result;
                 result.summary =
                     requested.isEmpty()
-                        ? QStringLiteral("已读取 %1 个内置 Skill。").arg(entries.size())
+                        ? QStringLiteral("已读取 %1 个 Skill。").arg(entries.size())
                         : QStringLiteral("已读取 Skill %1。").arg(requested);
                 if (library.sourceDir().isEmpty()) {
                     result.warnings.append(
@@ -1280,7 +1281,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
         registry.add(
             makeMeta(
                 QStringLiteral("read_skill"), QStringLiteral("读取 Skill 正文"),
-                QStringLiteral("Read a built-in skill's full SKILL.md. Refused when the "
+                QStringLiteral("Read a skill's full SKILL.md. Refused when the "
                                "manifest hash does not match."),
                 {ToolEffect::ProjectRead}, QStringLiteral("skill"),
                 objectSchema(properties, {QStringLiteral("name")})),
@@ -1313,6 +1314,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 result.data.insert(QStringLiteral("description"), skill->description);
                 result.data.insert(QStringLiteral("revision"), skill->revision);
                 result.data.insert(QStringLiteral("sha256"), skill->sha256);
+                result.data.insert(QStringLiteral("source"), skill->source);
                 result.data.insert(QStringLiteral("content"),
                                    QString::fromUtf8(skill->content));
                 return result;
