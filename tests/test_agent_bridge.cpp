@@ -1366,6 +1366,120 @@ int main(int argc, char** argv) {
         assert(host.document.session().sceneNodeCount() == baseCount);
     }
 
+    // duplicate_nodes: deep copy as next sibling with unique Name/Tag, root and
+    // nested selections rejected, one undo restores the pre-turn bytes.
+    {
+        const std::string sourceBeforeDuplicate =
+            host.document.session().xmlDocument().source();
+        const int baseCount = host.document.session().sceneNodeCount();
+        const AgentBridge::Turn duplicateTurn = bridge.beginTurn(Profile::Edit);
+        const QString duplicateSession = initSession(port, duplicateTurn.token.toLatin1());
+
+        auto callDuplicate = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, duplicateTurn.token.toLatin1(), duplicateSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"),
+                             QJsonArray{QStringLiteral("tag:1001")});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callDuplicate(QStringLiteral("duplicate_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("duplicated")).toInt() == 1);
+            const QJsonArray newIds = data.value(QStringLiteral("newNodeIds")).toArray();
+            assert(newIds.size() == 1);
+            const QString newNodeId = newIds.at(0).toString();
+            assert(!newNodeId.isEmpty());
+            assert(newNodeId != QStringLiteral("tag:1001"));
+            assert(host.document.session().sceneNodeCount() == baseCount + 1);
+
+            const AgentBridge::TurnReview review = bridge.turnReview(duplicateTurn.turnId);
+            assert(review.nodeChanges.size() == 1);
+            const QJsonObject change = review.nodeChanges.at(0).toObject();
+            assert(change.value(QStringLiteral("action")).toString() ==
+                   QStringLiteral("duplicate_nodes"));
+            assert(change.value(QStringLiteral("nodeId")).toString() ==
+                   QStringLiteral("tag:1001"));
+            assert(change.value(QStringLiteral("newNodeId")).toString() == newNodeId);
+            const QString copyName = change.value(QStringLiteral("changes"))
+                                         .toArray()
+                                         .at(0)
+                                         .toObject()
+                                         .value(QStringLiteral("after"))
+                                         .toString();
+            assert(!copyName.isEmpty());
+            assert(copyName != QStringLiteral("StartButton"));
+            assert(host.document.session().findByName(copyName.toStdString()) != nullptr);
+        }
+
+        // The scene root cannot be duplicated.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"), QJsonArray{QStringLiteral("root")});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callDuplicate(QStringLiteral("duplicate_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        // Duplicating an ancestor together with one of its descendants is rejected.
+        {
+            QJsonObject panelArgs;
+            panelArgs.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            panelArgs.insert(QStringLiteral("ctype"), QStringLiteral("PanelObjectData"));
+            panelArgs.insert(QStringLiteral("name"), QStringLiteral("PanelDup"));
+            panelArgs.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject panel =
+                callDuplicate(QStringLiteral("create_node"), panelArgs);
+            assert(panel.value(QStringLiteral("ok")).toBool());
+            const QString panelId = panel.value(QStringLiteral("data"))
+                                        .toObject()
+                                        .value(QStringLiteral("nodeId"))
+                                        .toString();
+
+            QJsonObject childArgs;
+            childArgs.insert(QStringLiteral("parentNodeId"), panelId);
+            childArgs.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            childArgs.insert(QStringLiteral("name"), QStringLiteral("PanelChild"));
+            childArgs.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject child =
+                callDuplicate(QStringLiteral("create_node"), childArgs);
+            assert(child.value(QStringLiteral("ok")).toBool());
+            const QString childId = child.value(QStringLiteral("data"))
+                                        .toObject()
+                                        .value(QStringLiteral("nodeId"))
+                                        .toString();
+
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"), QJsonArray{panelId, childId});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callDuplicate(QStringLiteral("duplicate_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        assert(bridge.endTurn(duplicateTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(duplicateTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeDuplicate);
+        assert(host.document.session().sceneNodeCount() == baseCount);
+    }
+
     // set_node_props / set_node_text: whitelisted attribute writes, no-op detection,
     // text-control restriction and per-turn undo.
     {

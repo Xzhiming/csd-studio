@@ -545,6 +545,8 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `open_document` 只允许打开项目内的 `.csd`（P1）；`.csi` 通过资源/图集只读工具访问，不开放编辑。`create_node` 只接受 P1 验证过的 ctype 白名单（使用完整 ctype 值：`SpriteObjectData` / `ImageViewObjectData` / `TextObjectData` / `ButtonObjectData` / `PanelObjectData` / `ScrollViewObjectData` / `ListViewObjectData` / `PageViewObjectData` / `LoadingBarObjectData` / `SliderObjectData` / `CheckBoxObjectData` / `TextFieldObjectData` / `SingleNodeObjectData`；不接受 `Text` 这类短名，避免与控件库键名混淆），未知 ctype 返回 `UNSUPPORTED`。
 >
+> `duplicate_nodes` 在 P1 只支持复制为源节点之后的下一个同级（深拷贝整棵子树，Name/Tag/ActionTag 唯一化）；`parentNodeId` / `index` 指定目标位置在 P2 补齐。禁止复制场景根，禁止同批包含祖先与后代；批量失败回退已应用的复制。
+>
 > `undo_turn` 只能撤销本会话中由 Agent 创建的 Turn，且必须先通过 7.2 的前置条件校验；不提供通用 `undo` / `redo`，用户自己的撤销仍走编辑器 UI。
 >
 > `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，避免同一属性存在多条写入路径。
@@ -1170,6 +1172,8 @@ AgentEvent {
 > 写 `MarkedSubImage`，原有 `PlistSubImage` 节点保留旧类型；`path` 省略或空串表示清除；
 > 子 CSD 仅允许 ProjectNode 的 `FileData`；缺失资源 / 帧 / plist 返回 `NOT_FOUND`，
 > 非法 slot 返回 `UNSUPPORTED`；相同绑定不产生修改）。
+> 结构编辑补充 `duplicate_nodes`（深拷贝子树为下一个同级，Name/Tag/ActionTag 唯一化；
+> 禁止复制场景根与祖先+后代同批；批量失败回退；返回新节点 ID 列表，便于继续编辑副本）。
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，

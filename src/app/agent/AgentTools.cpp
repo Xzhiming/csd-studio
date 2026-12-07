@@ -1994,6 +1994,167 @@ void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
 
     {
         QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeIds"),
+                          arrayProp(QStringLiteral("string"),
+                                    QStringLiteral("Node IDs to duplicate. Each copy becomes "
+                                                   "the next sibling of its source.")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("duplicate_nodes"), QStringLiteral("复制节点"),
+            QStringLiteral("Deep-copy nodes (and their subtrees) as the next sibling. "
+                           "Names/Tags/ActionTags are made unique; undoable as one turn."),
+            {ToolEffect::SceneWrite, ToolEffect::NodeCreate}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeIds"), QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            core::CsdEditorSession& session = document->session();
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            QStringList nodeIds;
+            if (!readNodeIdList(arguments, &nodeIds, &error)) return error;
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<std::vector<int>> paths;
+            for (const QString& nodeId : nodeIds) {
+                std::vector<int> path;
+                if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                    return ToolResult::failure(
+                        QStringLiteral("STALE_NODE"),
+                        QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                        QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+                }
+                if (path.empty()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("不能复制场景根节点。"));
+                }
+                paths.push_back(std::move(path));
+            }
+            for (std::size_t i = 0; i < paths.size(); ++i) {
+                for (std::size_t j = 0; j < i; ++j) {
+                    if (paths[i] == paths[j]) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("同一个节点不能重复出现在 nodeIds 中。"));
+                    }
+                }
+            }
+            if (hasNestedPaths(paths)) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("不能同时复制祖先和后代节点。"));
+            }
+
+            QHash<QString, QString> names;
+            for (std::size_t i = 0; i < paths.size(); ++i) {
+                const core::SceneNode* node = session.nodeAt(paths[i]);
+                names.insert(nodeIds.at(static_cast<int>(i)),
+                             node ? QString::fromStdString(node->name) : QString());
+            }
+
+            // Duplicate from the highest sibling index down so earlier paths stay valid
+            // while copies are inserted right after their sources.
+            std::vector<std::vector<int>> order = paths;
+            std::sort(order.begin(), order.end(), pathLess);
+            std::reverse(order.begin(), order.end());
+
+            QHash<QString, QString> newIdsByOriginal;
+            QHash<QString, QString> newNamesByOriginal;
+            auto originalIdForPath = [&](const std::vector<int>& path) {
+                for (std::size_t i = 0; i < paths.size(); ++i) {
+                    if (paths[i] == path) return nodeIds.at(static_cast<int>(i));
+                }
+                return QString();
+            };
+
+            bool ok = true;
+            int applied = 0;
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            for (const std::vector<int>& sourcePath : order) {
+                const QString originalId = originalIdForPath(sourcePath);
+                std::vector<int> newPath;
+                if (!session.duplicateNode(sourcePath, &newPath)) {
+                    ok = false;
+                    break;
+                }
+                ++applied;
+                // Resolve the copy's stable ID immediately: later insertions shift scene
+                // paths but never the Tag-based ID.
+                QString newNodeId;
+                if (const core::SceneNode* rootAfter = session.sceneRoot()) {
+                    newNodeId = bridge.nodeIdFor(bridge.buildNodeIndex(*rootAfter), newPath);
+                }
+                const core::SceneNode* copy = session.nodeAt(newPath);
+                newIdsByOriginal.insert(originalId, newNodeId);
+                newNamesByOriginal.insert(
+                    originalId, copy ? QString::fromStdString(copy->name) : QString());
+            }
+            if (!ok) {
+                // All-or-nothing: drop the copies that did apply, keeping bytes intact.
+                while (applied > 0) {
+                    session.undo();
+                    --applied;
+                }
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("复制节点失败。"));
+            }
+
+            QJsonArray newNodeIds;
+            for (const QString& nodeId : nodeIds) {
+                const QString newNodeId = newIdsByOriginal.value(nodeId);
+                newNodeIds.append(newNodeId);
+
+                QJsonArray changes;
+                QJsonObject nameChange;
+                nameChange.insert(QStringLiteral("property"), QStringLiteral("name"));
+                nameChange.insert(QStringLiteral("before"), names.value(nodeId));
+                nameChange.insert(QStringLiteral("after"),
+                                  newNamesByOriginal.value(nodeId));
+                changes.append(nameChange);
+
+                QJsonObject review;
+                review.insert(QStringLiteral("docId"), docId);
+                review.insert(QStringLiteral("nodeId"), nodeId);
+                review.insert(QStringLiteral("nodeName"), names.value(nodeId));
+                review.insert(QStringLiteral("newNodeId"), newNodeId);
+                review.insert(QStringLiteral("action"), QStringLiteral("duplicate_nodes"));
+                review.insert(QStringLiteral("changes"), changes);
+                bridge.recordNodeChange(context.turnId, review);
+            }
+
+            ToolResult result;
+            result.summary = QStringLiteral("已复制 %1 个节点。").arg(nodeIds.size());
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("newNodeIds"), newNodeIds);
+            result.data.insert(QStringLiteral("duplicated"),
+                               static_cast<int>(nodeIds.size()));
+            result.data.insert(QStringLiteral("changed"), true);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
         properties.insert(QStringLiteral("nodeId"),
                           stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
         QJsonObject propsSchema;

@@ -90,3 +90,5 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   清除槽位、同值 no-op；子 CSD 仅限 ProjectNode）已完成并补测试。
 - 12-07 续四：`capture_viewport` 默认隐藏叠加层（选中框/网格/参考线/标尺），
   `includeOverlay=true` 时保留；`SceneViewport::grabViewport` 测试覆盖叠加层开关。
+- 12-07 续五：`duplicate_nodes`（深拷贝为下一个同级，Name/Tag/ActionTag 唯一化，
+  返回新节点 ID；禁止根与祖先+后代；批量失败回退）已完成并补测试。
