@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "app/EditorDocument.h"
+#include "app/agent/AgentActivity.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentSkills.h"
@@ -804,6 +805,55 @@ int main(int argc, char** argv) {
             qputenv("CSDSTUDIO_SKILLS_DIR", previousDir);
         }
         library.refresh();
+    }
+
+    // Activity timeline replays the persisted audit trail and tolerates a
+    // partially written line.
+    {
+        QTemporaryDir activityDir;
+        assert(activityDir.isValid());
+        const QString path = activityDir.path() + QStringLiteral("/events.jsonl");
+        QByteArray lines;
+        lines += QJsonDocument(QJsonObject{{QStringLiteral("event"),
+                                            QStringLiteral("turn.begin")},
+                                           {QStringLiteral("ts"),
+                                            QStringLiteral("2026-12-07T01:02:03Z")},
+                                           {QStringLiteral("turnId"),
+                                            QStringLiteral("turn_1")}})
+                     .toJson(QJsonDocument::Compact) +
+                 "\n";
+        lines += "{\"event\":\"tool.call\",\"broken\"\n";
+        lines += QJsonDocument(QJsonObject{{QStringLiteral("event"),
+                                            QStringLiteral("tool.call")},
+                                           {QStringLiteral("tool"),
+                                            QStringLiteral("get_node")},
+                                           {QStringLiteral("ok"), true},
+                                           {QStringLiteral("durationMs"), 12}})
+                     .toJson(QJsonDocument::Compact) +
+                 "\n";
+        writeFile(path, lines);
+
+        const QJsonArray all = readActivityEvents(path, 10);
+        assert(all.size() == 2);
+        assert(all.at(0).toObject().value(QStringLiteral("event")).toString() ==
+               QStringLiteral("turn.begin"));
+        assert(all.at(1).toObject().value(QStringLiteral("tool")).toString() ==
+               QStringLiteral("get_node"));
+        assert(all.at(1).toObject().value(QStringLiteral("durationMs")).toInt() == 12);
+
+        const QJsonArray capped = readActivityEvents(path, 1);
+        assert(capped.size() == 1);
+        assert(capped.at(0).toObject().value(QStringLiteral("event")).toString() ==
+               QStringLiteral("tool.call"));
+        assert(readActivityEvents(path, 0).isEmpty());
+        assert(readActivityEvents(activityDir.path() + QStringLiteral("/missing.jsonl"), 10)
+                   .isEmpty());
+
+        // The bridge exposes the project's persisted session files so the
+        // Activity tab survives app restarts.
+        const QStringList auditPaths = bridge.recentAuditFilePaths(3);
+        assert(!auditPaths.isEmpty());
+        assert(auditPaths.contains(bridge.auditFilePath()));
     }
 
     // get_layout_bounds: device forwarding, requested nodes, and validation.

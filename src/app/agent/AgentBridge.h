@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <memory>
 #include <vector>
 
@@ -107,6 +108,10 @@ public:
     // Current audit session (bound to projectRoot) and its events.jsonl path.
     QString auditSessionId() const { return auditSessionId_; }
     QString auditFilePath() const;
+    // Event files for this project's recent audit sessions, oldest first,
+    // capped at maxSessions (the current session included once it exists). The
+    // Activity timeline replays these across app restarts (design doc 12.3).
+    QStringList recentAuditFilePaths(int maxSessions = 3) const;
 
     AgentHost* host() const { return host_; }
     ToolRegistry& tools() { return tools_; }
@@ -146,6 +151,9 @@ public:
 signals:
     void toolCallFinished(const QString& turnId, const QString& tool, bool ok,
                           const QString& errorCode);
+    // Every audit entry is emitted after it is persisted, so the Activity
+    // timeline stays live. Replaying a session uses readActivityEvents().
+    void auditEventLogged(const QJsonObject& entry);
     // Emitted after endTurn() built the ChangeSet, so the panel can refresh Review
     // and the main window can repaint documents the agent wrote.
     void turnEnded(const QString& turnId);

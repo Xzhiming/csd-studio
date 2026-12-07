@@ -1242,6 +1242,14 @@ P2 Skill 体系（12-07）：
 - `initialize.instructions` 注入 Skill 索引（名称 + 描述 + 可用性）；`list_skills` /
   `read_skill` 提供按需读取，避免把全文塞进 system prompt。
 
+P2 Activity 时间线（12-07）：
+
+- 审计仍按项目会话写入 `sessions/<id>/events.jsonl`（`turn.begin` / `tool.call` /
+  `turn.end` / `turn.undo` / `turn.force_rollback`），失败与取消的轮次同样保留。
+- `AgentSessionDialog` 新增 Activity 页：打开时回放该项目最近数次会话的持久化事件
+  （`recentAuditFilePaths`），之后通过 `AgentBridge::auditEventLogged` 实时追加；
+  Review 仍只展示本轮结果，二者分离。
+
 验收：
 
 - 自然语言完成“新建按钮并设置位置/文本/资源”。

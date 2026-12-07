@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QJsonObject>
 #include <QString>
 
 class QComboBox;
@@ -61,6 +62,11 @@ private:
     void undoReviewedTurn();
     void rollbackReviewedTurn();
 
+    // Activity timeline (design doc 12.3): the persisted audit trail replayed on
+    // open, then kept live by AgentBridge::auditEventLogged.
+    void refreshActivity();
+    void appendActivity(const QJsonObject& entry, bool scroll = true);
+
     AgentBridge* bridge_ = nullptr;
     AgentLauncher* launcher_ = nullptr;
     QString turnId_;
@@ -92,6 +98,8 @@ private:
     QLabel* reviewStatus_ = nullptr;
     QPushButton* undoButton_ = nullptr;
     QPushButton* rollbackButton_ = nullptr;
+    QWidget* activityPage_ = nullptr;
+    QTreeWidget* activityTree_ = nullptr;
     QPushButton* launchButton_ = nullptr;
     QPushButton* cancelButton_ = nullptr;
     QPushButton* restartButton_ = nullptr;

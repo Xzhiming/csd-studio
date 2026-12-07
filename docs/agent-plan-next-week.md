@@ -122,3 +122,7 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `rootNodeId` 的直接子节点分页，返回 `totalChildren` / `childrenReturned` /
   `hasMore`；不传分页参数时保持原有完整树结构。批量读已有 `get_nodes`，批量写
   已有 `move_nodes` / `delete_nodes` / `duplicate_nodes`。
+- 12-07 续十五（P2 Activity）：新增 `AgentActivity` 读取审计 JSONL 尾部，
+  `AgentBridge::auditEventLogged` 实时广播与 `recentAuditFilePaths` 回放最近会话；
+  会话面板增加 Activity 页，打开时回放历史、之后实时追加，Review 与会话过程分离。
+  会话持久化复用已有的 `sessions/<id>/events.jsonl`。

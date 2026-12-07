@@ -256,6 +256,7 @@ void AgentBridge::logTurnEnd(const Turn& turn,
                      QString::fromStdString(changeSet.undoBlockedReason));
     }
     audit_->log(entry);
+    emit auditEventLogged(entry);
 }
 
 void AgentBridge::logTurnRevert(const QString& turnId, const QString& event, bool ok,
@@ -278,6 +279,7 @@ void AgentBridge::logTurnRevert(const QString& turnId, const QString& event, boo
                      boundedText(detail));
     }
     audit_->log(entry);
+    emit auditEventLogged(entry);
 }
 
 AgentBridge::Turn* AgentBridge::turnForToken(const QString& token) {
@@ -355,6 +357,29 @@ QString AgentBridge::auditFilePath() const {
         .filePath(QStringLiteral("sessions/%1/events.jsonl").arg(auditSessionId_));
 }
 
+QStringList AgentBridge::recentAuditFilePaths(int maxSessions) const {
+    if (auditDirectory_.isEmpty() || maxSessions <= 0) return QStringList();
+
+    const QDir sessions(QDir(auditDirectory_).filePath(QStringLiteral("sessions")));
+    if (!sessions.exists()) return QStringList();
+
+    const QString tag = projectTag(host_ ? host_->projectRoot() : QString());
+    QStringList dirs =
+        sessions.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (int i = dirs.size() - 1; i >= 0; --i) {
+        if (!dirs.at(i).startsWith(tag + QLatin1Char('-'))) dirs.removeAt(i);
+    }
+    if (dirs.size() > maxSessions) dirs = dirs.mid(dirs.size() - maxSessions);
+
+    QStringList paths;
+    for (const QString& dir : dirs) {
+        const QString file =
+            sessions.filePath(dir + QStringLiteral("/events.jsonl"));
+        if (QFileInfo::exists(file)) paths.append(file);
+    }
+    return paths;
+}
+
 QString AgentBridge::ensureAuditSession() {
     if (auditDirectory_.isEmpty()) return QString();
 
@@ -407,6 +432,7 @@ void AgentBridge::beginSessionTurn(const Turn& turn) {
     entry.insert(QStringLiteral("projectRoot"),
                  host_ ? host_->projectRoot() : QString());
     audit_->log(entry);
+    emit auditEventLogged(entry);
 }
 
 void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
@@ -452,6 +478,7 @@ void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
         entry.insert(QStringLiteral("targetType"), meta->targetType);
     }
     audit_->log(entry);
+    emit auditEventLogged(entry);
 }
 
 } // namespace csdstudio::app::agent

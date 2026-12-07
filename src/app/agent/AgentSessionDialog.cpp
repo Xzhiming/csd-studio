@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDateTime>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -23,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include "app/agent/AgentBridge.h"
+#include "app/agent/AgentActivity.h"
 #include "app/agent/AgentConversationView.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
@@ -42,6 +44,15 @@ QString timestamp() {
 QString shortToolName(const QString& name) {
     const QString prefix = QStringLiteral("mcp__csdstudio__");
     return name.startsWith(prefix) ? name.mid(prefix.size()) : name;
+}
+
+QString activityEventLabel(const QString& event) {
+    if (event == QLatin1String("turn.begin")) return QStringLiteral("轮次开始");
+    if (event == QLatin1String("turn.end")) return QStringLiteral("轮次结束");
+    if (event == QLatin1String("tool.call")) return QStringLiteral("工具调用");
+    if (event == QLatin1String("turn.undo")) return QStringLiteral("撤销本轮");
+    if (event == QLatin1String("turn.force_rollback")) return QStringLiteral("强制回滚");
+    return event;
 }
 
 QString joiningServers(const QJsonObject& initEvent) {
@@ -179,8 +190,28 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     reviewButtons->addWidget(rollbackButton_);
     reviewLayout->addLayout(reviewButtons);
 
+    // Activity is the process timeline (reads / edits / validation / export);
+    // Review stays the result view. Rows replay the persisted audit trail and
+    // then follow live events.
+    activityPage_ = new QWidget(tabs_);
+    auto* activityLayout = new QVBoxLayout(activityPage_);
+    activityLayout->setContentsMargins(0, 0, 0, 0);
+    activityTree_ = new QTreeWidget(activityPage_);
+    activityTree_->setColumnCount(5);
+    activityTree_->setHeaderLabels({QStringLiteral("时间"), QStringLiteral("事件"),
+                                    QStringLiteral("工具"), QStringLiteral("结果"),
+                                    QStringLiteral("耗时")});
+    activityTree_->setRootIsDecorated(false);
+    activityTree_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    activityTree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    activityTree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    activityTree_->header()->setSectionResizeMode(3, QHeaderView::Stretch);
+    activityTree_->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+    activityLayout->addWidget(activityTree_, 1);
+
     tabs_->addTab(conversationView_, QStringLiteral("会话"));
     tabs_->addTab(reviewPage_, QStringLiteral("Review"));
+    tabs_->addTab(activityPage_, QStringLiteral("Activity"));
     tabs_->addTab(contextView_, QStringLiteral("实时上下文"));
     tabs_->addTab(logView_, QStringLiteral("事件日志"));
     layout->addWidget(tabs_, 1);
@@ -249,7 +280,10 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     // Refresh on arrival so a review tab opened later never shows stale buttons.
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
         if (tabs_->currentWidget() == reviewPage_) refreshReview();
+        if (tabs_->currentWidget() == activityPage_) refreshActivity();
     });
+    connect(bridge_, &AgentBridge::auditEventLogged, this,
+            [this](const QJsonObject& entry) { appendActivity(entry); });
 
     connect(launcher_, &AgentLauncher::started, this,
             [this](const QString& sessionId, const QJsonObject& initEvent) {
@@ -387,6 +421,7 @@ void AgentSessionDialog::showEvent(QShowEvent* event) {
     startSession();
     if (contextTimer_) contextTimer_->start();
     refreshReview();
+    refreshActivity();
 }
 
 void AgentSessionDialog::closeEvent(QCloseEvent* event) {
@@ -827,6 +862,65 @@ void AgentSessionDialog::rollbackReviewedTurn() {
         QMessageBox::information(this, QStringLiteral("回滚完成"), warning);
     }
     refreshReview();
+}
+
+void AgentSessionDialog::refreshActivity() {
+    if (!activityTree_) return;
+    activityTree_->clear();
+    if (!bridge_) return;
+
+    QJsonArray entries;
+    for (const QString& path : bridge_->recentAuditFilePaths(3)) {
+        const QJsonArray part = readActivityEvents(path, 500);
+        for (const QJsonValue& value : part) entries.append(value);
+    }
+    while (entries.size() > 500) entries.removeAt(0);
+    for (const QJsonValue& value : entries) {
+        if (value.isObject()) appendActivity(value.toObject(), false);
+    }
+    activityTree_->scrollToBottom();
+}
+
+void AgentSessionDialog::appendActivity(const QJsonObject& entry, bool scroll) {
+    if (!activityTree_) return;
+    const QString event = entry.value(QStringLiteral("event")).toString();
+    const QString rawTime = entry.value(QStringLiteral("ts")).toString();
+    const QDateTime when = QDateTime::fromString(rawTime, Qt::ISODate);
+    const QString timeText = when.isValid()
+                                 ? when.toLocalTime().toString(
+                                       QStringLiteral("MM-dd HH:mm:ss"))
+                                 : rawTime;
+
+    QString result;
+    if (event == QLatin1String("tool.call")) {
+        const bool ok = entry.value(QStringLiteral("ok")).toBool();
+        const QString summary = entry.value(QStringLiteral("resultSummary")).toString();
+        result = ok ? summary : entry.value(QStringLiteral("errorCode")).toString();
+        if (!ok && !summary.isEmpty()) {
+            result += QStringLiteral(": ") + summary;
+        }
+    } else if (event == QLatin1String("turn.end")) {
+        const int changed = entry.value(QStringLiteral("changedDocuments")).toInt();
+        result = changed > 0 ? QStringLiteral("%1 个文档有改动").arg(changed)
+                             : QStringLiteral("无改动");
+    } else if (event == QLatin1String("turn.undo") ||
+               event == QLatin1String("turn.force_rollback")) {
+        result = entry.value(QStringLiteral("ok")).toBool()
+                     ? QStringLiteral("成功")
+                     : entry.value(QStringLiteral("reason")).toString();
+    } else if (event == QLatin1String("turn.begin")) {
+        result = entry.value(QStringLiteral("profile")).toString();
+    }
+
+    QString duration;
+    if (entry.contains(QStringLiteral("durationMs"))) {
+        duration = QString::number(entry.value(QStringLiteral("durationMs")).toVariant()
+                                       .toLongLong());
+    }
+    auto* item = new QTreeWidgetItem(
+        activityTree_, {timeText, activityEventLabel(event),
+                        entry.value(QStringLiteral("tool")).toString(), result, duration});
+    if (scroll) activityTree_->scrollToItem(item);
 }
 
 void AgentSessionDialog::appendLog(const QString& text) {
