@@ -1,7 +1,7 @@
 # Agent 下周工作计划
 
 > 周期：2026-12-08（周一）～ 2026-12-12（周五）
-> 当前状态：P0a 已完成并提交（`979d670`）；P0b 仅有最小面板，缺少 AgentLauncher。
+> 当前状态：P0a / P0b / P0 加固与 P1 首批写入工具均已完成并提交；当前在补设计文档中的剩余只读、布局、动画与导出工具。
 > 关联文档：[Agent 功能设计文档](agent-design.md) 第 15 节分阶段实施计划。
 
 ## 周目标
@@ -49,9 +49,8 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 
 ## 本周不做
 
-- P2 的导出工作流、适配布局、Skill 工程化
+- P2 的适配布局（百分号 / 边缘 / 拉伸）、Skill 工程化
 - `.csi` 编辑、Spine/Particle 内部数据
-- `capture_viewport` 隐藏叠加层（排 P1）
 
 ## 风险与处理
 
@@ -99,3 +98,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 - 12-07 续八：`align_nodes` / `distribute_nodes`（委托画布选中项对齐/分布，
   `relativeTo=selection`，锁定节点跳过；位置逐节点记入 Review，可按轮撤销）
   已完成并补桥接与 SceneViewport 测试。
+- 12-07 续九：只读补全 `get_atlas_frames`（图集帧矩形/源尺寸/偏移/旋转）、
+  `get_timeline`（剪辑与按 ActionTag 过滤的轨道/关键帧）、`run_lint`
+  （重新执行 CsdLinter 并刷新缓存）已完成并补桥接测试；只读工具现为 15 个。

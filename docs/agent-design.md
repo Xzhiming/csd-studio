@@ -489,8 +489,9 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `find_nodes` | 按名称/Tag/ctype/属性查找 | `docId`, `query`, `ctype?`, `tag?`, `limit?` |
 | `get_resources` | 枚举图片/字体/CSD/图集资源 | `kind?`, `dir?`, `query?`, `limit?` |
 | `get_atlas_frames` | 读取 `.plist` 图集帧信息 | `plistPath` |
-| `get_timeline` | 动画片段、轨道、关键帧 | `nodeId` |
-| `get_lint_issues` | 当前文档静态检查结果 | `docId` |
+| `get_timeline` | 动画片段、轨道、关键帧 | `docId`, `nodeId` |
+| `get_lint_issues` | 当前文档静态检查结果（缓存） | `docId` |
+| `run_lint` | 重新执行静态检查并刷新缓存 | `docId` |
 | `get_layout_bounds` | 适配预览后的节点最终 bounds | `docId`, `deviceId`, `nodeIds?` |
 | `capture_viewport` | 截取画布（可隐藏选中框/网格） | `docId`, `includeOverlay?`, `deviceId?` |
 | `get_preview_state` | 当前预览设备、缩放、时间轴帧 | 无 |
@@ -549,7 +550,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `undo_turn` 只能撤销本会话中由 Agent 创建的 Turn，且必须先通过 7.2 的前置条件校验；不提供通用 `undo` / `redo`，用户自己的撤销仍走编辑器 UI。
 >
-> `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，`Alpha` 归 `set_node_alpha`，节点 `CColor` 归 `set_node_color`，避免同一属性存在多条写入路径。
+> `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，`Alpha` 以 `set_node_alpha` 为主路径（`set_node_transform` 的 `alpha` 是同属性便捷别名，两者都写 `Alpha` 且同值 no-op），节点 `CColor` 归 `set_node_color`。
 >
 > `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。P1 只开放 `relativeTo=selection`（相对父级/画布在 P2 补齐），实现直接复用画布的选中项对齐/分布（世界坐标、考虑旋转与缩放），因此要求目标文档是当前活动标签；锁定节点跳过并在结果中提示，操作可按轮撤销。
 >

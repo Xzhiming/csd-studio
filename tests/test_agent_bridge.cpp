@@ -43,6 +43,19 @@ const char* kCsdFixture = R"(<GameProjectFile>
         </AbstractNodeData>
       </Children>
     </ObjectData>
+    <Animation Duration="30" Speed="1" ActivedAnimationName="Default">
+      <Timeline ActionTag="10" Property="Position">
+        <PointFrame FrameIndex="0" X="10" Y="20" />
+        <PointFrame FrameIndex="20" X="100" Y="50" />
+      </Timeline>
+      <Timeline ActionTag="10" Property="Alpha">
+        <IntFrame FrameIndex="0" Value="255" />
+        <IntFrame FrameIndex="20" Value="128" />
+      </Timeline>
+    </Animation>
+    <AnimationList>
+      <AnimationInfo Name="Default" StartIndex="0" EndIndex="20" />
+    </AnimationList>
   </Content></Content>
 </GameProjectFile>)";
 
@@ -333,6 +346,9 @@ int main(int argc, char** argv) {
     const QString outsideDir = root + QStringLiteral("/outside");
     assert(QDir().mkpath(outsideDir));
     writeFile(outsideDir + QStringLiteral("/secret.csd"), QByteArray(kCsdFixture));
+    writeFile(outsideDir + QStringLiteral("/evil.plist"),
+              QByteArray(R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>frames</key><dict/></dict></plist>)"));
     const bool escapeDirLinked =
         QFile::link(outsideDir, csdRoot + QStringLiteral("/escape"));
     const bool escapeFileLinked =
@@ -511,7 +527,7 @@ int main(int argc, char** argv) {
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
 
-        // P0 acceptance: exactly the 12 read tools, nothing that writes or
+        // P0 acceptance: exactly the 15 read tools, nothing that writes or
         // reaches the shell/filesystem.
         const QSet<QString> expected = {
             QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
@@ -519,7 +535,9 @@ int main(int argc, char** argv) {
             QStringLiteral("get_node"),         QStringLiteral("get_nodes"),
             QStringLiteral("get_selection"),    QStringLiteral("find_nodes"),
             QStringLiteral("get_resources"),    QStringLiteral("get_lint_issues"),
-            QStringLiteral("get_preview_state"), QStringLiteral("capture_viewport")};
+            QStringLiteral("get_atlas_frames"), QStringLiteral("get_timeline"),
+            QStringLiteral("run_lint"),         QStringLiteral("get_preview_state"),
+            QStringLiteral("capture_viewport")};
         assert(names == expected);
     }
 
@@ -2284,6 +2302,115 @@ int main(int argc, char** argv) {
         assert(bridge.undoTurn(resourceTurn.turnId, &undoError));
         assert(host.document.session().xmlDocument().source() == sourceBeforeResource);
         assert(host.document.session().findByName("ResButton") == nullptr);
+    }
+
+    // Read tools: atlas frame metadata, node timeline and lint re-run.
+    {
+        const AgentBridge::Turn readTurn = bridge.beginTurn(Profile::Read);
+        const QString readSession = initSession(port, readTurn.token.toLatin1());
+        auto callRead = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, readTurn.token.toLatin1(), readSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        {
+            const QJsonObject structured = callRead(
+                QStringLiteral("get_atlas_frames"),
+                QJsonObject{{QStringLiteral("plistPath"),
+                             QStringLiteral("images/atlas.plist")}});
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data =
+                structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("textureFileName")).toString() ==
+                   QStringLiteral("atlas.png"));
+            assert(data.value(QStringLiteral("frameCount")).toInt() == 1);
+            const QJsonObject frame = data.value(QStringLiteral("frames"))
+                                          .toArray()
+                                          .at(0)
+                                          .toObject();
+            assert(frame.value(QStringLiteral("name")).toString() ==
+                   QStringLiteral("icon.png"));
+            assert(frame.value(QStringLiteral("width")).toInt() == 10);
+            assert(frame.value(QStringLiteral("height")).toInt() == 10);
+        }
+
+        {
+            const QJsonObject structured = callRead(
+                QStringLiteral("get_atlas_frames"),
+                QJsonObject{{QStringLiteral("plistPath"),
+                             QStringLiteral("images/missing.plist")}});
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("NOT_FOUND"));
+        }
+
+        {
+            // Atlas reads must not escape the project's resource roots.
+            const QJsonObject structured = callRead(
+                QStringLiteral("get_atlas_frames"),
+                QJsonObject{{QStringLiteral("plistPath"),
+                             QStringLiteral("../outside/evil.plist")}});
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("OUT_OF_SCOPE"));
+        }
+
+        {
+            const QJsonObject structured =
+                callRead(QStringLiteral("get_timeline"),
+                         QJsonObject{{QStringLiteral("nodeId"),
+                                      QStringLiteral("tag:1001")}});
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data =
+                structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("present")).toBool());
+            assert(data.value(QStringLiteral("duration")).toInt() == 30);
+            assert(data.value(QStringLiteral("actionTag")).toInt() == 10);
+            assert(data.value(QStringLiteral("activeClip")).toString() ==
+                   QStringLiteral("Default"));
+            const QJsonArray clips = data.value(QStringLiteral("clips")).toArray();
+            assert(clips.size() == 1);
+            assert(clips.at(0).toObject().value(QStringLiteral("name")).toString() ==
+                   QStringLiteral("Default"));
+
+            const QJsonArray tracks = data.value(QStringLiteral("tracks")).toArray();
+            assert(tracks.size() == 2);
+            const QJsonObject positionTrack = tracks.at(0).toObject();
+            assert(positionTrack.value(QStringLiteral("property")).toString() ==
+                   QStringLiteral("Position"));
+            const QJsonArray frames =
+                positionTrack.value(QStringLiteral("frames")).toArray();
+            assert(frames.size() == 2);
+            assert(frames.at(0).toObject().value(QStringLiteral("frameIndex")).toInt() == 0);
+            const QJsonObject firstValue =
+                frames.at(0).toObject().value(QStringLiteral("value")).toObject();
+            assert(firstValue.value(QStringLiteral("x")).toDouble() == 10.0);
+            assert(firstValue.value(QStringLiteral("y")).toDouble() == 20.0);
+            const QJsonObject lastValue =
+                frames.at(1).toObject().value(QStringLiteral("value")).toObject();
+            assert(lastValue.value(QStringLiteral("x")).toDouble() == 100.0);
+            assert(lastValue.value(QStringLiteral("y")).toDouble() == 50.0);
+            assert(tracks.at(1).toObject().value(QStringLiteral("property")).toString() ==
+                   QStringLiteral("Alpha"));
+        }
+
+        {
+            const QJsonObject structured =
+                callRead(QStringLiteral("run_lint"), QJsonObject());
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data =
+                structured.value(QStringLiteral("data")).toObject();
+            const QJsonArray issues = data.value(QStringLiteral("issues")).toArray();
+            assert(data.value(QStringLiteral("count")).toInt() == issues.size());
+        }
+
+        assert(bridge.endTurn(readTurn.turnId));
     }
 
     bridge.stop();
