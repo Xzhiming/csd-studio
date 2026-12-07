@@ -8,6 +8,7 @@
 #include <QPixmap>
 #include <QSize>
 #include <QSortFilterProxyModel>
+#include <QSet>
 #include <QTreeView>
 #include <QVector>
 #include <QWidget>
@@ -59,6 +60,9 @@ private:
     // Runs the actual (debounced) filter: walks the cached directory index, primes
     // the match paths and applies the proxy filter.
     void applyFilterTextNow(const QString& text);
+    // Applies the match ancestors that must stay visible while a filter is active
+    // (implemented next to ResourceSortProxyModel, which owns the set).
+    void setForcedVisiblePaths(QSet<QString> paths);
     // Builds/refreshes the in-memory directory + file-name index used by search, so
     // typing only does string comparisons instead of re-walking the workspace.
     void ensureDirIndex();

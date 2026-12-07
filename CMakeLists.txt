@@ -107,6 +107,10 @@ add_executable(CSDStudio
     src/app/panels/WidgetBoxPanel.cpp
     src/app/panels/ResourcePanel.h
     src/app/panels/ResourcePanel.cpp
+    src/app/panels/ResourcePanelSupport.h
+    src/app/panels/ResourcePanelSearch.cpp
+    src/app/panels/ResourcePanelPreview.cpp
+    src/app/panels/ResourcePanelFiles.cpp
     src/app/panels/ResourceTreeModel.h
     src/app/panels/InspectorPanel.h
     src/app/panels/InspectorPanelSupport.h
@@ -336,6 +340,9 @@ add_test(NAME test_csd_file_type COMMAND test_csd_file_type)
 add_executable(test_resource_panel
     tests/test_resource_panel.cpp
     src/app/panels/ResourcePanel.cpp
+    src/app/panels/ResourcePanelSearch.cpp
+    src/app/panels/ResourcePanelPreview.cpp
+    src/app/panels/ResourcePanelFiles.cpp
     src/app/CsdFileType.cpp
     src/app/ResourceAudit.cpp
     src/app/ImageViewerDialog.cpp

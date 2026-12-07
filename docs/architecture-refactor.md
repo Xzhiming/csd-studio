@@ -325,16 +325,16 @@ struct AgentToolContext {
   - 已完成（规则单一来源）：`core/scene/NodePropertySchema` 统一 ctype 能力、资源槽位与 `set_node_props` 白名单；Inspector 的尺寸/Scale9 判断、Agent 的 ctype/槽位/属性校验都改为查询 schema。
   - 已完成（文本规则单一来源）：文本属性名（`LabelText`、`FontSize`、描边/阴影等）、字号与描边取值范围、水平/垂直对齐的 token→CSD 编码表统一放在 `NodePropertySchema` 的 `text` 命名空间；Inspector 文本分区与 Agent `set_node_text` 共用同一份定义。
   - 已完成（Service 层）：`NodeEditService` 负责节点属性/变换/外观/资源写入（strict 模式校验槽位），`AnimationEditService` 负责动画写入；`DocumentEditController` 变为两个服务的组合入口，公开 API 不变。
-  - 已完成（可读性拆分）：`InspectorPanel` 3280 → 385 行，按属性分区拆到 `InspectorPanelSections.cpp`，控件专属特性再按 ctype 拆到 `InspectorPanelWidgetSections.cpp`；`TimelinePanel` 1812 → 621 行，按播放/关键帧/片段拆成三个部分类实现；`ResourceTreeModel` 从 `ResourcePanel.cpp` 抽到独立头文件。
-  - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 25 个测试通过。
-  - 剩余：`NodeEditService` 目前仍是 session 的领域封装，尚未把面板与 Agent 对同一属性的写入路径完全收拢为同一函数；`ResourcePanel.cpp` 面板交互、`TimelineTrackView`、`SceneModel.cpp` 仍是下一批可拆对象。
+  - 已完成（可读性拆分）：`InspectorPanel` 3280 → 385 行，按属性分区拆到 `InspectorPanelSections.cpp`，控件专属特性再按 ctype 拆到 `InspectorPanelWidgetSections.cpp`；`TimelinePanel` 1812 → 621 行，按播放/关键帧/片段拆成三个部分类实现；`ResourceTreeModel` 从 `ResourcePanel.cpp` 抽到独立头文件；`ResourcePanel` 2124 → 837 行，搜索/索引、悬停预览、文件操作分别拆到 `ResourcePanelSearch/Preview/Files.cpp`，共享小工具放进 `ResourcePanelSupport.h`。
+  - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单/文本规则）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 25 个测试通过。
+  - 剩余：`NodeEditService` 目前仍是 session 的领域封装，尚未把面板与 Agent 对同一属性的写入路径完全收拢为同一函数；`TimelineTrackView`、`SceneModel.cpp` 仍是下一批可拆对象。
 
 当前主要文件规模（阶段 1–3 完成后）：
 
 | 文件 | 行数 | 说明 |
 | --- | ---: | --- |
 | `src/app/MainWindow.cpp` + 4 个部分类实现 | 1479 + 2049 | 窗口壳；业务拆到节点/资源/工程/导出实现 |
-| `src/app/panels/ResourcePanel.cpp` | 1634 | 资源面板视图装配与交互（模型已抽出） |
+| `src/app/panels/ResourcePanel*.cpp` | 837 + 317 + 353 + 149 | 骨架 / 搜索与索引 / 悬停预览 / 文件操作 |
 | `src/app/panels/InspectorPanel*.cpp` | 385 + 1245 + 1585 | 分发骨架 + 属性分区 + 控件专属分区 |
 | `src/app/panels/TimelinePanel*.cpp` | 621 + 273 + 832 + 171 | 骨架 / 播放 / 关键帧 / 片段 |
 | `src/app/agent/AgentTools*.cpp` | 18（聚合）+ 各域 286–985 | 按工具域拆分 |
