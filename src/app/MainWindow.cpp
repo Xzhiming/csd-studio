@@ -787,6 +787,11 @@ QJsonObject MainWindow::previewState() const {
         state.insert(QStringLiteral("deviceName"), viewport_->previewDeviceName());
         state.insert(QStringLiteral("zoom"), viewport_->zoom());
     }
+    if (timelinePanel_) {
+        state.insert(QStringLiteral("timelineFrame"), timelinePanel_->previewFrame());
+        state.insert(QStringLiteral("timelinePlaying"),
+                     timelinePanel_->previewPlaying());
+    }
     return state;
 }
 
@@ -1226,6 +1231,57 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
     out->scannedDocuments = audit.scannedDocuments;
     out->checkedReferences = audit.checkedReferences;
     out->totalIssues = total;
+    return true;
+}
+
+bool MainWindow::setAgentTimelineFrame(int frame, QString* errorOut,
+                                       QString* errorCodeOut) {
+    auto fail = [&](const char* code, const QString& message) {
+        if (errorCodeOut) *errorCodeOut = QString::fromLatin1(code);
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+    EditorDocument* doc = activeDocument();
+    if (!doc) return fail("NOT_FOUND", QStringLiteral("当前没有活动文档。"));
+    if (!doc->session().animation().present) {
+        return fail("UNSUPPORTED", QStringLiteral("当前文档没有动画。"));
+    }
+    if (doc->session().animation().tracks.empty()) {
+        return fail("UNSUPPORTED", QStringLiteral("当前动画没有可播放的轨道。"));
+    }
+    if (!timelinePanel_) {
+        return fail("UNSUPPORTED", QStringLiteral("时间轴不可用。"));
+    }
+    QString error;
+    if (!timelinePanel_->setPreviewFrame(frame, &error)) {
+        return fail("INVALID_ARGS", error.isEmpty() ? QStringLiteral("跳帧失败。") : error);
+    }
+    return true;
+}
+
+bool MainWindow::setAgentTimelinePlaying(bool playing, QString* errorOut,
+                                         QString* errorCodeOut) {
+    auto fail = [&](const char* code, const QString& message) {
+        if (errorCodeOut) *errorCodeOut = QString::fromLatin1(code);
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+    EditorDocument* doc = activeDocument();
+    if (!doc) return fail("NOT_FOUND", QStringLiteral("当前没有活动文档。"));
+    if (!doc->session().animation().present) {
+        return fail("UNSUPPORTED", QStringLiteral("当前文档没有动画。"));
+    }
+    if (doc->session().animation().tracks.empty()) {
+        return fail("UNSUPPORTED", QStringLiteral("当前动画没有可播放的轨道。"));
+    }
+    if (!timelinePanel_) {
+        return fail("UNSUPPORTED", QStringLiteral("时间轴不可用。"));
+    }
+    QString error;
+    if (!timelinePanel_->setPreviewPlaying(playing, &error)) {
+        return fail("INVALID_ARGS", error.isEmpty() ? QStringLiteral("播放控制失败。")
+                                                     : error);
+    }
     return true;
 }
 

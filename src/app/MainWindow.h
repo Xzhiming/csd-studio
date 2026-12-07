@@ -94,6 +94,11 @@ public:
                                        int limit, agent::WorkspaceResourceScan* out,
                                        QString* errorOut,
                                        QString* errorCodeOut = nullptr);
+    // Timeline preview controls for the active document (non-undoable).
+    bool setAgentTimelineFrame(int frame, QString* errorOut,
+                               QString* errorCodeOut = nullptr);
+    bool setAgentTimelinePlaying(bool playing, QString* errorOut,
+                                 QString* errorCodeOut = nullptr);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.

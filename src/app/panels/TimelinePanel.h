@@ -37,6 +37,12 @@ public:
     // Re-reads the document's animation block (after undo / external edits).
     void refresh();
     void stopPlayback();
+    // Agent-driven preview control (design doc side-effect tools). Seeking stops
+    // playback; both are non-undoable and never modify the document.
+    bool setPreviewFrame(int frame, QString* errorOut);
+    bool setPreviewPlaying(bool playing, QString* errorOut);
+    int previewFrame() const { return currentFrame(); }
+    bool previewPlaying() const;
     // Called when the user edits a node: animation preview would hide the edit, so
     // drop the overlay while keeping the playhead on the current frame.
     void disablePreview();

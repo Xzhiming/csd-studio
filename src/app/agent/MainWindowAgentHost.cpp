@@ -92,6 +92,16 @@ bool MainWindowAgentHost::verifyWorkspaceResources(const QStringList& docIds,
                                                   errorCodeOut);
 }
 
+bool MainWindowAgentHost::setTimelineFrame(int frame, QString* errorOut,
+                                           QString* errorCodeOut) {
+    return window_->setAgentTimelineFrame(frame, errorOut, errorCodeOut);
+}
+
+bool MainWindowAgentHost::setTimelinePlaying(bool playing, QString* errorOut,
+                                             QString* errorCodeOut) {
+    return window_->setAgentTimelinePlaying(playing, errorOut, errorCodeOut);
+}
+
 bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& format,
                                          bool saveFirst, const QString& outDir,
                                          QString* outPath, QString* errorOut) {

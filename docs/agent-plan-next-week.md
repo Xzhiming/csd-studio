@@ -134,3 +134,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 - 12-07 续十八（P2 verify_workspace_resources）：只读扫描工作区资源引用，支持
   `docIds` / `dir` / `limit`，返回问题列表、扫描计数与截断标记；路径输出为工程
   相对路径。只读工具现为 19 个。已补桥接测试。
+- 12-07 续十九（P2 时间轴预览）：新增 `set_timeline_frame` / `play_timeline`
+  （TimelineControl，Edit 档位），驱动活动文档动画预览的跳帧与播放/暂停；均不
+  修改文档、不进撤销栈，结果附带 `previewState()`。已补桥接测试。

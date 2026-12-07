@@ -97,6 +97,8 @@ public:
         QJsonObject state;
         state.insert(QStringLiteral("deviceName"), QStringLiteral("iPhone"));
         state.insert(QStringLiteral("zoom"), 1.0);
+        state.insert(QStringLiteral("timelineFrame"), lastTimelineFrame);
+        state.insert(QStringLiteral("timelinePlaying"), lastTimelinePlaying);
         return state;
     }
     QImage captureViewport(bool includeOverlay, QString*) override {
@@ -272,6 +274,25 @@ public:
         return true;
     }
 
+    bool setTimelineFrame(int frame, QString* errorOut,
+                          QString* errorCodeOut = nullptr) override {
+        lastTimelineFrame = frame;
+        if (frame == 999) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("INVALID_ARGS");
+            if (errorOut) *errorOut = QStringLiteral("frame 超出动画范围。");
+            return false;
+        }
+        return true;
+    }
+
+    bool setTimelinePlaying(bool playing, QString* errorOut,
+                            QString* errorCodeOut = nullptr) override {
+        Q_UNUSED(errorOut);
+        Q_UNUSED(errorCodeOut);
+        lastTimelinePlaying = playing;
+        return true;
+    }
+
     bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
                         const QString& outDir, QString* outPath,
                         QString* errorOut) override {
@@ -299,6 +320,8 @@ public:
     QStringList lastVerifyDocIds;
     QString lastVerifyDir;
     int lastVerifyLimit = 0;
+    int lastTimelineFrame = 0;
+    bool lastTimelinePlaying = false;
     QString lastExportDocId;
     QString lastExportFormat;
     bool lastExportSaveFirst = false;
@@ -1450,6 +1473,8 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("save_document")));
         assert(names.contains(QStringLiteral("open_document")));
         assert(names.contains(QStringLiteral("set_preview_device")));
+        assert(names.contains(QStringLiteral("set_timeline_frame")));
+        assert(names.contains(QStringLiteral("play_timeline")));
         assert(!names.contains(QStringLiteral("export_document")));
         assert(sawTransform);
     }
@@ -1533,6 +1558,68 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("deviceId"))
                    .toString() == QStringLiteral("iPhone"));
+    }
+
+    // set_timeline_frame / play_timeline are host-backed preview controls.
+    {
+        auto callTimelineTool = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, editTurn.token.toLatin1(), editSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        const QJsonObject missingFrame =
+            callTimelineTool(QStringLiteral("set_timeline_frame"), QJsonObject());
+        assert(!missingFrame.value(QStringLiteral("ok")).toBool());
+        assert(missingFrame.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject badFrame;
+        badFrame.insert(QStringLiteral("frame"), 999);
+        const QJsonObject badFrameResult =
+            callTimelineTool(QStringLiteral("set_timeline_frame"), badFrame);
+        assert(!badFrameResult.value(QStringLiteral("ok")).toBool());
+        assert(badFrameResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject frameArgs;
+        frameArgs.insert(QStringLiteral("frame"), 42);
+        const QJsonObject frameResult =
+            callTimelineTool(QStringLiteral("set_timeline_frame"), frameArgs);
+        assert(frameResult.value(QStringLiteral("ok")).toBool());
+        assert(host.lastTimelineFrame == 42);
+        assert(frameResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("frame"))
+                   .toInt() == 42);
+
+        QJsonObject nonBool;
+        nonBool.insert(QStringLiteral("playing"), QStringLiteral("yes"));
+        const QJsonObject nonBoolResult =
+            callTimelineTool(QStringLiteral("play_timeline"), nonBool);
+        assert(!nonBoolResult.value(QStringLiteral("ok")).toBool());
+        assert(nonBoolResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject playArgs;
+        playArgs.insert(QStringLiteral("playing"), true);
+        const QJsonObject playResult =
+            callTimelineTool(QStringLiteral("play_timeline"), playArgs);
+        assert(playResult.value(QStringLiteral("ok")).toBool());
+        assert(host.lastTimelinePlaying);
+
+        QJsonObject pauseArgs;
+        pauseArgs.insert(QStringLiteral("playing"), false);
+        const QJsonObject pauseResult =
+            callTimelineTool(QStringLiteral("play_timeline"), pauseArgs);
+        assert(pauseResult.value(QStringLiteral("ok")).toBool());
+        assert(!host.lastTimelinePlaying);
     }
 
     // STALE_NODE is reported before any write.

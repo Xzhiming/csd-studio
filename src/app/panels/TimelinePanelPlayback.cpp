@@ -88,6 +88,45 @@ void TimelinePanel::stopPlayback() {
     updateControls();
 }
 
+bool TimelinePanel::previewPlaying() const {
+    return timer_ && timer_->isActive();
+}
+
+bool TimelinePanel::setPreviewFrame(int frame, QString* errorOut) {
+    if (!animation().present) {
+        if (errorOut) *errorOut = QStringLiteral("当前文档没有动画。");
+        return false;
+    }
+    if (frame < rangeStart_ || frame > rangeEnd_) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("frame 超出动画范围 %1..%2。")
+                            .arg(rangeStart_)
+                            .arg(rangeEnd_);
+        }
+        return false;
+    }
+    seekFrame(frame);
+    return true;
+}
+
+bool TimelinePanel::setPreviewPlaying(bool playing, QString* errorOut) {
+    if (!animation().present) {
+        if (errorOut) *errorOut = QStringLiteral("当前文档没有动画。");
+        return false;
+    }
+    if (playing == previewPlaying()) return true;
+    if (playing) {
+        if (playFrame_ >= rangeEnd_) playFrame_ = rangeStart_;
+        previewActive_ = true;
+        showFrame(currentFrame(), true);
+        timer_->start();
+        updateControls();
+    } else {
+        stopPlayback();
+    }
+    return true;
+}
+
 void TimelinePanel::disablePreview() {
     if (!previewActive_ && !(timer_ && timer_->isActive())) return;
     if (timer_) timer_->stop();

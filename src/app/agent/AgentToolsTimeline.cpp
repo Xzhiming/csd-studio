@@ -15,6 +15,7 @@
 
 #include "app/EditorDocument.h"
 #include "app/agent/AgentBridge.h"
+#include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/services/NodeEditService.h"
 #include "core/scene/SceneModel.h"
@@ -902,6 +903,92 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
             result.data.insert(QStringLiteral("beforeActiveClip"), beforeActive);
             result.data.insert(QStringLiteral("revision"),
                                static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
+    // Timeline preview controls: side effects on the active document, never
+    // undoable and never part of the turn's change set.
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("frame"),
+            integerProp(0, 1000000, 0,
+                        QStringLiteral("Frame to show in the active document's "
+                                       "animation preview.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_timeline_frame"), QStringLiteral("跳到时间轴帧"),
+            QStringLiteral("Seek the active document's animation preview to a frame. "
+                           "Not undoable and does not modify the document."),
+            {ToolEffect::TimelineControl}, QStringLiteral("timeline"),
+            objectSchema(properties, {QStringLiteral("frame")}));
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            int frame = 0;
+            ToolResult error;
+            if (!readInteger(arguments.value(QStringLiteral("frame")), 0, 1000000,
+                             &frame, &error, QStringLiteral("frame"))) {
+                return error;
+            }
+            QString hostError;
+            QString errorCode;
+            if (!context.host->setTimelineFrame(frame, &hostError, &errorCode)) {
+                return ToolResult::failure(
+                    errorCode.isEmpty() ? QStringLiteral("UNSUPPORTED") : errorCode,
+                    hostError.isEmpty() ? QStringLiteral("跳帧失败。") : hostError);
+            }
+
+            const QJsonObject preview = context.host->previewState();
+            ToolResult result;
+            result.summary = QStringLiteral("已跳到第 %1 帧。").arg(frame);
+            result.data.insert(QStringLiteral("docId"), bridge.activeDocId());
+            result.data.insert(QStringLiteral("frame"),
+                               preview.value(QStringLiteral("timelineFrame")).toInt(frame));
+            result.data.insert(QStringLiteral("preview"), preview);
+            return result;
+        });
+    }
+
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("playing"),
+            boolProp(false, QStringLiteral("true starts playback, false pauses it.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("play_timeline"), QStringLiteral("播放时间轴"),
+            QStringLiteral("Start or pause the active document's animation preview. "
+                           "Not undoable and does not modify the document."),
+            {ToolEffect::TimelineControl}, QStringLiteral("timeline"),
+            objectSchema(properties, {QStringLiteral("playing")}));
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            const QJsonValue playingValue = arguments.value(QStringLiteral("playing"));
+            if (!playingValue.isBool()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("playing 应为布尔值。"));
+            }
+            QString hostError;
+            QString errorCode;
+            if (!context.host->setTimelinePlaying(playingValue.toBool(), &hostError,
+                                                  &errorCode)) {
+                return ToolResult::failure(
+                    errorCode.isEmpty() ? QStringLiteral("UNSUPPORTED") : errorCode,
+                    hostError.isEmpty() ? QStringLiteral("播放控制失败。") : hostError);
+            }
+
+            const QJsonObject preview = context.host->previewState();
+            ToolResult result;
+            result.summary = playingValue.toBool() ? QStringLiteral("已开始播放动画。")
+                                                   : QStringLiteral("已暂停动画。");
+            result.data.insert(QStringLiteral("docId"), bridge.activeDocId());
+            result.data.insert(QStringLiteral("playing"),
+                               preview.value(QStringLiteral("timelinePlaying"))
+                                   .toBool(playingValue.toBool()));
+            result.data.insert(QStringLiteral("preview"), preview);
             return result;
         });
     }

@@ -1268,6 +1268,15 @@ P2 verify_workspace_resources（12-07）：
   返回 `issues[]`、`totalIssues`、`truncated` 与扫描计数，结果中的文件路径转成
   工程相对路径。
 
+P2 时间轴预览控制（12-07）：
+
+- `set_timeline_frame`（`TimelineControl`，Edit）：跳到活动文档动画的指定帧；无动画
+  或空轨道返回 `UNSUPPORTED`，帧越界返回 `INVALID_ARGS`。跳帧会先停播放，不修改
+  文档、不进撤销栈。
+- `play_timeline`（`TimelineControl`，Edit）：`playing=true` 从当前帧开始播放
+  （已在末尾则回到起点），`false` 暂停；同样不修改文档。两者结果都附带最新
+  `previewState()`（`timelineFrame` / `timelinePlaying`）。
+
 验收：
 
 - 自然语言完成“新建按钮并设置位置/文本/资源”。

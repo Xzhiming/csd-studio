@@ -119,6 +119,23 @@ public:
         return false;
     }
 
+    // Timeline preview controls for the active document. Side effects only; the
+    // document is never modified and the undo stack is untouched.
+    virtual bool setTimelineFrame(int frame, QString* errorOut,
+                                  QString* errorCodeOut = nullptr) {
+        Q_UNUSED(frame);
+        Q_UNUSED(errorCodeOut);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持时间轴预览。");
+        return false;
+    }
+    virtual bool setTimelinePlaying(bool playing, QString* errorOut,
+                                    QString* errorCodeOut = nullptr) {
+        Q_UNUSED(playing);
+        Q_UNUSED(errorCodeOut);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持时间轴播放。");
+        return false;
+    }
+
     // Switches the adaptive preview device. Not an undoable document change.
     virtual bool setPreviewDevice(const QString& deviceId, QString* errorOut) {
         Q_UNUSED(deviceId);
