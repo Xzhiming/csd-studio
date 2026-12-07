@@ -1031,6 +1031,10 @@ bool MainWindow::revealAgentNode(const QString& docId, const QString& nodeId) {
 }
 
 bool MainWindow::openCsdFile(const QString& filePath) {
+    return openCsdFileInternal(filePath, true);
+}
+
+bool MainWindow::openCsdFileInternal(const QString& filePath, bool showErrors) {
     if (filePath.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
         return openCsiFile(filePath);
     }
@@ -1050,7 +1054,9 @@ bool MainWindow::openCsdFile(const QString& filePath) {
     QString err;
     if (!doc->openFile(cleanPath, &err)) {
         outputPanel_->appendLog(QStringLiteral("打开失败 %1：%2").arg(cleanPath, err), true);
-        QMessageBox::warning(this, QStringLiteral("无法打开 CSD"), err);
+        if (showErrors) {
+            QMessageBox::warning(this, QStringLiteral("无法打开 CSD"), err);
+        }
         return false;
     }
     doc->runLint(csdLinter_);
@@ -1073,6 +1079,52 @@ bool MainWindow::openCsdFile(const QString& filePath) {
     docTabBar_->setCurrentIndex(newTabIdx);
 
     outputPanel_->setLintIssues(QFileInfo(cleanPath).fileName(), issues);
+    return true;
+}
+
+bool MainWindow::openAgentDocument(const QString& filePath, QString* docIdOut,
+                                   QString* errorOut, QString* errorCodeOut) {
+    auto fail = [&](const char* code, const QString& message) {
+        if (errorCodeOut) *errorCodeOut = QString::fromLatin1(code);
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty()) {
+        return fail("INVALID_ARGS", QStringLiteral("缺少 filePath。"));
+    }
+    if (!trimmed.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
+        return fail("INVALID_ARGS", QStringLiteral("open_document 只支持 .csd 文件。"));
+    }
+
+    const QString csdRoot = pathToQString(workspacePaths().csdRoot());
+    const QString rootCanonical = QFileInfo(csdRoot).canonicalFilePath();
+    if (rootCanonical.isEmpty()) {
+        return fail("UNSUPPORTED", QStringLiteral("当前工程没有 csdRoot。"));
+    }
+    const QString resolved = QDir::isAbsolutePath(trimmed)
+                                 ? QDir::cleanPath(trimmed)
+                                 : QDir(rootCanonical).absoluteFilePath(trimmed);
+    const QString canonical = QFileInfo(resolved).canonicalFilePath();
+    const QString target = canonical.isEmpty() ? QDir::cleanPath(resolved) : canonical;
+    const QString prefix =
+        rootCanonical.endsWith(QLatin1Char('/')) ? rootCanonical
+                                                 : rootCanonical + QLatin1Char('/');
+    if (!target.startsWith(prefix)) {
+        return fail("OUT_OF_SCOPE", QStringLiteral("只能打开工程 csdRoot 内的文档。"));
+    }
+    if (!QFileInfo(target).isFile()) {
+        return fail("NOT_FOUND", QStringLiteral("文档不存在：%1").arg(trimmed));
+    }
+    if (!openCsdFileInternal(target, false)) {
+        return fail("UNSUPPORTED", QStringLiteral("无法打开文档：%1").arg(trimmed));
+    }
+    EditorDocument* document = activeDocument();
+    if (!document || !agentBridge_) {
+        return fail("INTERNAL", QStringLiteral("打开文档后无法取得文档 ID。"));
+    }
+    if (docIdOut) *docIdOut = agentBridge_->docId(document);
     return true;
 }
 

@@ -21,6 +21,46 @@ namespace csdstudio::app::agent {
 using namespace tools;
 
 void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
+    // Open or switch to a project .csd. Opening is a side effect, not an
+    // undoable node change, so it does not require expectedRevision.
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("filePath"),
+            stringProp(QStringLiteral("Project-relative or absolute path to a .csd "
+                                      "inside csdRoot.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("open_document"), QStringLiteral("打开文档"),
+            QStringLiteral("Open a project .csd and switch to it. Not undoable; "
+                           "files outside csdRoot are rejected."),
+            {ToolEffect::DocumentOpen}, QStringLiteral("document"),
+            objectSchema(properties, {QStringLiteral("filePath")}));
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            const QString filePath = arguments.value(QStringLiteral("filePath")).toString();
+            if (filePath.trimmed().isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 filePath。"));
+            }
+            QString docId;
+            QString hostError;
+            QString errorCode;
+            if (!context.host->openDocument(filePath, &docId, &hostError, &errorCode)) {
+                return ToolResult::failure(
+                    errorCode.isEmpty() ? QStringLiteral("UNSUPPORTED") : errorCode,
+                    hostError.isEmpty() ? QStringLiteral("打开文档失败。") : hostError);
+            }
+
+            ToolResult result;
+            result.summary = QStringLiteral("已打开文档 %1。").arg(bridge.displayPath(filePath));
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("filePath"), bridge.displayPath(filePath));
+            return result;
+        });
+    }
+
     // Save the document back to its own .csd path. The document may be a non-active
     // tab; the host updates the tab title and lint cache without showing dialogs.
     {

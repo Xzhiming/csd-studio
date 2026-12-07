@@ -74,6 +74,11 @@ bool MainWindowAgentHost::saveDocument(const QString& docId, QString* errorOut) 
     return window_->saveAgentDocument(docId, errorOut);
 }
 
+bool MainWindowAgentHost::openDocument(const QString& filePath, QString* docIdOut,
+                                       QString* errorOut, QString* errorCodeOut) {
+    return window_->openAgentDocument(filePath, docIdOut, errorOut, errorCodeOut);
+}
+
 bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& format,
                                          bool saveFirst, const QString& outDir,
                                          QString* outPath, QString* errorOut) {

@@ -1250,6 +1250,12 @@ P2 Activity 时间线（12-07）：
   （`recentAuditFilePaths`），之后通过 `AgentBridge::auditEventLogged` 实时追加；
   Review 仍只展示本轮结果，二者分离。
 
+P2 open_document（12-07）：
+
+- Edit 档位；只接受 `csdRoot` 内的 `.csd`，相对路径按 `csdRoot` 解析；工程外返回
+  `OUT_OF_SCOPE`，不存在返回 `NOT_FOUND`。宿主以无对话框路径打开/切换标签，返回
+  稳定 `docId`；属于副作用，不计入撤销。
+
 验收：
 
 - 自然语言完成“新建按钮并设置位置/文本/资源”。

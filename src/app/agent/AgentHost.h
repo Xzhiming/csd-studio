@@ -81,6 +81,17 @@ public:
         return false;
     }
 
+    // Opens a project .csd and returns its stable docId. `errorCodeOut` receives
+    // an MCP error code (NOT_FOUND / OUT_OF_SCOPE / INVALID_ARGS / ...).
+    virtual bool openDocument(const QString& filePath, QString* docIdOut,
+                              QString* errorOut, QString* errorCodeOut = nullptr) {
+        Q_UNUSED(filePath);
+        Q_UNUSED(docIdOut);
+        Q_UNUSED(errorCodeOut);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持打开文档。");
+        return false;
+    }
+
     // Writes the document back to its own .csd path. Returns false on I/O error.
     virtual bool saveDocument(const QString& docId, QString* errorOut) {
         Q_UNUSED(docId);

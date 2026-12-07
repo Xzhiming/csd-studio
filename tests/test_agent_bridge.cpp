@@ -206,6 +206,23 @@ public:
         return document.save(errorOut);
     }
 
+    bool openDocument(const QString& filePath, QString* docIdOut, QString* errorOut,
+                      QString* errorCodeOut = nullptr) override {
+        lastOpenFilePath = filePath;
+        if (filePath.contains(QStringLiteral("outside"))) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("OUT_OF_SCOPE");
+            if (errorOut) *errorOut = QStringLiteral("只能打开工程内文档。");
+            return false;
+        }
+        if (!QFileInfo::exists(filePath)) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("NOT_FOUND");
+            if (errorOut) *errorOut = QStringLiteral("文档不存在。");
+            return false;
+        }
+        if (docIdOut) *docIdOut = QStringLiteral("doc_opened");
+        return true;
+    }
+
     bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
                         const QString& outDir, QString* outPath,
                         QString* errorOut) override {
@@ -228,6 +245,7 @@ public:
     QString lastDistributeRelativeTo;
     QString lastLayoutDeviceId;
     QString lastSaveDocId;
+    QString lastOpenFilePath;
     QString lastExportDocId;
     QString lastExportFormat;
     bool lastExportSaveFirst = false;
@@ -1297,8 +1315,54 @@ int main(int argc, char** argv) {
         }
         assert(names.contains(QStringLiteral("get_node")));
         assert(names.contains(QStringLiteral("save_document")));
+        assert(names.contains(QStringLiteral("open_document")));
         assert(!names.contains(QStringLiteral("export_document")));
         assert(sawTransform);
+    }
+
+    // open_document forwards to the host and maps host failures to MCP codes.
+    {
+        auto callOpen = [&](QJsonObject arguments) {
+            return callTool(port, editTurn.token.toLatin1(), editSession,
+                            QStringLiteral("open_document"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        const QJsonObject missingArg = callOpen(QJsonObject());
+        assert(!missingArg.value(QStringLiteral("ok")).toBool());
+        assert(missingArg.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject outside;
+        outside.insert(QStringLiteral("filePath"), QStringLiteral("outside/secret.csd"));
+        const QJsonObject outsideResult = callOpen(outside);
+        assert(!outsideResult.value(QStringLiteral("ok")).toBool());
+        assert(outsideResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("OUT_OF_SCOPE"));
+
+        QJsonObject notFound;
+        notFound.insert(QStringLiteral("filePath"), QStringLiteral("ui/missing.csd"));
+        const QJsonObject notFoundResult = callOpen(notFound);
+        assert(!notFoundResult.value(QStringLiteral("ok")).toBool());
+        assert(notFoundResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("NOT_FOUND"));
+
+        QJsonObject valid;
+        valid.insert(QStringLiteral("filePath"), csdPath);
+        const QJsonObject validResult = callOpen(valid);
+        assert(validResult.value(QStringLiteral("ok")).toBool());
+        assert(host.lastOpenFilePath == csdPath);
+        assert(validResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("docId"))
+                   .toString() == QStringLiteral("doc_opened"));
     }
 
     // STALE_NODE is reported before any write.

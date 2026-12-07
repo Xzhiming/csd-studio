@@ -80,6 +80,10 @@ public:
     bool saveAgentDocument(const QString& docId, QString* errorOut);
     bool exportAgentDocument(const QString& docId, const QString& format, bool saveFirst,
                              const QString& outDir, QString* outPath, QString* errorOut);
+    // Dialog-free open used by the Agent bridge. Only .csd files inside csdRoot
+    // are accepted; relative paths resolve against csdRoot.
+    bool openAgentDocument(const QString& filePath, QString* docIdOut, QString* errorOut,
+                           QString* errorCodeOut = nullptr);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.
@@ -127,6 +131,7 @@ private:
     void updateWindowAndTabTitles();
 
     void onOpenCsdDialog();
+    bool openCsdFileInternal(const QString& filePath, bool showErrors);
     bool openCsiFile(const QString& filePath);
     // 文件 → 新建 / 资源树右键新建: Scene / Layer / Node / SpriteSheet(.csi).
     // startDirOverride 为空时落到当前文档目录或工程根目录。

@@ -126,3 +126,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `AgentBridge::auditEventLogged` 实时广播与 `recentAuditFilePaths` 回放最近会话；
   会话面板增加 Activity 页，打开时回放历史、之后实时追加，Review 与会话过程分离。
   会话持久化复用已有的 `sessions/<id>/events.jsonl`。
+- 12-07 续十六（P2 open_document）：新增 `open_document`（Edit 档位），只允许
+  `csdRoot` 内 `.csd`，相对路径按 csdRoot 解析；宿主无对话框打开/切换标签并返回
+  稳定 `docId`。越界 `OUT_OF_SCOPE`、缺失 `NOT_FOUND`；已补桥接测试。
