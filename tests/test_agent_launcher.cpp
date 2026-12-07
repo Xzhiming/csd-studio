@@ -15,6 +15,7 @@
 
 using namespace csdstudio::app::agent;
 
+#ifndef Q_OS_WIN
 namespace {
 
 QString shellQuote(const QString& value) {
@@ -177,9 +178,15 @@ void testAuthFailure(const QString& dir) {
 }
 
 } // namespace
+#endif
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
+#ifdef Q_OS_WIN
+    Q_UNUSED(app)
+    std::cout << "test_agent_launcher skipped on Windows (fake CLI requires /bin/sh)\n";
+    return 0;
+#else
     QTemporaryDir dir;
     assert(dir.isValid());
 
@@ -188,4 +195,5 @@ int main(int argc, char* argv[]) {
 
     std::cout << "test_agent_launcher passed\n";
     return 0;
+#endif
 }

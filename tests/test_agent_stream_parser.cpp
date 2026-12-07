@@ -117,6 +117,22 @@ void testTolerance() {
     assert(result && result->text == QStringLiteral("尾部"));
 }
 
+void testImageSummaryDoesNotLeakPayload() {
+    AgentStreamParser parser;
+    const QList<AgentEvent> events = parser.feed(
+        "{\"type\":\"user\",\"message\":{\"content\":[{"
+        "\"type\":\"tool_result\",\"tool_use_id\":\"call_img\",\"is_error\":false,"
+        "\"content\":[{\"type\":\"text\",\"text\":\"截图\"},"
+        "{\"type\":\"image\",\"data\":\"QUJDREVGRw==\","
+        "\"mimeType\":\"image/png\"}]}]}}\n");
+    const AgentEvent* finished =
+        firstOfType(events, AgentEventType::ToolCallFinished);
+    assert(finished);
+    assert(finished->summary.contains(QStringLiteral("截图")));
+    assert(finished->summary.contains(QStringLiteral("image/png")));
+    assert(!finished->summary.contains(QStringLiteral("QUJDREVGRw")));
+}
+
 void testErrorResult() {
     AgentStreamParser parser;
     const QList<AgentEvent> events = parser.feed(
@@ -133,6 +149,7 @@ int main() {
     testFullStream();
     testChunkedProcessing();
     testTolerance();
+    testImageSummaryDoesNotLeakPayload();
     testErrorResult();
     std::cout << "test_agent_stream_parser passed\n";
     return 0;

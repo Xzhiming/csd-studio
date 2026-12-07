@@ -300,27 +300,26 @@ void AgentLauncher::onProcessFinished(int exitCode, QProcess::ExitStatus status)
     drainProcessOutput();
 
     if (!errorEmitted_ && !cancelRequested_) {
-        const bool abnormal = status == QProcess::CrashExit || exitCode != 0;
-        if (abnormal) {
-            if (!sawInit_) {
-                if (looksLikeAuthFailure(stderrAll_)) {
-                    fail(Error::AuthenticationFailed,
-                         QStringLiteral(
-                             "Claude Code 认证失败。请先在终端运行 `claude` 并完成登录，"
-                             "然后重试。"));
-                } else {
-                    fail(Error::Crashed,
-                         QStringLiteral(
-                             "Claude Code 未完成初始化即退出（退出码 %1）。%2")
-                             .arg(exitCode)
-                             .arg(stderrAll_.trimmed()));
-                }
-            } else if (!sawResult_) {
+        // Every non-canceled launch must end with a result event. Anything else
+        // (auth failure, crash, silent exit) becomes an explicit error state
+        // instead of a session that just stops updating.
+        if (!sawInit_) {
+            if (looksLikeAuthFailure(stderrAll_)) {
+                fail(Error::AuthenticationFailed,
+                     QStringLiteral(
+                         "Claude Code 认证失败。请先在终端运行 `claude` 并完成登录，"
+                         "然后重试。"));
+            } else {
                 fail(Error::Crashed,
-                     QStringLiteral("Claude Code 未返回结束事件即退出（退出码 %1）。%2")
+                     QStringLiteral("Claude Code 未完成初始化即退出（退出码 %1）。%2")
                          .arg(exitCode)
                          .arg(stderrAll_.trimmed()));
             }
+        } else if (!sawResult_) {
+            fail(Error::Crashed,
+                 QStringLiteral("Claude Code 未返回结束事件即退出（退出码 %1）。%2")
+                     .arg(exitCode)
+                     .arg(stderrAll_.trimmed()));
         }
     }
 

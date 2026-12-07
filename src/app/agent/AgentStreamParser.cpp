@@ -10,14 +10,33 @@ namespace csdstudio::app::agent {
 namespace {
 
 constexpr int kMaxBufferedBytes = 16 * 1024 * 1024;
+constexpr int kMaxSummaryChars = 4096;
+constexpr int kMaxUnknownBlockChars = 512;
 
 QString compactJson(const QJsonObject& object) {
     return QString::fromUtf8(
         QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
+QString summaryBlock(const QJsonObject& block) {
+    const QString type = block.value(QStringLiteral("type")).toString();
+    if (type == QStringLiteral("text")) {
+        return block.value(QStringLiteral("text")).toString();
+    }
+    if (type == QStringLiteral("image")) {
+        // Never copy the base64 payload into the event/log; it can be hundreds of
+        // kilobytes for a screenshot and is useless as a one-line summary.
+        const QString mime = block.value(QStringLiteral("mimeType")).toString();
+        const int encodedBytes = block.value(QStringLiteral("data")).toString().size();
+        return QStringLiteral("[image %1, ~%2 KB base64]")
+            .arg(mime.isEmpty() ? QStringLiteral("unknown") : mime)
+            .arg((encodedBytes + 1023) / 1024);
+    }
+    return compactJson(block).left(kMaxUnknownBlockChars);
+}
+
 QString toolResultSummary(const QJsonValue& content) {
-    if (content.isString()) return content.toString();
+    if (content.isString()) return content.toString().left(kMaxSummaryChars);
 
     if (content.isArray()) {
         QStringList parts;
@@ -27,19 +46,18 @@ QString toolResultSummary(const QJsonValue& content) {
                 continue;
             }
             if (!value.isObject()) continue;
-
-            const QJsonObject block = value.toObject();
-            if (block.value(QStringLiteral("type")).toString() ==
-                QStringLiteral("text")) {
-                parts.append(block.value(QStringLiteral("text")).toString());
-            } else {
-                parts.append(compactJson(block));
-            }
+            parts.append(summaryBlock(value.toObject()));
         }
-        return parts.join(QLatin1Char('\n'));
+        QString summary = parts.join(QLatin1Char('\n'));
+        if (summary.size() > kMaxSummaryChars) {
+            summary = summary.left(kMaxSummaryChars) + QStringLiteral("…");
+        }
+        return summary;
     }
 
-    if (content.isObject()) return compactJson(content.toObject());
+    if (content.isObject()) {
+        return compactJson(content.toObject()).left(kMaxSummaryChars);
+    }
     return QString();
 }
 
