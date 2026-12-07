@@ -1107,6 +1107,101 @@ int main(int argc, char** argv) {
         assert(host.document.session().xmlDocument().source() == sourceBeforeSecond);
     }
 
+    // rename_node: Edit-only write guarded by expectedRevision, undoable per turn.
+    {
+        const qint64 baseRevision =
+            static_cast<qint64>(host.document.session().revision());
+        const std::string sourceBeforeRename =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn renameTurn = bridge.beginTurn(Profile::Edit);
+        const QString renameSession = initSession(port, renameTurn.token.toLatin1());
+
+        // A stale revision is rejected before anything is written.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("BtnOK"));
+            arguments.insert(QStringLiteral("expectedRevision"), baseRevision - 1);
+            const QJsonObject structured =
+                callTool(port, renameTurn.token.toLatin1(), renameSession,
+                         QStringLiteral("rename_node"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject error = structured.value(QStringLiteral("error")).toObject();
+            assert(error.value(QStringLiteral("code")).toString() ==
+                   QStringLiteral("STALE_REVISION"));
+            assert(error.value(QStringLiteral("details"))
+                       .toObject()
+                       .value(QStringLiteral("currentRevision"))
+                       .toVariant()
+                       .toLongLong() == baseRevision);
+        }
+
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        arguments.insert(QStringLiteral("name"), QStringLiteral("BtnOK"));
+        arguments.insert(QStringLiteral("expectedRevision"), baseRevision);
+        {
+            const QJsonObject structured =
+                callTool(port, renameTurn.token.toLatin1(), renameSession,
+                         QStringLiteral("rename_node"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("changed")).toBool());
+            assert(data.value(QStringLiteral("revision")).toVariant().toLongLong() ==
+                   baseRevision + 1);
+            const csdstudio::core::SceneNode* node = host.document.session().nodeAt({0});
+            assert(node != nullptr);
+            assert(node->name == "BtnOK");
+            assert(host.document.session().xmlDocument().source() != sourceBeforeRename);
+        }
+
+        // Repeating the same name is a no-op and does not bump the revision.
+        {
+            arguments.insert(QStringLiteral("expectedRevision"), baseRevision + 1);
+            const QJsonObject structured =
+                callTool(port, renameTurn.token.toLatin1(), renameSession,
+                         QStringLiteral("rename_node"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(!structured.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(host.document.session().revision() ==
+                   static_cast<std::uint64_t>(baseRevision + 1));
+        }
+
+        // Review records the property pair from the handler, not the agent's text.
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(renameTurn.turnId);
+            assert(review.nodeChanges.size() == 1);
+            const QJsonObject change = review.nodeChanges.at(0).toObject();
+            assert(change.value(QStringLiteral("action")).toString() ==
+                   QStringLiteral("rename_node"));
+            const QJsonArray properties = change.value(QStringLiteral("changes")).toArray();
+            assert(properties.size() == 1);
+            assert(properties.at(0)
+                       .toObject()
+                       .value(QStringLiteral("before"))
+                       .toString() == QStringLiteral("StartButton"));
+            assert(properties.at(0)
+                       .toObject()
+                       .value(QStringLiteral("after"))
+                       .toString() == QStringLiteral("BtnOK"));
+        }
+
+        assert(bridge.endTurn(renameTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(renameTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeRename);
+        assert(host.document.session().nodeAt({0})->name == "StartButton");
+    }
+
     bridge.stop();
     assert(!bridge.isRunning());
 

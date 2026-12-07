@@ -874,6 +874,42 @@ bool readVec2(const QJsonObject& arguments, const QString& key, const QString& k
     return true;
 }
 
+// Validates the mandatory expectedRevision argument against the live document and
+// builds the shared INVALID_ARGS / STALE_REVISION errors used by every write tool.
+bool requireExpectedRevision(const QJsonObject& arguments,
+                             const core::CsdEditorSession& session, ToolResult* error) {
+    const QJsonValue value = arguments.value(QStringLiteral("expectedRevision"));
+    if (!value.isDouble()) {
+        *error = ToolResult::failure(
+            QStringLiteral("INVALID_ARGS"),
+            QStringLiteral("缺少 expectedRevision。"),
+            QStringLiteral("用 get_node 返回的 revision 作为 expectedRevision。"));
+        return false;
+    }
+    const double number = value.toDouble();
+    if (!std::isfinite(number) || number < 0 ||
+        number > static_cast<double>(std::numeric_limits<qint64>::max()) ||
+        std::floor(number) != number) {
+        *error = ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                     QStringLiteral("expectedRevision 应为非负整数。"));
+        return false;
+    }
+    const qint64 expected = static_cast<qint64>(number);
+    if (expected != static_cast<qint64>(session.revision())) {
+        QJsonObject details;
+        details.insert(QStringLiteral("currentRevision"),
+                       static_cast<qint64>(session.revision()));
+        *error = ToolResult::failure(
+            QStringLiteral("STALE_REVISION"),
+            QStringLiteral("文档已在读取后被修改，expectedRevision=%1，当前=%2。")
+                .arg(expected)
+                .arg(static_cast<qint64>(session.revision())),
+            QStringLiteral("重新读取节点后再修改。"), details);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
@@ -926,35 +962,8 @@ void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
             QString nodeId;
             if (!requireNodeId(arguments, &nodeId, &error)) return error;
 
-            const QJsonValue revisionValue = arguments.value(QStringLiteral("expectedRevision"));
-            if (!revisionValue.isDouble()) {
-                return ToolResult::failure(
-                    QStringLiteral("INVALID_ARGS"),
-                    QStringLiteral("缺少 expectedRevision。"),
-                    QStringLiteral("用 get_node 返回的 revision 作为 expectedRevision。"));
-            }
             core::CsdEditorSession& session = document->session();
-            const double revisionNumber = revisionValue.toDouble();
-            if (!std::isfinite(revisionNumber) || revisionNumber < 0 ||
-                revisionNumber >
-                    static_cast<double>(std::numeric_limits<qint64>::max()) ||
-                std::floor(revisionNumber) != revisionNumber) {
-                return ToolResult::failure(
-                    QStringLiteral("INVALID_ARGS"),
-                    QStringLiteral("expectedRevision 应为非负整数。"));
-            }
-            const qint64 expectedRevision = static_cast<qint64>(revisionNumber);
-            if (expectedRevision != static_cast<qint64>(session.revision())) {
-                QJsonObject details;
-                details.insert(QStringLiteral("currentRevision"),
-                               static_cast<qint64>(session.revision()));
-                return ToolResult::failure(
-                    QStringLiteral("STALE_REVISION"),
-                    QStringLiteral("文档已在读取后被修改，expectedRevision=%1，当前=%2。")
-                        .arg(expectedRevision)
-                        .arg(static_cast<qint64>(session.revision())),
-                    QStringLiteral("重新读取节点后再修改。"), details);
-            }
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             core::TransformEdit edit;
             if (!readVec2(arguments, QStringLiteral("position"), QStringLiteral("x"),
@@ -1124,6 +1133,120 @@ void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
                 result.warnings.append(QStringLiteral("请求的变换与当前值相同，未产生修改。"));
             } else {
                 result.summary = QStringLiteral("已修改节点 %1。").arg(nodeName);
+            }
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("changed"), changed);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(
+            QStringLiteral("name"),
+            stringProp(QStringLiteral("New Name attribute. 1-200 characters.")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("rename_node"), QStringLiteral("重命名节点"),
+            QStringLiteral("Rename a node by writing its Name attribute. Undoable as one step."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("name"),
+                          QStringLiteral("expectedRevision")}));
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            const QJsonValue nameValue = arguments.value(QStringLiteral("name"));
+            if (!nameValue.isString()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 name。"));
+            }
+            const QString newName = nameValue.toString();
+            if (newName.trimmed().isEmpty() || newName.size() > 200) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("name 不能为空，且不能超过 200 个字符。"));
+            }
+
+            core::CsdEditorSession& session = document->session();
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            // The scene tree is rebuilt after the write, so keep the old name by value.
+            const QString oldName = QString::fromStdString(node->name);
+
+            bool changed = false;
+            if (oldName != newName) {
+                session.setEditContext("agent", context.turnId.toStdString());
+                [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                    session.clearEditContext();
+                });
+                changed = session.renameNode(path, newName.toStdString());
+                if (!changed) {
+                    return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                               QStringLiteral("节点重命名失败。"));
+                }
+            }
+
+            if (changed) {
+                QJsonArray changes;
+                QJsonObject change;
+                change.insert(QStringLiteral("property"), QStringLiteral("name"));
+                change.insert(QStringLiteral("before"), oldName);
+                change.insert(QStringLiteral("after"), newName);
+                changes.append(change);
+
+                QJsonObject review;
+                review.insert(QStringLiteral("docId"), docId);
+                review.insert(QStringLiteral("nodeId"), nodeId);
+                review.insert(QStringLiteral("nodeName"), newName);
+                review.insert(QStringLiteral("action"), QStringLiteral("rename_node"));
+                review.insert(QStringLiteral("changes"), changes);
+                bridge.recordNodeChange(context.turnId, review);
+            }
+
+            ToolResult result;
+            if (!changed) {
+                result.summary =
+                    QStringLiteral("节点名称已是 %1，无变化。").arg(newName);
+                result.warnings.append(
+                    QStringLiteral("请求的名称与当前名称相同，未产生修改。"));
+            } else {
+                result.summary =
+                    QStringLiteral("已将节点 %1 重命名为 %2。").arg(oldName, newName);
             }
             result.data.insert(QStringLiteral("docId"), docId);
             result.data.insert(QStringLiteral("nodeId"), nodeId);

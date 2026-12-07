@@ -78,4 +78,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 - 12-12（P1 写入与 Review）：`set_node_transform`、`undo_turn`、`expectedRevision` /
   `STALE_REVISION`、`AgentBridge::turnReview`、会话页 Review 标签页（变更列表 /
   定位 / 前后值 / 撤销本轮 / 强制回滚）已完成；`test_agent_bridge` 覆盖只读拒写、
-  STALE_NODE / STALE_REVISION、写后撤销与轮次撤销演示。`rename_node` 未做，留待后续。
+  STALE_NODE / STALE_REVISION、写后撤销与轮次撤销演示。
+- 12-07 补：`rename_node`（写 `Name` 属性，Edit 档位、`expectedRevision` 校验、按轮撤销，
+  Review 记录 before/after；同名调用为 no-op 不递增 revision）已完成并补测试。

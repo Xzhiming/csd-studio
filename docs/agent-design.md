@@ -509,6 +509,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `duplicate_nodes` | 复制节点 | `nodeIds[]`, `parentNodeId?`, `index?` |
 | `move_nodes` | 移动/改父级；禁止移入任一被移动节点的后代 | `nodeIds[]`, `parentNodeId`, `index?` |
 | `set_node_transform` | 位置/尺寸/锚点/缩放/旋转/翻转 | `nodeId`, `position?`, `size?`, `anchor?`, `scale?`, `rotationSkew?`, `flip?` |
+| `rename_node` | 重命名节点（写 `Name` 属性；场景根也允许） | `nodeId`, `name`, `expectedRevision` |
 | `set_node_props` | 按 ctype 白名单写入属性；未知属性返回 `UNSUPPORTED` | `nodeId`, `props{}` |
 | `set_node_visible` / `set_node_alpha` / `set_node_color` | 常用状态 | `nodeId`, `value` |
 | `set_node_resource` | 绑定图片/字体/子 CSD；`slot` 使用 CSD 子标签名 | `nodeId`, `slot`, `path`, `plist?`, `frame?` |
@@ -1157,6 +1158,7 @@ AgentEvent {
 >
 > P1 写入工具与 Review 最小版（2026-12-12）：新增 `set_node_transform`（位置 / 尺寸 /
 > 缩放 / 旋转 / 锚点 / 翻转 / 透明度，一次调用合并为一个 `UndoStep`，按 turn 归属可撤销）
+> 与 `rename_node`（写 `Name` 属性，同样受 `expectedRevision` 保护并记为一条 Review 变更）
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，
