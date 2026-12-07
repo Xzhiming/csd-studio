@@ -106,6 +106,16 @@ add_executable(CSDStudio
     src/app/agent/AgentBridge.cpp
     src/app/agent/AgentTools.h
     src/app/agent/AgentTools.cpp
+    src/app/agent/AgentToolsInternal.h
+    src/app/agent/AgentToolSupport.h
+    src/app/agent/AgentToolSupport.cpp
+    src/app/agent/AgentToolsRead.cpp
+    src/app/agent/AgentToolsTransform.cpp
+    src/app/agent/AgentToolsStructure.cpp
+    src/app/agent/AgentToolsSelection.cpp
+    src/app/agent/AgentToolsAppearance.cpp
+    src/app/agent/AgentToolsResource.cpp
+    src/app/agent/AgentToolsTurn.cpp
     src/app/agent/LiveContext.h
     src/app/agent/LiveContext.cpp
     src/app/agent/AgentStreamParser.h
@@ -433,6 +443,16 @@ add_executable(test_agent_bridge
     src/app/agent/AgentBridge.cpp
     src/app/agent/AgentTools.h
     src/app/agent/AgentTools.cpp
+    src/app/agent/AgentToolsInternal.h
+    src/app/agent/AgentToolSupport.h
+    src/app/agent/AgentToolSupport.cpp
+    src/app/agent/AgentToolsRead.cpp
+    src/app/agent/AgentToolsTransform.cpp
+    src/app/agent/AgentToolsStructure.cpp
+    src/app/agent/AgentToolsSelection.cpp
+    src/app/agent/AgentToolsAppearance.cpp
+    src/app/agent/AgentToolsResource.cpp
+    src/app/agent/AgentToolsTurn.cpp
     src/app/atlas/AtlasSourceIndex.cpp
     src/renderer/PlistAtlas.cpp
     src/app/agent/LiveContext.h

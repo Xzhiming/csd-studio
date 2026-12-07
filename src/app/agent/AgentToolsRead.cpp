@@ -1,0 +1,985 @@
+#include "app/agent/AgentTools.h"
+#include "app/agent/AgentToolSupport.h"
+#include "app/agent/AgentToolsInternal.h"
+
+#include <QBuffer>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QScopeGuard>
+#include <QSet>
+#include <QStringList>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "app/EditorDocument.h"
+#include "app/PathUtils.h"
+#include "app/agent/AgentBridge.h"
+#include "app/agent/AgentHost.h"
+#include "app/agent/ToolRegistry.h"
+#include "app/atlas/AtlasSourceIndex.h"
+#include "core/scene/SceneModel.h"
+#include "core/workspace/WorkspacePaths.h"
+#include "renderer/PlistAtlas.h"
+
+namespace csdstudio::app::agent {
+
+using namespace tools;
+
+void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
+    registry.add(
+        makeMeta(
+            QStringLiteral("get_project_info"), QStringLiteral("读取工程信息"),
+            QStringLiteral("Read the project roots, export format and design resolution."),
+            {ToolEffect::ProjectRead}, QStringLiteral("project"), emptySchema()),
+        [](const QJsonObject&, const ToolContext& context) {
+            ToolResult result;
+            result.summary = QStringLiteral("已读取工程信息。");
+            QJsonObject data;
+            data.insert(QStringLiteral("projectRoot"), context.host->projectRoot());
+            data.insert(QStringLiteral("csdRoot"), context.host->csdRoot());
+            data.insert(QStringLiteral("csbRoot"), context.host->csbRoot());
+            data.insert(QStringLiteral("exportFormat"), context.host->exportFormat());
+            QJsonObject resolution;
+            resolution.insert(QStringLiteral("width"),
+                              context.host->designResolution().width());
+            resolution.insert(QStringLiteral("height"),
+                              context.host->designResolution().height());
+            data.insert(QStringLiteral("designResolution"), resolution);
+            result.data = data;
+            return result;
+        });
+
+    registry.add(
+        makeMeta(
+            QStringLiteral("get_documents"), QStringLiteral("读取打开文档"),
+            QStringLiteral("List open documents with their docId, relative path and dirty state."),
+            {ToolEffect::DocumentRead}, QStringLiteral("document"),
+            objectSchema(QJsonObject(), QStringList())),
+        [&bridge](const QJsonObject&, const ToolContext& context) {
+            ToolResult result;
+            QJsonArray documents;
+            const int activeIndex = context.host->activeDocumentIndex();
+            for (int i = 0; i < context.host->documentCount(); ++i) {
+                EditorDocument* document = context.host->documentAt(i);
+                if (!document) continue;
+                QJsonObject entry = docRefJson(bridge, document);
+                entry.insert(QStringLiteral("active"), i == activeIndex);
+                documents.append(entry);
+            }
+            QJsonObject data;
+            data.insert(QStringLiteral("documents"), documents);
+            data.insert(QStringLiteral("activeDocId"), bridge.activeDocId());
+            result.summary = QStringLiteral("当前打开 %1 个文档。").arg(documents.size());
+            result.data = data;
+            return result;
+        });
+
+    registry.add(
+        makeMeta(
+            QStringLiteral("get_editor_state"), QStringLiteral("读取编辑器状态"),
+            QStringLiteral("Read the active document, selection, undo/redo availability and preview state."),
+            {ToolEffect::DocumentRead, ToolEffect::EditorSelectionRead},
+            QStringLiteral("document"), objectSchema(QJsonObject(), QStringList())),
+        [&bridge](const QJsonObject&, const ToolContext& context) {
+            ToolResult result;
+            QJsonObject data;
+            data.insert(QStringLiteral("openDocumentCount"), context.host->documentCount());
+            data.insert(QStringLiteral("preview"), context.host->previewState());
+
+            const QString activeId = bridge.activeDocId();
+            EditorDocument* active = activeId.isEmpty() ? nullptr : bridge.document(activeId);
+            if (active) {
+                QJsonObject document = docRefJson(bridge, active);
+                document.insert(QStringLiteral("canUndo"), active->session().canUndo());
+                document.insert(QStringLiteral("canRedo"), active->session().canRedo());
+                document.insert(QStringLiteral("undoLabel"),
+                                QString::fromStdString(active->session().undoLabel()));
+                document.insert(QStringLiteral("redoLabel"),
+                                QString::fromStdString(active->session().redoLabel()));
+                data.insert(QStringLiteral("activeDocument"), document);
+                data.insert(QStringLiteral("selection"), bridge.selectionJson(*active));
+            } else {
+                data.insert(QStringLiteral("activeDocument"), QJsonValue::Null);
+                data.insert(QStringLiteral("selection"), QJsonArray());
+            }
+            result.summary = active ? QStringLiteral("已读取当前编辑器状态。")
+                                    : QStringLiteral("当前没有打开的文档。");
+            result.data = data;
+            return result;
+        });
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("rootNodeId"),
+                          stringProp(QStringLiteral("Subtree root. Defaults to the document root.")));
+        properties.insert(QStringLiteral("depth"),
+                          integerProp(0, 8, 2, QStringLiteral("Child depth to include.")));
+        properties.insert(QStringLiteral("includeHidden"),
+                          boolProp(false, QStringLiteral("Include nodes with VisibleForFrame=false.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_hierarchy"), QStringLiteral("读取节点层级"),
+                QStringLiteral("Read the scene hierarchy as a tree of node summaries."),
+                {ToolEffect::DocumentRead}, QStringLiteral("node"),
+                objectSchema(properties, QStringList())),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                std::vector<int> rootPath;
+                const QString rootId =
+                    arguments.value(QStringLiteral("rootNodeId")).toString();
+                if (!rootId.isEmpty() &&
+                    !bridge.resolveNodeId(*document, rootId, &rootPath)) {
+                    return ToolResult::failure(
+                        QStringLiteral("STALE_NODE"),
+                        QStringLiteral("节点 ID 已失效：%1").arg(rootId),
+                        QStringLiteral("重新调用 get_hierarchy。"));
+                }
+                const core::SceneNode* root = document->session().nodeAt(rootPath);
+                const core::SceneNode* treeRoot = document->session().sceneRoot();
+                if (!root || !treeRoot) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("节点不存在。"));
+                }
+
+                const int depth = std::clamp(
+                    arguments.value(QStringLiteral("depth")).toInt(2), 0, 8);
+                const bool includeHidden =
+                    arguments.value(QStringLiteral("includeHidden")).toBool(false);
+                const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+
+                int count = 0;
+                bool truncated = false;
+                QJsonObject data =
+                    bridge.hierarchyJson(*root, index, depth, includeHidden, 5000,
+                                         &count, &truncated);
+                data.insert(QStringLiteral("docId"), docId);
+                data.insert(QStringLiteral("revision"),
+                            static_cast<qint64>(document->session().revision()));
+                data.insert(QStringLiteral("totalNodeCount"),
+                            static_cast<qint64>(document->session().sceneNodeCount()));
+
+                ToolResult result;
+                result.summary = QStringLiteral("已读取 %1 个节点的层级。").arg(count);
+                result.data = data;
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(QStringLiteral("includeAttrs"),
+                          enumProp({QStringLiteral("common"), QStringLiteral("all")},
+                                   QStringLiteral("Attribute detail level."),
+                                   QStringLiteral("common")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_node"), QStringLiteral("读取节点"),
+                QStringLiteral("Read one node's transform, resources and type-specific properties."),
+                {ToolEffect::DocumentRead}, QStringLiteral("node"),
+                objectSchema(properties, {QStringLiteral("nodeId")})),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                QString nodeId;
+                if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+                const core::SceneNode* treeRoot = document->session().sceneRoot();
+                if (!treeRoot) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("文档没有场景根节点。"));
+                }
+                const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+                std::vector<int> path;
+                if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                    return ToolResult::failure(
+                        QStringLiteral("STALE_NODE"),
+                        QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                        QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+                }
+                const core::SceneNode* node = document->session().nodeAt(path);
+                if (!node) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("节点不存在。"));
+                }
+
+                const bool includeAll =
+                    arguments.value(QStringLiteral("includeAttrs")).toString() ==
+                    QLatin1String("all");
+                ToolResult result;
+                result.summary = QStringLiteral("已读取节点 %1。")
+                                     .arg(QString::fromStdString(node->name));
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
+                result.data.insert(QStringLiteral("node"),
+                                   bridge.nodeJson(*node, nodeId, includeAll));
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeIds"),
+                          arrayProp(QStringLiteral("string"),
+                                    QStringLiteral("Node IDs to read (max 200).")));
+        properties.insert(QStringLiteral("includeAttrs"),
+                          enumProp({QStringLiteral("common"), QStringLiteral("all")},
+                                   QStringLiteral("Attribute detail level."),
+                                   QStringLiteral("common")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_nodes"), QStringLiteral("批量读取节点"),
+                QStringLiteral("Read several nodes in one call."),
+                {ToolEffect::DocumentRead}, QStringLiteral("node"),
+                objectSchema(properties, {QStringLiteral("nodeIds")})),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                const QJsonArray nodeIds =
+                    arguments.value(QStringLiteral("nodeIds")).toArray();
+                if (nodeIds.isEmpty() || nodeIds.size() > 200) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("nodeIds 必须包含 1 到 200 个元素。"));
+                }
+
+                const core::SceneNode* treeRoot = document->session().sceneRoot();
+                if (!treeRoot) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("文档没有场景根节点。"));
+                }
+                const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+                const bool includeAll =
+                    arguments.value(QStringLiteral("includeAttrs")).toString() ==
+                    QLatin1String("all");
+
+                QJsonArray results;
+                int failures = 0;
+                for (const QJsonValue& value : nodeIds) {
+                    const QString nodeId = value.toString();
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("nodeId"), nodeId);
+                    std::vector<int> path;
+                    const core::SceneNode* node = nullptr;
+                    if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                        entry.insert(QStringLiteral("ok"), false);
+                        QJsonObject failure;
+                        failure.insert(QStringLiteral("code"), QStringLiteral("STALE_NODE"));
+                        failure.insert(QStringLiteral("message"),
+                                       QStringLiteral("节点 ID 已失效。"));
+                        entry.insert(QStringLiteral("error"), failure);
+                        ++failures;
+                    } else {
+                        node = document->session().nodeAt(path);
+                        if (!node) {
+                            entry.insert(QStringLiteral("ok"), false);
+                            QJsonObject failure;
+                            failure.insert(QStringLiteral("code"), QStringLiteral("NOT_FOUND"));
+                            failure.insert(QStringLiteral("message"),
+                                           QStringLiteral("节点不存在。"));
+                            entry.insert(QStringLiteral("error"), failure);
+                            ++failures;
+                        } else {
+                            entry.insert(QStringLiteral("ok"), true);
+                            entry.insert(QStringLiteral("node"),
+                                         bridge.nodeJson(*node, nodeId, includeAll));
+                        }
+                    }
+                    results.append(entry);
+                }
+
+                ToolResult result;
+                result.summary = QStringLiteral("读取 %1 个节点，失败 %2 个。")
+                                     .arg(nodeIds.size())
+                                     .arg(failures);
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
+                result.data.insert(QStringLiteral("results"), results);
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_selection"), QStringLiteral("读取当前选择"),
+                QStringLiteral("Read the current node selection."),
+                {ToolEffect::DocumentRead, ToolEffect::EditorSelectionRead},
+                QStringLiteral("document"), objectSchema(properties, QStringList())),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                QString docId = arguments.value(QStringLiteral("docId")).toString();
+                if (docId.isEmpty()) docId = bridge.activeDocId();
+                ToolResult result;
+                result.summary = QStringLiteral("已读取当前选择。");
+                result.data.insert(QStringLiteral("docId"),
+                                   docId.isEmpty() ? QJsonValue::Null : QJsonValue(docId));
+                if (docId.isEmpty()) {
+                    result.data.insert(QStringLiteral("selection"), QJsonArray());
+                    result.summary = QStringLiteral("当前没有打开的文档。");
+                    return result;
+                }
+                EditorDocument* document = bridge.document(docId);
+                if (!document) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("文档不存在：%1").arg(docId));
+                }
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
+                result.data.insert(QStringLiteral("selection"),
+                                   bridge.selectionJson(*document));
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("query"),
+                          stringProp(QStringLiteral("Case-insensitive substring of node name.")));
+        properties.insert(QStringLiteral("ctype"),
+                          stringProp(QStringLiteral("Exact ctype, e.g. ButtonObjectData.")));
+        properties.insert(QStringLiteral("tag"),
+                          integerProp(0, 2147483647, 0,
+                                      QStringLiteral("Only match this Tag (0 = ignore).")));
+        properties.insert(QStringLiteral("limit"),
+                          integerProp(1, 500, 50, QStringLiteral("Maximum matches.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("find_nodes"), QStringLiteral("查找节点"),
+                QStringLiteral("Find nodes by name substring, ctype or Tag."),
+                {ToolEffect::DocumentRead}, QStringLiteral("node"),
+                objectSchema(properties, QStringList())),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                const QString query =
+                    arguments.value(QStringLiteral("query")).toString().trimmed();
+                const QString ctype =
+                    arguments.value(QStringLiteral("ctype")).toString().trimmed();
+                const int tag = arguments.value(QStringLiteral("tag")).toInt(0);
+                if (query.isEmpty() && ctype.isEmpty() && tag == 0) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("query、ctype、tag 至少提供一个。"));
+                }
+                const int limit = std::clamp(
+                    arguments.value(QStringLiteral("limit")).toInt(50), 1, 500);
+
+                const core::SceneNode* treeRoot = document->session().sceneRoot();
+                if (!treeRoot) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("文档没有场景根节点。"));
+                }
+                const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+
+                QJsonArray matches;
+                bool truncated = false;
+                std::function<void(const core::SceneNode&)> walk =
+                    [&](const core::SceneNode& node) {
+                        if (matches.size() >= limit) {
+                            truncated = true;
+                            return;
+                        }
+                        const QString name = QString::fromStdString(node.name);
+                        const QString nodeCtype = QString::fromStdString(node.ctype);
+                        const bool nameOk =
+                            query.isEmpty() ||
+                            name.contains(query, Qt::CaseInsensitive);
+                        const bool ctypeOk = ctype.isEmpty() || nodeCtype == ctype;
+                        const bool tagOk = tag == 0 || node.tag == tag;
+                        if (nameOk && ctypeOk && tagOk) {
+                            QJsonObject entry;
+                            const QString nodeId =
+                                index.byPath.value(AgentBridge::pathKey(node.scenePath));
+                            entry.insert(QStringLiteral("nodeId"), nodeId);
+                            entry.insert(QStringLiteral("stable"),
+                                         !nodeId.startsWith(QLatin1String("path:")));
+                            entry.insert(QStringLiteral("name"), name);
+                            entry.insert(QStringLiteral("ctype"), nodeCtype);
+                            entry.insert(QStringLiteral("tag"), node.tag);
+                            entry.insert(QStringLiteral("actionTag"),
+                                         static_cast<qint64>(node.actionTag));
+                            QJsonArray scenePath;
+                            for (const int index : node.scenePath) scenePath.append(index);
+                            entry.insert(QStringLiteral("scenePath"), scenePath);
+                            matches.append(entry);
+                        }
+                        for (const auto& child : node.children) {
+                            if (child) walk(*child);
+                            if (matches.size() >= limit) {
+                                truncated = true;
+                                return;
+                            }
+                        }
+                    };
+                walk(*treeRoot);
+
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("找到 %1 个节点。").arg(matches.size());
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("matches"), matches);
+                result.data.insert(QStringLiteral("truncated"), truncated);
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("kind"),
+            enumProp({QStringLiteral("all"), QStringLiteral("image"), QStringLiteral("font"),
+                      QStringLiteral("csd"), QStringLiteral("plist"),
+                      QStringLiteral("csi")},
+                     QStringLiteral("Resource kind filter."), QStringLiteral("all")));
+        properties.insert(QStringLiteral("dir"),
+                          stringProp(QStringLiteral("Relative subdirectory inside csdRoot/csbRoot.")));
+        properties.insert(QStringLiteral("query"),
+                          stringProp(QStringLiteral("Case-insensitive substring of relative path.")));
+        properties.insert(QStringLiteral("limit"),
+                          integerProp(1, 2000, 200, QStringLiteral("Maximum results.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_resources"), QStringLiteral("枚举资源"),
+                QStringLiteral("Enumerate project resources under csdRoot and csbRoot."),
+                {ToolEffect::ProjectRead}, QStringLiteral("asset"),
+                objectSchema(properties, QStringList())),
+            [](const QJsonObject& arguments, const ToolContext& context) {
+                const QString kind =
+                    arguments.value(QStringLiteral("kind")).toString().toLower();
+                const QString query =
+                    arguments.value(QStringLiteral("query")).toString().trimmed();
+                const QString dir = arguments.value(QStringLiteral("dir")).toString();
+                const int limit = std::clamp(
+                    arguments.value(QStringLiteral("limit")).toInt(200), 1, 2000);
+
+                if (!isSafeRelativeDir(dir)) {
+                    return ToolResult::failure(
+                        QStringLiteral("OUT_OF_SCOPE"),
+                        QStringLiteral("dir 必须是工程内的相对路径，且不能包含 ..。"));
+                }
+
+                const QStringList suffixes = suffixKind(kind.isEmpty() ? "all" : kind);
+                struct Root {
+                    QString label;
+                    QString path;
+                };
+                std::vector<Root> roots;
+                if (!context.host->csdRoot().isEmpty()) {
+                    roots.push_back({QStringLiteral("csd"), context.host->csdRoot()});
+                }
+                if (!context.host->csbRoot().isEmpty()) {
+                    roots.push_back({QStringLiteral("csb"), context.host->csbRoot()});
+                }
+
+                struct Directory {
+                    QString label;
+                    QString path;
+                    QString canonicalRoot;
+                };
+                std::vector<Directory> directories;
+                QSet<QString> seenPaths;
+                for (const Root& root : roots) {
+                    const QString cleanRoot = QDir::cleanPath(root.path);
+                    const QString canonicalRoot = canonicalExistingPath(cleanRoot);
+                    if (canonicalRoot.isEmpty()) continue;
+                    QString path = cleanRoot;
+                    if (!dir.isEmpty()) {
+                        path = QDir::cleanPath(QDir(cleanRoot).filePath(dir));
+                        if (!path.startsWith(cleanRoot + QLatin1Char('/'),
+                                             Qt::CaseInsensitive) &&
+                            path.compare(cleanRoot, Qt::CaseInsensitive) != 0) {
+                            continue;
+                        }
+                        if (!QFileInfo(path).isDir()) continue;
+                    }
+                    // Resolve symlinks so `dir` cannot point outside the project root.
+                    if (!isInsideRoot(canonicalRoot, canonicalExistingPath(path))) {
+                        continue;
+                    }
+                    if (seenPaths.contains(path)) continue;
+                    seenPaths.insert(path);
+                    directories.push_back({root.label, path, canonicalRoot});
+                }
+                if (directories.empty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("NOT_FOUND"),
+                        QStringLiteral("找不到资源目录：%1").arg(dir));
+                }
+
+                QJsonArray resources;
+                bool truncated = false;
+                for (const Directory& directory : directories) {
+                    if (truncated) break;
+                    QDirIterator it(directory.path, QDir::Files | QDir::NoDotAndDotDot,
+                                    QDirIterator::Subdirectories);
+                    while (it.hasNext()) {
+                        it.next();
+                        const QFileInfo info = it.fileInfo();
+                        // Symlinked files can escape the project root; the resource
+                        // list must only expose real files under csdRoot/csbRoot.
+                        if (info.isSymLink()) continue;
+                        const QString canonicalFile = canonicalExistingPath(info.absoluteFilePath());
+                        if (!isInsideRoot(directory.canonicalRoot, canonicalFile)) continue;
+                        const QString suffix = info.suffix().toLower();
+                        if (!suffixes.contains(suffix)) continue;
+                        const QString relative =
+                            QDir(directory.path).relativeFilePath(info.absoluteFilePath());
+                        if (!query.isEmpty() &&
+                            !relative.contains(query, Qt::CaseInsensitive)) {
+                            continue;
+                        }
+                        QJsonObject entry;
+                        entry.insert(QStringLiteral("path"),
+                                     QDir::fromNativeSeparators(relative));
+                        entry.insert(QStringLiteral("root"), directory.label);
+                        entry.insert(QStringLiteral("kind"), kindForSuffix(suffix));
+                        entry.insert(QStringLiteral("size"), info.size());
+                        resources.append(entry);
+                        if (resources.size() >= limit) {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                }
+
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("列出 %1 个资源。").arg(resources.size());
+                result.data.insert(QStringLiteral("resources"), resources);
+                result.data.insert(QStringLiteral("truncated"), truncated);
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_lint_issues"), QStringLiteral("读取静态检查结果"),
+                QStringLiteral("Read the cached CsdLinter issues for a document."),
+                {ToolEffect::DocumentRead}, QStringLiteral("document"),
+                objectSchema(properties, QStringList())),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                QJsonArray issues;
+                for (const csd2csb::LintIssue& issue : document->lintIssues()) {
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("nodeName"),
+                                 QString::fromStdString(issue.nodeName));
+                    entry.insert(QStringLiteral("ctype"),
+                                 QString::fromStdString(issue.ctype));
+                    entry.insert(QStringLiteral("rule"),
+                                 QString::fromStdString(issue.rule));
+                    entry.insert(QStringLiteral("message"),
+                                 QString::fromStdString(issue.message));
+                    if (!issue.file.empty()) {
+                        entry.insert(QStringLiteral("file"),
+                                     bridge.displayPath(
+                                         QString::fromStdString(issue.file)));
+                    }
+                    issues.append(entry);
+                }
+
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("当前文档有 %1 条静态检查问题。").arg(issues.size());
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
+                result.data.insert(QStringLiteral("issues"), issues);
+                result.data.insert(QStringLiteral("count"), issues.size());
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("plistPath"),
+            stringProp(QStringLiteral("Atlas .plist path relative to the csd/res root.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_atlas_frames"), QStringLiteral("读取图集帧"),
+                QStringLiteral("Read frame metadata from a TexturePacker/Cocos atlas plist."),
+                {ToolEffect::ProjectRead}, QStringLiteral("resource"),
+                objectSchema(properties, {QStringLiteral("plistPath")})),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                const QString plistPath =
+                    arguments.value(QStringLiteral("plistPath")).toString();
+                if (plistPath.isEmpty()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("缺少 plistPath。"));
+                }
+                AgentHost* host = bridge.host();
+                if (!host || host->projectRoot().isEmpty()) {
+                    return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                               QStringLiteral("无法确定工程根目录。"));
+                }
+                const core::WorkspacePaths paths(pathFromQString(host->projectRoot()));
+                const auto abs = paths.resolveAsset(plistPath.toStdString());
+                if (abs.empty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("NOT_FOUND"),
+                        QStringLiteral("图集不存在：%1").arg(plistPath),
+                        QStringLiteral("用 get_resources 查看工程内可用资源。"));
+                }
+                // resolveAsset also accepts absolute paths and `..` traversal for
+                // editor file pickers; the agent surface stays inside the roots.
+                std::error_code ec;
+                const auto canonical = std::filesystem::weakly_canonical(abs, ec);
+                auto insideRoot = [&](const std::filesystem::path& root) {
+                    if (root.empty() || ec) return false;
+                    const auto canonicalRoot =
+                        std::filesystem::weakly_canonical(root, ec);
+                    if (ec) return false;
+                    const auto relative =
+                        std::filesystem::relative(canonical, canonicalRoot, ec);
+                    return !ec && !relative.empty() &&
+                           relative.generic_u8string().rfind("..", 0) != 0;
+                };
+                if (!insideRoot(paths.csdRoot()) && !insideRoot(paths.csbRoot())) {
+                    return ToolResult::failure(
+                        QStringLiteral("OUT_OF_SCOPE"),
+                        QStringLiteral("图集路径不在工程资源目录内：%1").arg(plistPath));
+                }
+                renderer::PlistAtlas atlas;
+                QString atlasError;
+                if (!renderer::loadPlistAtlas(pathToQString(abs), &atlas, &atlasError,
+                                              false)) {
+                    return ToolResult::failure(
+                        QStringLiteral("NOT_FOUND"),
+                        atlasError.isEmpty() ? QStringLiteral("无法读取图集。") : atlasError);
+                }
+
+                QJsonArray frames;
+                for (const renderer::PlistFrame& frame : atlas.frames) {
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("name"), frame.name);
+                    entry.insert(QStringLiteral("x"), frame.rect.x());
+                    entry.insert(QStringLiteral("y"), frame.rect.y());
+                    entry.insert(QStringLiteral("width"), frame.rect.width());
+                    entry.insert(QStringLiteral("height"), frame.rect.height());
+                    entry.insert(QStringLiteral("sourceWidth"), frame.sourceSize.width());
+                    entry.insert(QStringLiteral("sourceHeight"), frame.sourceSize.height());
+                    entry.insert(QStringLiteral("offsetX"), frame.offset.x());
+                    entry.insert(QStringLiteral("offsetY"), frame.offset.y());
+                    entry.insert(QStringLiteral("rotated"), frame.rotated);
+                    frames.append(entry);
+                }
+
+                ToolResult result;
+                result.summary = QStringLiteral("图集 %1 有 %2 帧。")
+                                     .arg(plistPath)
+                                     .arg(frames.size());
+                result.data.insert(QStringLiteral("plistPath"), plistPath);
+                result.data.insert(QStringLiteral("textureFileName"),
+                                   atlas.textureFileName);
+                result.data.insert(QStringLiteral("frameCount"), frames.size());
+                result.data.insert(QStringLiteral("frames"), frames);
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_timeline"), QStringLiteral("读取时间轴"),
+                QStringLiteral("Read the document animation clips and the tracks that "
+                               "belong to this node's ActionTag."),
+                {ToolEffect::DocumentRead}, QStringLiteral("animation"),
+                objectSchema(properties, {QStringLiteral("nodeId")})),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                QString nodeId;
+                if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+                const core::SceneNode* treeRoot = document->session().sceneRoot();
+                if (!treeRoot) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("文档没有场景根节点。"));
+                }
+                const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+                std::vector<int> path;
+                if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                    return ToolResult::failure(
+                        QStringLiteral("STALE_NODE"),
+                        QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                        QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+                }
+                const core::SceneNode* node = document->session().nodeAt(path);
+                if (!node) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("节点不存在。"));
+                }
+
+                auto valueJson = [](const core::AnimKeyFrame& key,
+                                    const std::string& property) -> QJsonValue {
+                    if (property == "Position" || property == "Scale" ||
+                        property == "RotationSkew" || property == "AnchorPoint") {
+                        QJsonObject value;
+                        value.insert(QStringLiteral("x"),
+                                     static_cast<double>(key.value2.x));
+                        value.insert(QStringLiteral("y"),
+                                     static_cast<double>(key.value2.y));
+                        return value;
+                    }
+                    if (property == "Alpha" || property == "ZOrder") return key.value;
+                    if (property == "VisibleForFrame") return key.boolValue;
+                    if (property == "CColor") {
+                        QJsonObject value;
+                        value.insert(QStringLiteral("r"), static_cast<int>(key.color.r));
+                        value.insert(QStringLiteral("g"), static_cast<int>(key.color.g));
+                        value.insert(QStringLiteral("b"), static_cast<int>(key.color.b));
+                        value.insert(QStringLiteral("a"), static_cast<int>(key.color.a));
+                        return value;
+                    }
+                    if (property == "FileData") {
+                        QJsonObject value;
+                        value.insert(QStringLiteral("type"),
+                                     QString::fromStdString(key.resource.type));
+                        value.insert(QStringLiteral("path"),
+                                     QString::fromStdString(key.resource.path));
+                        value.insert(QStringLiteral("plist"),
+                                     QString::fromStdString(key.resource.plist));
+                        return value;
+                    }
+                    if (property == "BlendFunc") {
+                        QJsonObject value;
+                        value.insert(QStringLiteral("src"), key.blendSrc);
+                        value.insert(QStringLiteral("dst"), key.blendDst);
+                        return value;
+                    }
+                    if (property == "FrameEvent" || property == "ActionValue") {
+                        return QString::fromStdString(key.eventValue);
+                    }
+                    return QJsonValue();
+                };
+
+                const core::AnimationData& anim = document->session().animation();
+                QJsonArray clips;
+                for (const core::AnimClipRange& clip : anim.clips) {
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("name"), QString::fromStdString(clip.name));
+                    entry.insert(QStringLiteral("startIndex"), clip.startIndex);
+                    entry.insert(QStringLiteral("endIndex"), clip.endIndex);
+                    clips.append(entry);
+                }
+
+                QJsonArray tracks;
+                const long actionTag = node->actionTag;
+                if (actionTag != 0) {
+                    for (const core::AnimTrack& track : anim.tracks) {
+                        if (track.actionTag != actionTag) continue;
+                        QJsonArray frames;
+                        for (const core::AnimKeyFrame& key : track.frames) {
+                            QJsonObject entry;
+                            entry.insert(QStringLiteral("frameIndex"), key.frameIndex);
+                            entry.insert(QStringLiteral("tween"), key.tween);
+                            entry.insert(QStringLiteral("value"),
+                                         valueJson(key, track.property));
+                            if (key.easing.type != 0 || !key.easing.points.empty()) {
+                                QJsonObject easing;
+                                easing.insert(QStringLiteral("type"), key.easing.type);
+                                QJsonArray points;
+                                for (const core::Vec2f& point : key.easing.points) {
+                                    points.append(QJsonObject{
+                                        {QStringLiteral("x"),
+                                         static_cast<double>(point.x)},
+                                        {QStringLiteral("y"),
+                                         static_cast<double>(point.y)}});
+                                }
+                                easing.insert(QStringLiteral("points"), points);
+                                entry.insert(QStringLiteral("easing"), easing);
+                            }
+                            frames.append(entry);
+                        }
+                        QJsonObject entry;
+                        entry.insert(QStringLiteral("actionTag"),
+                                     static_cast<qint64>(track.actionTag));
+                        entry.insert(QStringLiteral("property"),
+                                     QString::fromStdString(track.property));
+                        entry.insert(QStringLiteral("frames"), frames);
+                        tracks.append(entry);
+                    }
+                }
+
+                ToolResult result;
+                result.summary = QStringLiteral("已读取节点时间轴（%1 条轨道）。")
+                                     .arg(tracks.size());
+                if (actionTag == 0) {
+                    result.warnings.append(
+                        QStringLiteral("节点没有 ActionTag，无法关联动画轨道。"));
+                }
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("actionTag"),
+                                   static_cast<qint64>(actionTag));
+                result.data.insert(QStringLiteral("present"), anim.present);
+                result.data.insert(QStringLiteral("duration"), anim.duration);
+                result.data.insert(QStringLiteral("speed"),
+                                   static_cast<double>(anim.speed));
+                result.data.insert(QStringLiteral("activeClip"),
+                                   QString::fromStdString(anim.activeName));
+                result.data.insert(QStringLiteral("clips"), clips);
+                result.data.insert(QStringLiteral("tracks"), tracks);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(
+                                       document->session().revision()));
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        registry.add(
+            makeMeta(
+                QStringLiteral("run_lint"), QStringLiteral("重新运行静态检查"),
+                QStringLiteral("Re-run CsdLinter on the current document and refresh the "
+                               "cached issues. Does not modify the document."),
+                {ToolEffect::DocumentRead}, QStringLiteral("document"),
+                objectSchema(properties, QStringList())),
+            [&bridge](const QJsonObject& arguments, const ToolContext&) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                csd2csb::CsdSerializer serializer(false);
+                csd2csb::CsdLinter linter(serializer);
+                document->runLint(linter);
+
+                QJsonArray issues;
+                for (const csd2csb::LintIssue& issue : document->lintIssues()) {
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("nodeName"),
+                                 QString::fromStdString(issue.nodeName));
+                    entry.insert(QStringLiteral("ctype"),
+                                 QString::fromStdString(issue.ctype));
+                    entry.insert(QStringLiteral("rule"),
+                                 QString::fromStdString(issue.rule));
+                    entry.insert(QStringLiteral("message"),
+                                 QString::fromStdString(issue.message));
+                    if (!issue.file.empty()) {
+                        entry.insert(QStringLiteral("file"),
+                                     bridge.displayPath(
+                                         QString::fromStdString(issue.file)));
+                    }
+                    issues.append(entry);
+                }
+
+                ToolResult result;
+                result.summary = QStringLiteral("静态检查完成，共 %1 条问题。")
+                                     .arg(issues.size());
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("issues"), issues);
+                result.data.insert(QStringLiteral("count"), issues.size());
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
+                return result;
+            });
+    }
+
+    registry.add(
+        makeMeta(
+            QStringLiteral("get_preview_state"), QStringLiteral("读取预览状态"),
+            QStringLiteral("Read the active preview device and viewport state."),
+            {ToolEffect::DocumentRead}, QStringLiteral("preview"),
+            objectSchema(QJsonObject(), QStringList())),
+        [&bridge](const QJsonObject&, const ToolContext& context) {
+            ToolResult result;
+            result.summary = QStringLiteral("已读取预览状态。");
+            result.data.insert(QStringLiteral("docId"),
+                               bridge.activeDocId().isEmpty()
+                                   ? QJsonValue::Null
+                                   : QJsonValue(bridge.activeDocId()));
+            result.data.insert(QStringLiteral("preview"), context.host->previewState());
+            return result;
+        });
+
+    {
+        QJsonObject properties;
+        properties.insert(QStringLiteral("includeOverlay"),
+                          boolProp(false,
+                                   QStringLiteral("Keep selection/grid/guide overlays. "
+                                                  "Default false (clean capture).")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("capture_viewport"), QStringLiteral("截取画布"),
+                QStringLiteral("Capture the current viewport as a PNG image."),
+                {ToolEffect::ViewCapture}, QStringLiteral("preview"),
+                objectSchema(properties, QStringList()), false),
+            [](const QJsonObject& arguments, const ToolContext& context) {
+                const bool includeOverlay =
+                    arguments.value(QStringLiteral("includeOverlay")).toBool(false);
+                QString error;
+                const QImage image = context.host->captureViewport(includeOverlay, &error);
+                if (image.isNull()) {
+                    return ToolResult::failure(
+                        QStringLiteral("UNSUPPORTED"),
+                        error.isEmpty() ? QStringLiteral("当前无法截取画布。") : error);
+                }
+
+                QByteArray png;
+                QBuffer buffer(&png);
+                if (!buffer.open(QIODevice::WriteOnly) ||
+                    !image.save(&buffer, "PNG")) {
+                    return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                               QStringLiteral("PNG 编码失败。"));
+                }
+
+                ToolResult result;
+                result.summary = QStringLiteral("已截取当前画布（%1×%2）。")
+                                     .arg(image.width())
+                                     .arg(image.height());
+                result.data.insert(QStringLiteral("width"), image.width());
+                result.data.insert(QStringLiteral("height"), image.height());
+                result.data.insert(QStringLiteral("devicePixelRatio"),
+                                   image.devicePixelRatio());
+                result.data.insert(QStringLiteral("includeOverlay"), includeOverlay);
+                result.images.push_back({png, QStringLiteral("image/png")});
+                return result;
+            });
+    }
+}
+
+
+} // namespace csdstudio::app::agent
