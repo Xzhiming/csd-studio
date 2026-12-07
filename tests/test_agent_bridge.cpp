@@ -1384,6 +1384,7 @@ int main(int argc, char** argv) {
         auto currentRevision = [&]() {
             return static_cast<qint64>(host.document.session().revision());
         };
+        QString duplicatedNodeId;
 
         {
             QJsonObject arguments;
@@ -1398,6 +1399,7 @@ int main(int argc, char** argv) {
             const QJsonArray newIds = data.value(QStringLiteral("newNodeIds")).toArray();
             assert(newIds.size() == 1);
             const QString newNodeId = newIds.at(0).toString();
+            duplicatedNodeId = newNodeId;
             assert(!newNodeId.isEmpty());
             assert(newNodeId != QStringLiteral("tag:1001"));
             assert(host.document.session().sceneNodeCount() == baseCount + 1);
@@ -1471,6 +1473,62 @@ int main(int argc, char** argv) {
                        .toObject()
                        .value(QStringLiteral("code"))
                        .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        // select_nodes changes only editor state: no bytes, no revision, no Review row.
+        {
+            const std::string bytesBeforeSelection =
+                host.document.session().xmlDocument().source();
+            const qint64 revisionBeforeSelection = currentRevision();
+            const int reviewCountBefore =
+                bridge.turnReview(duplicateTurn.turnId).nodeChanges.size();
+            QJsonObject arguments;
+            arguments.insert(
+                QStringLiteral("nodeIds"),
+                QJsonArray{QStringLiteral("tag:1001"), duplicatedNodeId});
+            const QJsonObject structured = callDuplicate(QStringLiteral("select_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("changed"))
+                       .toBool());
+            const auto& selection = host.document.selectionPaths();
+            assert(selection.size() == 2);
+            assert(host.document.selectedPath() == selection.back());
+            assert(host.document.session().xmlDocument().source() == bytesBeforeSelection);
+            assert(currentRevision() == revisionBeforeSelection);
+            assert(bridge.turnReview(duplicateTurn.turnId).nodeChanges.size() ==
+                   reviewCountBefore);
+
+            // Repeating the same selection is reported as a no-op.
+            const QJsonObject repeated = callDuplicate(QStringLiteral("select_nodes"),
+                                                       arguments);
+            assert(repeated.value(QStringLiteral("ok")).toBool());
+            assert(!repeated.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+
+            // The scene root cannot be selected.
+            QJsonObject rootArguments;
+            rootArguments.insert(QStringLiteral("nodeIds"),
+                                 QJsonArray{QStringLiteral("root")});
+            const QJsonObject rootResult = callDuplicate(QStringLiteral("select_nodes"),
+                                                         rootArguments);
+            assert(rootResult.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+
+            // An empty array clears the selection.
+            QJsonObject clearArguments;
+            clearArguments.insert(QStringLiteral("nodeIds"), QJsonArray());
+            const QJsonObject cleared = callDuplicate(QStringLiteral("select_nodes"),
+                                                      clearArguments);
+            assert(cleared.value(QStringLiteral("ok")).toBool());
+            assert(host.document.selectionPaths().empty());
+            assert(!host.document.hasSelection());
         }
 
         assert(bridge.endTurn(duplicateTurn.turnId));

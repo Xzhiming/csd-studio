@@ -2155,6 +2155,107 @@ void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
 
     {
         QJsonObject properties = docIdSchema();
+        properties.insert(
+            QStringLiteral("nodeIds"),
+            arrayProp(QStringLiteral("string"),
+                      QStringLiteral("Node IDs to select. An empty array clears the "
+                                     "selection.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("select_nodes"), QStringLiteral("选择节点"),
+            QStringLiteral("Set the editor selection (non-undoable side effect). "
+                           "An empty nodeIds clears the selection."),
+            {ToolEffect::EditorSelectionWrite}, QStringLiteral("node"),
+            objectSchema(properties, {QStringLiteral("nodeIds")}), false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext&) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            const QJsonValue value = arguments.value(QStringLiteral("nodeIds"));
+            if (!value.isArray()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 nodeIds 数组。"));
+            }
+            const QJsonArray array = value.toArray();
+            if (array.size() > 200) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("nodeIds 最多 200 个。"));
+            }
+
+            QStringList nodeIds;
+            std::vector<std::vector<int>> paths;
+            if (!array.isEmpty()) {
+                const core::SceneNode* treeRoot = document->session().sceneRoot();
+                if (!treeRoot) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("文档没有场景根节点。"));
+                }
+                const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+                for (const QJsonValue& item : array) {
+                    if (!item.isString() || item.toString().isEmpty()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("nodeIds 只能包含非空字符串。"));
+                    }
+                    if (nodeIds.contains(item.toString())) {
+                        return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                                   QStringLiteral("nodeIds 不能重复。"));
+                    }
+                    nodeIds.append(item.toString());
+
+                    std::vector<int> path;
+                    if (!bridge.resolveNodeId(index, item.toString(), &path)) {
+                        return ToolResult::failure(
+                            QStringLiteral("STALE_NODE"),
+                            QStringLiteral("节点 ID 已失效：%1").arg(item.toString()),
+                            QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+                    }
+                    if (path.empty()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("场景根节点不能被选中。"));
+                    }
+                    if (std::find(paths.begin(), paths.end(), path) != paths.end()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("不同的 nodeId 不能指向同一个节点。"));
+                    }
+                    paths.push_back(std::move(path));
+                }
+            }
+
+            const bool sameSelection = document->selectionPaths() == paths;
+            if (sameSelection) {
+                ToolResult result;
+                result.summary = QStringLiteral("编辑器选择未变化。");
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("changed"), false);
+                return result;
+            }
+
+            document->setSelectionPaths(paths);
+
+            ToolResult result;
+            result.summary = nodeIds.isEmpty()
+                                 ? QStringLiteral("已清除编辑器选择。")
+                                 : QStringLiteral("已选中 %1 个节点。").arg(nodeIds.size());
+            if (docId != bridge.activeDocId()) {
+                result.warnings.append(
+                    QStringLiteral("目标文档不是当前活动标签；选择已写入，画布未切换。"));
+            }
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("selected"),
+                               QJsonArray::fromStringList(nodeIds));
+            result.data.insert(QStringLiteral("changed"), true);
+            return result;
+        });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
         properties.insert(QStringLiteral("nodeId"),
                           stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
         QJsonObject propsSchema;

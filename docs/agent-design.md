@@ -1173,7 +1173,9 @@ AgentEvent {
 > 子 CSD 仅允许 ProjectNode 的 `FileData`；缺失资源 / 帧 / plist 返回 `NOT_FOUND`，
 > 非法 slot 返回 `UNSUPPORTED`；相同绑定不产生修改）。
 > 结构编辑补充 `duplicate_nodes`（深拷贝子树为下一个同级，Name/Tag/ActionTag 唯一化；
-> 禁止复制场景根与祖先+后代同批；批量失败回退；返回新节点 ID 列表，便于继续编辑副本）。
+> 禁止复制场景根与祖先+后代同批；批量失败回退；返回新节点 ID 列表，便于继续编辑副本）
+> 与 `select_nodes`（修改编辑器选择，非撤销副作用；空数组清除选择；目标文档非活动标签时
+> 仍写入选择但提示画布未切换；相同选择为 no-op）。
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，
