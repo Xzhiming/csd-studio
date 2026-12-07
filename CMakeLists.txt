@@ -627,8 +627,9 @@ target_link_libraries(test_output_panel PRIVATE csd2csb_lib Qt6::Widgets)
 add_test(NAME test_output_panel COMMAND test_output_panel)
 set_tests_properties(test_output_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-# Every suite is assertion-based; keep asserts alive in all build types. Release would
+# Suites that use <cassert> must keep asserts alive in all build types. Release would
 # otherwise compile them out (NDEBUG) and ctest would pass without running any check.
+# Add every new assert-based suite here.
 set(CSDSTUDIO_TEST_TARGETS
     test_inspector_panel
     test_scene_viewport
@@ -648,6 +649,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_spine_system
     test_resource_panel
     test_timeline_track_view
+    test_workspace_controller
     test_agent_bridge
     test_agent_stream_parser
     test_agent_launcher
