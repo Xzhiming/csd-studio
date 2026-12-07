@@ -76,28 +76,14 @@ public:
     // active tab). Files that no longer exist are skipped.
     void restoreSessionDocuments();
 
-    // Debug/automation helpers (used by --smoke-select / --smoke-create)
-    bool selectNodeByName(const QString& nodeName);
-    bool createNodeForSmoke(const QString& ctype);
-    bool clickInspectorCheckboxForSmoke(const QString& textFragment);
-    bool setInspectorSkewForSmoke(double skewX, double skewY);
-    void openHierarchyContextMenuForSmoke();
-    void openHelpMenuForSmoke();
-    void applyLayoutPresetForSmoke(const QString& presetName);
-    void showTimelineForSmoke();
-    // Drops `ctype` at a viewport-local screen point exactly like a real drag would
-    // (commit=false only paints the dashed drop preview).
-    bool simulateWidgetDropForSmoke(const QString& ctype, double viewportX, double viewportY,
-                                    bool commit = true);
-    // Exports the active CSD/CSB into `dir` exactly like 文件 → 导出当前 CSB, including
-    // referenced resources. Used by --smoke-export-csb.
-    void exportCurrentCsbForSmoke(const QString& dir);
-
 protected:
     void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    // Drives --smoke-* runs through the same actions as a user.
+    friend class SmokeRunner;
+
     void setupMenusAndToolbar();
     void setupCenterWorkspace();
     void setupDockPanels();

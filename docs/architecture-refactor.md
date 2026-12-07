@@ -329,14 +329,15 @@ struct AgentToolContext {
   - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单/文本规则）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 26 个测试通过。
   - 已完成（依赖护栏）：`MainWindow` 的节点结构/资源/属性写入也改经 `NodeEditService`；`scripts/check_architecture.py` 检查 core 无 Qt、views 无 session 直写、transport 无领域类型、Agent 工具无 session 直写，并作为 ctest 运行。
 - 阶段 4（视图层拆分）：进行中。
-  - 已完成：`InspectorPanel`、`TimelinePanel`、`ResourcePanel` 已按职责拆分；`ResourcePanel` 的搜索/索引、悬停预览、文件操作已独立成文件；`TimelineTrackView` 按布局/绘制/输入拆成三个实现文件。
-  - 剩余：`SceneModel.cpp` 仍是下一批可拆对象；`MainWindow` 的 `--smoke-*` 入口尚未迁出。
+  - 已完成：`InspectorPanel`、`TimelinePanel`、`ResourcePanel` 已按职责拆分；`ResourcePanel` 的搜索/索引、悬停预览、文件操作已独立成文件；`TimelineTrackView` 按布局/绘制/输入拆成三个实现文件；`--smoke-*` 命令行入口与自动化动作迁到 `app/SmokeRunner`，`MainWindow` 不再暴露 smoke helper。
+  - 剩余：`SceneModel.cpp` 仍是下一批可拆对象。
 
 当前主要文件规模（阶段 1–3 完成后）：
 
 | 文件 | 行数 | 说明 |
 | --- | ---: | --- |
-| `src/app/MainWindow.cpp` + 4 个部分类实现 | 1479 + 2049 | 窗口壳；业务拆到节点/资源/工程/导出实现 |
+| `src/app/MainWindow.cpp` + 4 个部分类实现 | 1409 + 2048 | 窗口壳；业务拆到节点/资源/工程/导出实现 |
+| `src/app/main.cpp` + `SmokeRunner.cpp` | 104 + 364 | 启动装配 / `--smoke-*` 自动化 |
 | `src/app/panels/ResourcePanel*.cpp` | 837 + 317 + 353 + 149 | 骨架 / 搜索与索引 / 悬停预览 / 文件操作 |
 | `src/app/panels/InspectorPanel*.cpp` | 385 + 1245 + 1585 | 分发骨架 + 属性分区 + 控件专属分区 |
 | `src/app/panels/TimelinePanel*.cpp` | 621 + 273 + 832 + 171 | 骨架 / 播放 / 关键帧 / 片段 |

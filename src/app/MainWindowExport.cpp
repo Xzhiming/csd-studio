@@ -60,16 +60,6 @@
 
 namespace csdstudio::app {
 
-void MainWindow::exportCurrentCsbForSmoke(const QString& dir) {
-    const QString saved = exportCsbDir_;
-    const ExportFormat savedFmt = projectExportFormat_;
-    exportCsbDir_ = dir;
-    projectExportFormat_ = ExportFormat::Csb;
-    onExportCurrentCsb();
-    exportCsbDir_ = saved;
-    projectExportFormat_ = savedFmt;
-}
-
 void MainWindow::ensureReferencedAtlases(const QStringList& atlasPlists) {
     if (atlasPlists.isEmpty()) return;
     int generated = 0;

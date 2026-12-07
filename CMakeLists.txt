@@ -65,6 +65,8 @@ set(CMAKE_AUTOUIC ON)
 
 add_executable(CSDStudio
     src/app/main.cpp
+    src/app/SmokeRunner.h
+    src/app/SmokeRunner.cpp
     src/app/EditorDocument.h
     src/app/EditorDocument.cpp
     src/app/document/DocumentViewState.h
