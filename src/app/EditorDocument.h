@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "app/document/DocumentViewState.h"
 #include "core/scene/SceneModel.h"
 #include "csd2csb/CsdLinter.h"
 
@@ -30,13 +31,18 @@ public:
     csdstudio::core::CsdEditorSession& session() { return session_; }
     const csdstudio::core::CsdEditorSession& session() const { return session_; }
 
-    const std::vector<int>& selectedPath() const { return selectedPath_; }
-    bool hasSelection() const { return hasSelection_; }
+    DocumentViewState& viewState() { return view_; }
+    const DocumentViewState& viewState() const { return view_; }
+
+    const std::vector<int>& selectedPath() const { return view_.primaryPath(); }
+    bool hasSelection() const { return view_.hasSelection(); }
     void setSelection(const std::vector<int>& path);
     // Multi-node selection (canvas marquee / hierarchy extended selection).
     // The last path becomes the primary selection used by the inspector.
     void setSelectionPaths(const std::vector<std::vector<int>>& paths);
-    const std::vector<std::vector<int>>& selectionPaths() const { return selectionPaths_; }
+    const std::vector<std::vector<int>>& selectionPaths() const {
+        return view_.selectionPaths();
+    }
     bool isSelected(const std::vector<int>& path) const;
     void toggleSelected(const std::vector<int>& path);
     void addToSelection(const std::vector<int>& path);
@@ -54,22 +60,21 @@ public:
     void pruneNodeLocks();
 
     // Per-tab viewport camera state
-    double zoom() const { return zoom_; }
-    void setZoom(double z) { zoom_ = z; }
-    QPointF panOffset() const { return panOffset_; }
-    void setPanOffset(QPointF p) { panOffset_ = p; }
-    bool cameraInitialized() const { return cameraInitialized_; }
-    void setCameraInitialized(bool v) { cameraInitialized_ = v; }
+    double zoom() const { return view_.zoom(); }
+    void setZoom(double z) { view_.setZoom(z); }
+    QPointF panOffset() const { return view_.panOffset(); }
+    void setPanOffset(QPointF p) { view_.setPanOffset(p); }
+    bool cameraInitialized() const { return view_.cameraInitialized(); }
+    void setCameraInitialized(bool v) { view_.setCameraInitialized(v); }
 
     // Editor-only guide lines in world coordinates (never written into the .csd).
-    std::vector<double>& verticalGuides() { return verticalGuides_; }
-    const std::vector<double>& verticalGuides() const { return verticalGuides_; }
-    std::vector<double>& horizontalGuides() { return horizontalGuides_; }
-    const std::vector<double>& horizontalGuides() const { return horizontalGuides_; }
-    void clearGuides() {
-        verticalGuides_.clear();
-        horizontalGuides_.clear();
+    std::vector<double>& verticalGuides() { return view_.verticalGuides(); }
+    const std::vector<double>& verticalGuides() const { return view_.verticalGuides(); }
+    std::vector<double>& horizontalGuides() { return view_.horizontalGuides(); }
+    const std::vector<double>& horizontalGuides() const {
+        return view_.horizontalGuides();
     }
+    void clearGuides() { view_.clearGuides(); }
 
     // In-memory CsdLinter issues
     void runLint(const csd2csb::CsdLinter& linter);
@@ -82,17 +87,7 @@ private:
 
     const std::uint64_t stableId_ = nextStableId();
     csdstudio::core::CsdEditorSession session_;
-    bool hasSelection_ = false;
-    std::vector<int> selectedPath_;
-    std::vector<std::vector<int>> selectionPaths_;
-    std::set<std::string> lockedKeys_;
-
-    double zoom_ = 1.0;
-    QPointF panOffset_{0.0, 0.0};
-    bool cameraInitialized_ = false;
-
-    std::vector<double> verticalGuides_;
-    std::vector<double> horizontalGuides_;
+    DocumentViewState view_;
 
     std::vector<csd2csb::LintIssue> lintIssues_;
 };

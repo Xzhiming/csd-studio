@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <utility>
 
 namespace csdstudio::app {
 
@@ -18,9 +19,8 @@ bool EditorDocument::openFile(const QString& filePath, QString* errorOut) {
         if (errorOut) *errorOut = QString::fromStdString(err);
         return false;
     }
-    hasSelection_ = false;
-    selectedPath_.clear();
-    cameraInitialized_ = false;
+    view_.clearSelection();
+    view_.setCameraInitialized(false);
     return true;
 }
 
@@ -47,57 +47,37 @@ void EditorDocument::setSelection(const std::vector<int>& path) {
 }
 
 void EditorDocument::setSelectionPaths(const std::vector<std::vector<int>>& paths) {
-    selectionPaths_.clear();
+    std::vector<std::vector<int>> valid;
+    valid.reserve(paths.size());
     for (const auto& path : paths) {
         if (!session_.nodeAt(path)) continue;
-        if (isSelected(path)) continue;
-        selectionPaths_.push_back(path);
+        if (std::find(valid.begin(), valid.end(), path) != valid.end()) continue;
+        valid.push_back(path);
     }
-    if (selectionPaths_.empty()) {
-        hasSelection_ = false;
-        selectedPath_.clear();
-        return;
-    }
-    hasSelection_ = true;
-    selectedPath_ = selectionPaths_.back();
+    view_.setSelectionPaths(std::move(valid));
 }
 
 bool EditorDocument::isSelected(const std::vector<int>& path) const {
-    return std::find(selectionPaths_.begin(), selectionPaths_.end(), path) !=
-           selectionPaths_.end();
+    return view_.isSelected(path);
 }
 
 void EditorDocument::addToSelection(const std::vector<int>& path) {
-    if (!session_.nodeAt(path) || isSelected(path)) return;
-    selectionPaths_.push_back(path);
-    hasSelection_ = true;
-    selectedPath_ = path;
+    if (!session_.nodeAt(path)) return;
+    view_.addToSelection(path);
 }
 
 void EditorDocument::toggleSelected(const std::vector<int>& path) {
     if (!session_.nodeAt(path)) return;
-    auto it = std::find(selectionPaths_.begin(), selectionPaths_.end(), path);
-    if (it != selectionPaths_.end()) {
-        selectionPaths_.erase(it);
-        if (selectionPaths_.empty()) {
-            clearSelection();
-        } else {
-            selectedPath_ = selectionPaths_.back();
-        }
-        return;
-    }
-    addToSelection(path);
+    view_.toggleSelected(path);
 }
 
 void EditorDocument::clearSelection() {
-    hasSelection_ = false;
-    selectedPath_.clear();
-    selectionPaths_.clear();
+    view_.clearSelection();
 }
 
 const csdstudio::core::SceneNode* EditorDocument::selectedNode() const {
-    if (!hasSelection_) return nullptr;
-    return session_.nodeAt(selectedPath_);
+    if (!view_.hasSelection()) return nullptr;
+    return session_.nodeAt(view_.primaryPath());
 }
 
 std::string EditorDocument::pathToKey(const std::vector<int>& p) {
@@ -121,13 +101,11 @@ std::string EditorDocument::lockKeyFor(const std::vector<int>& path) const {
 }
 
 bool EditorDocument::isNodeLocked(const std::vector<int>& path) const {
-    return lockedKeys_.find(lockKeyFor(path)) != lockedKeys_.end();
+    return view_.isLocked(lockKeyFor(path));
 }
 
 void EditorDocument::setNodeLocked(const std::vector<int>& path, bool locked) {
-    const std::string k = lockKeyFor(path);
-    if (locked) lockedKeys_.insert(k);
-    else lockedKeys_.erase(k);
+    view_.setLocked(lockKeyFor(path), locked);
 }
 
 void EditorDocument::pruneNodeLocks() {
@@ -142,14 +120,16 @@ void EditorDocument::pruneNodeLocks() {
             if (child) stack.push_back(child.get());
         }
     }
-    for (auto it = lockedKeys_.begin(); it != lockedKeys_.end();) {
+    std::set<std::string> keys = view_.lockedKeys();
+    for (auto it = keys.begin(); it != keys.end();) {
         const bool isTagKey = it->rfind("t:", 0) == 0;
         if (!isTagKey || liveTags.find(*it) == liveTags.end()) {
-            it = lockedKeys_.erase(it);
+            it = keys.erase(it);
         } else {
             ++it;
         }
     }
+    view_.replaceLockedKeys(std::move(keys));
 }
 
 void EditorDocument::runLint(const csd2csb::CsdLinter& linter) {

@@ -66,6 +66,8 @@ add_executable(CSDStudio
     src/app/main.cpp
     src/app/EditorDocument.h
     src/app/EditorDocument.cpp
+    src/app/document/DocumentViewState.h
+    src/app/document/DocumentViewState.cpp
     src/app/CsdFileType.h
     src/app/CsdFileType.cpp
     src/app/DragDrop.h
@@ -393,6 +395,8 @@ add_test(NAME test_project_settings COMMAND test_project_settings)
 add_executable(test_inspector_panel
     tests/test_inspector_panel.cpp
     src/app/EditorDocument.cpp
+    src/app/document/DocumentViewState.h
+    src/app/document/DocumentViewState.cpp
     src/app/panels/InspectorPanel.cpp
     src/app/Scale9EditorDialog.cpp
     src/app/atlas/AtlasSourceIndex.cpp
@@ -410,6 +414,8 @@ set_tests_properties(test_inspector_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFOR
 add_executable(test_scene_viewport
     tests/test_scene_viewport.cpp
     src/app/EditorDocument.cpp
+    src/app/document/DocumentViewState.h
+    src/app/document/DocumentViewState.cpp
     src/app/viewport/SceneViewport.cpp
     src/renderer/AssetCache.cpp
     src/renderer/PlistAtlas.cpp
@@ -424,6 +430,8 @@ set_tests_properties(test_scene_viewport PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM
 add_executable(test_hierarchy_panel
     tests/test_hierarchy_panel.cpp
     src/app/EditorDocument.cpp
+    src/app/document/DocumentViewState.h
+    src/app/document/DocumentViewState.cpp
     src/app/panels/HierarchyPanel.cpp
 )
 target_include_directories(test_hierarchy_panel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -434,6 +442,8 @@ set_tests_properties(test_hierarchy_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFOR
 add_executable(test_workspace_controller
     tests/test_workspace_controller.cpp
     src/app/EditorDocument.cpp
+    src/app/document/DocumentViewState.h
+    src/app/document/DocumentViewState.cpp
     src/app/workspace/WorkspaceController.h
     src/app/workspace/WorkspaceController.cpp
 )
@@ -445,6 +455,8 @@ set_tests_properties(test_workspace_controller PROPERTIES ENVIRONMENT "QT_QPA_PL
 add_executable(test_agent_bridge
     tests/test_agent_bridge.cpp
     src/app/EditorDocument.cpp
+    src/app/document/DocumentViewState.h
+    src/app/document/DocumentViewState.cpp
     src/app/agent/AgentTypes.h
     src/app/agent/AgentTypes.cpp
     src/app/agent/AgentHost.h
