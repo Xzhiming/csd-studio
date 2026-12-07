@@ -55,10 +55,6 @@ QString normalizedFilePath(const QString& path) {
     return canonical.isEmpty() ? QDir::cleanPath(QFileInfo(path).absoluteFilePath()) : canonical;
 }
 
-bool isAtlasPlistPath(const QString& path) {
-    return path.endsWith(QLatin1String(".plist"), Qt::CaseInsensitive);
-}
-
 // File icon with a solid "A" corner badge. The previous tiny orange dot disappeared
 // into busy artwork; a filled badge with a contrasting glyph stays readable at 16 px.
 QIcon iconWithAtlasBadge(const QIcon& base) {
@@ -160,12 +156,6 @@ QIcon csiThumbnail() {
 
 // Frame rows under an expanded .plist: a teal "F" keeps single frames visually
 // distinct from loose image files while still reading as an image asset.
-QIcon frameThumbnail() {
-    static const QIcon icon =
-        letterBadgeThumbnail(QStringLiteral("F"), QColor(86, 184, 154));
-    return icon;
-}
-
 constexpr int kResourceThumbnailSide = 16;
 
 bool isPreviewImageFile(const QString& path) {
@@ -458,8 +448,6 @@ private:
 };
 
 } // namespace
-
-using renderer::PlistFrame;
 
 // Proxy above the sorted filesystem model that exposes one child row per frame
 // for every TexturePacker/Cocos `.plist` atlas. Cocos Studio shows these loose
@@ -959,8 +947,12 @@ void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
     if (currentPath.isEmpty() || !QFileInfo::exists(currentPath)) return;
     const QModelIndex modelIdx = viewIndexForPath(currentPath);
     if (!modelIdx.isValid()) return;
+    // Programmatic restore must not invalidate the pending scroll anchor; the
+    // scrollbar change it triggers is not a user scroll.
+    applyingScroll_ = true;
     treeView_->setCurrentIndex(modelIdx);
     treeView_->scrollTo(modelIdx);
+    applyingScroll_ = false;
 }
 
 void ResourcePanel::captureScrollState() {
