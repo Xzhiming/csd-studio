@@ -26,6 +26,7 @@
 #include "app/PathUtils.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
+#include "app/agent/AgentSkills.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
 #include "core/scene/SceneModel.h"
@@ -1102,6 +1103,113 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                    static_cast<qint64>(document->session().revision()));
                 result.data.insert(QStringLiteral("deviceId"), deviceId);
                 result.data.insert(QStringLiteral("bounds"), results);
+                return result;
+            });
+    }
+
+    // Built-in Skill index and full text. Skills are versioned data, verified
+    // against the manifest hash before their content is exposed.
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("name"),
+            stringProp(QStringLiteral("Optional skill name to list one entry.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("list_skills"), QStringLiteral("列出内置 Skill"),
+                QStringLiteral("List built-in skills with description, required tools "
+                               "and manifest verification state."),
+                {ToolEffect::ProjectRead}, QStringLiteral("skill"),
+                objectSchema(properties, QStringList())),
+            [](const QJsonObject& arguments, const ToolContext&) {
+                AgentSkillLibrary& library = AgentSkillLibrary::instance();
+                if (!library.loaded()) library.refresh();
+                const QString requested =
+                    arguments.value(QStringLiteral("name")).toString().trimmed();
+
+                QJsonArray entries;
+                bool foundRequested = requested.isEmpty();
+                for (const AgentSkill& skill : library.skills()) {
+                    if (!requested.isEmpty() && skill.name != requested) continue;
+                    foundRequested = true;
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("name"), skill.name);
+                    entry.insert(QStringLiteral("description"), skill.description);
+                    entry.insert(QStringLiteral("revision"), skill.revision);
+                    entry.insert(QStringLiteral("sha256"), skill.sha256);
+                    entry.insert(QStringLiteral("tools"),
+                                 QJsonArray::fromStringList(skill.tools));
+                    entry.insert(QStringLiteral("requires"),
+                                 QJsonArray::fromStringList(skill.requires));
+                    entry.insert(QStringLiteral("available"), skill.available);
+                    if (!skill.available) {
+                        entry.insert(QStringLiteral("reason"), skill.unavailableReason);
+                    }
+                    entries.append(entry);
+                }
+                if (!foundRequested) {
+                    return ToolResult::failure(
+                        QStringLiteral("NOT_FOUND"),
+                        QStringLiteral("未知 Skill：%1").arg(requested));
+                }
+
+                ToolResult result;
+                result.summary =
+                    requested.isEmpty()
+                        ? QStringLiteral("已读取 %1 个内置 Skill。").arg(entries.size())
+                        : QStringLiteral("已读取 Skill %1。").arg(requested);
+                if (library.sourceDir().isEmpty()) {
+                    result.warnings.append(
+                        QStringLiteral("未找到 packaging/agent/skills/manifest.json。"));
+                }
+                result.data.insert(QStringLiteral("skills"), entries);
+                result.data.insert(QStringLiteral("sourceDir"), library.sourceDir());
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties;
+        properties.insert(QStringLiteral("name"),
+                          stringProp(QStringLiteral("Skill name from list_skills.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("read_skill"), QStringLiteral("读取 Skill 正文"),
+                QStringLiteral("Read a built-in skill's full SKILL.md. Refused when the "
+                               "manifest hash does not match."),
+                {ToolEffect::ProjectRead}, QStringLiteral("skill"),
+                objectSchema(properties, {QStringLiteral("name")})),
+            [](const QJsonObject& arguments, const ToolContext&) {
+                AgentSkillLibrary& library = AgentSkillLibrary::instance();
+                if (!library.loaded()) library.refresh();
+                const QString name =
+                    arguments.value(QStringLiteral("name")).toString().trimmed();
+                if (name.isEmpty()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("缺少 name。"));
+                }
+                const AgentSkill* skill = library.find(name);
+                if (!skill) {
+                    return ToolResult::failure(
+                        QStringLiteral("NOT_FOUND"),
+                        QStringLiteral("未知 Skill：%1").arg(name),
+                        QStringLiteral("先调用 list_skills 获取可用列表。"));
+                }
+                if (!skill->available) {
+                    return ToolResult::failure(
+                        QStringLiteral("UNSUPPORTED"),
+                        QStringLiteral("Skill %1 未通过清单校验：%2")
+                            .arg(name, skill->unavailableReason));
+                }
+
+                ToolResult result;
+                result.summary = QStringLiteral("已读取 Skill %1。").arg(name);
+                result.data.insert(QStringLiteral("name"), skill->name);
+                result.data.insert(QStringLiteral("description"), skill->description);
+                result.data.insert(QStringLiteral("revision"), skill->revision);
+                result.data.insert(QStringLiteral("sha256"), skill->sha256);
+                result.data.insert(QStringLiteral("content"),
+                                   QString::fromUtf8(skill->content));
                 return result;
             });
     }

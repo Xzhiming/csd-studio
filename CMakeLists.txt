@@ -166,6 +166,8 @@ add_executable(CSDStudio
 
     src/app/agent/AgentToolsDocument.cpp
     src/app/agent/AgentToolsTurn.cpp
+    src/app/agent/AgentSkills.h
+    src/app/agent/AgentSkills.cpp
     src/app/agent/LiveContext.h
     src/app/agent/LiveContext.cpp
     src/app/agent/AgentStreamParser.h
@@ -235,6 +237,17 @@ target_compile_definitions(CSDStudio PRIVATE
 # Application icon: embedded as a Qt resource so the window/taskbar icon works on
 # Windows and Linux (macOS uses the .icns in the .app bundle).
 target_sources(CSDStudio PRIVATE packaging/appicon.qrc)
+
+# Built-in agent skills ship next to the executable so a deployed build does not
+# depend on the source tree. In development the loader also falls back to
+# packaging/agent/skills, but the copy keeps the packaged layout identical.
+add_custom_command(TARGET CSDStudio POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/packaging/agent/skills"
+            "$<TARGET_FILE_DIR:CSDStudio>/agent/skills"
+    COMMENT "Copying built-in agent skills"
+    VERBATIM
+)
 
 if(WIN32)
     # Version info + Explorer icon for CSDStudio.exe. The .ico is copied next to
@@ -583,6 +596,8 @@ add_executable(test_agent_bridge
 
     src/app/agent/AgentToolsDocument.cpp
     src/app/agent/AgentToolsTurn.cpp
+    src/app/agent/AgentSkills.h
+    src/app/agent/AgentSkills.cpp
     src/app/services/NodeEditService.cpp
     src/app/atlas/AtlasSourceIndex.cpp
     src/renderer/PlistAtlas.cpp

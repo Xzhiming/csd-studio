@@ -1,4 +1,5 @@
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -24,6 +25,7 @@
 #include "app/EditorDocument.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
+#include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTypes.h"
 #include "app/agent/LiveContext.h"
 
@@ -534,6 +536,12 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("name"))
                    .toString() == QStringLiteral("csdstudio"));
+        // The built-in skill index is injected into initialize instructions so
+        // the client knows which skills it can read without tools/list.
+        const QString instructions =
+            result.value(QStringLiteral("instructions")).toString();
+        assert(instructions.contains(QStringLiteral("Built-in skills")));
+        assert(instructions.contains(QStringLiteral("csd-ui-composition")));
     }
 
     // An authenticated notification after initialize is acknowledged with 202
@@ -582,7 +590,7 @@ int main(int argc, char** argv) {
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
 
-        // P0 acceptance: exactly the 16 read tools, nothing that writes or
+        // P0 acceptance: exactly the 18 read tools, nothing that writes or
         // reaches the shell/filesystem.
         const QSet<QString> expected = {
             QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
@@ -592,8 +600,134 @@ int main(int argc, char** argv) {
             QStringLiteral("get_resources"),    QStringLiteral("get_lint_issues"),
             QStringLiteral("get_atlas_frames"), QStringLiteral("get_timeline"),
             QStringLiteral("run_lint"),         QStringLiteral("get_preview_state"),
-            QStringLiteral("get_layout_bounds"), QStringLiteral("capture_viewport")};
+            QStringLiteral("get_layout_bounds"), QStringLiteral("capture_viewport"),
+            QStringLiteral("list_skills"),      QStringLiteral("read_skill")};
         assert(names == expected);
+    }
+
+    // Built-in skills: index, full text, and hash verification.
+    {
+        auto callRead = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, turn.token.toLatin1(), sessionId, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        const QJsonObject listed = callRead(QStringLiteral("list_skills"), QJsonObject());
+        assert(listed.value(QStringLiteral("ok")).toBool());
+        const QJsonArray skills = listed.value(QStringLiteral("data"))
+                                      .toObject()
+                                      .value(QStringLiteral("skills"))
+                                      .toArray();
+        assert(skills.size() == 6);
+        assert(!listed.value(QStringLiteral("data"))
+                    .toObject()
+                    .value(QStringLiteral("sourceDir"))
+                    .toString()
+                    .isEmpty());
+        bool sawTimeline = false;
+        for (const QJsonValue& value : skills) {
+            const QJsonObject skill = value.toObject();
+            assert(skill.value(QStringLiteral("available")).toBool());
+            assert(!skill.value(QStringLiteral("sha256")).toString().isEmpty());
+            assert(!skill.value(QStringLiteral("tools")).toArray().isEmpty());
+            if (skill.value(QStringLiteral("name")).toString() ==
+                QStringLiteral("csd-timeline")) {
+                sawTimeline = true;
+                assert(skill.value(QStringLiteral("revision")).toInt() == 1);
+            }
+        }
+        assert(sawTimeline);
+
+        QJsonObject filter;
+        filter.insert(QStringLiteral("name"), QStringLiteral("csd-timeline"));
+        const QJsonObject filtered = callRead(QStringLiteral("list_skills"), filter);
+        assert(filtered.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("skills"))
+                   .toArray()
+                   .size() == 1);
+
+        QJsonObject unknownFilter;
+        unknownFilter.insert(QStringLiteral("name"), QStringLiteral("nope"));
+        const QJsonObject missing = callRead(QStringLiteral("list_skills"), unknownFilter);
+        assert(!missing.value(QStringLiteral("ok")).toBool());
+        assert(missing.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("NOT_FOUND"));
+
+        QJsonObject readArgs;
+        readArgs.insert(QStringLiteral("name"), QStringLiteral("csd-timeline"));
+        const QJsonObject readResult = callRead(QStringLiteral("read_skill"), readArgs);
+        assert(readResult.value(QStringLiteral("ok")).toBool());
+        const QJsonObject readData =
+            readResult.value(QStringLiteral("data")).toObject();
+        assert(readData.value(QStringLiteral("revision")).toInt() == 1);
+        assert(readData.value(QStringLiteral("content"))
+                   .toString()
+                   .contains(QStringLiteral("ActionTag")));
+
+        const QJsonObject noName = callRead(QStringLiteral("read_skill"), QJsonObject());
+        assert(noName.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        // Point the library at a temporary manifest to prove that a changed
+        // SKILL.md is rejected instead of silently trusted.
+        QTemporaryDir skillDir;
+        assert(skillDir.isValid());
+        const QString skillRoot = skillDir.path();
+        assert(QDir().mkpath(skillRoot + QStringLiteral("/demo")));
+        const QByteArray content = "# Demo\n\nhello\n";
+        writeFile(skillRoot + QStringLiteral("/demo/SKILL.md"), content);
+        const QByteArray hash = QCryptographicHash::hash(content, QCryptographicHash::Sha256)
+                                    .toHex();
+        QJsonObject manifest;
+        QJsonArray entries;
+        QJsonObject entry;
+        entry.insert(QStringLiteral("name"), QStringLiteral("demo"));
+        entry.insert(QStringLiteral("description"), QStringLiteral("Demo skill."));
+        entry.insert(QStringLiteral("revision"), 2);
+        entry.insert(QStringLiteral("sha256"), QString::fromLatin1(hash));
+        entry.insert(QStringLiteral("tools"), QJsonArray{QStringLiteral("get_node")});
+        entry.insert(QStringLiteral("requires"), QJsonArray{QStringLiteral("ProjectRead")});
+        entries.append(entry);
+        manifest.insert(QStringLiteral("skills"), entries);
+        writeFile(skillRoot + QStringLiteral("/manifest.json"),
+                  QJsonDocument(manifest).toJson());
+
+        const QByteArray previousDir = qgetenv("CSDSTUDIO_SKILLS_DIR");
+        qputenv("CSDSTUDIO_SKILLS_DIR", skillRoot.toUtf8());
+        AgentSkillLibrary& library = AgentSkillLibrary::instance();
+        library.refresh();
+        const AgentSkill* demo = library.find(QStringLiteral("demo"));
+        assert(demo != nullptr);
+        assert(demo->available);
+
+        writeFile(skillRoot + QStringLiteral("/demo/SKILL.md"),
+                  QByteArray("# Demo\n\ntampered\n"));
+        library.refresh();
+        demo = library.find(QStringLiteral("demo"));
+        assert(demo != nullptr);
+        assert(!demo->available);
+
+        QJsonObject tamperedArgs;
+        tamperedArgs.insert(QStringLiteral("name"), QStringLiteral("demo"));
+        const QJsonObject tampered = callRead(QStringLiteral("read_skill"), tamperedArgs);
+        assert(!tampered.value(QStringLiteral("ok")).toBool());
+        assert(tampered.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("UNSUPPORTED"));
+
+        if (previousDir.isEmpty()) {
+            qunsetenv("CSDSTUDIO_SKILLS_DIR");
+        } else {
+            qputenv("CSDSTUDIO_SKILLS_DIR", previousDir);
+        }
+        library.refresh();
     }
 
     // get_layout_bounds: device forwarding, requested nodes, and validation.

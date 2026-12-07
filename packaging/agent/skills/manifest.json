@@ -1,0 +1,100 @@
+{
+  "revision": 1,
+  "skills": [
+    {
+      "name": "csd-ui-composition",
+      "revision": 1,
+      "sha256": "e1b7e5be03801b677131fd526e93a3d891f359fd44374f5b848827e989763def",
+      "description": "Build and adjust Cocos Studio UI hierarchy, coordinates, anchors, percent layout, margins and alignment without breaking runtime layout.",
+      "tools": [
+        "get_hierarchy",
+        "get_node",
+        "get_nodes",
+        "find_nodes",
+        "create_node",
+        "set_node_transform",
+        "set_layout",
+        "align_nodes",
+        "distribute_nodes",
+        "rename_node",
+        "select_nodes",
+        "get_layout_bounds"
+      ],
+      "requires": ["ProjectRead", "DocumentRead", "SceneWrite"]
+    },
+    {
+      "name": "csd-text-and-fonts",
+      "revision": 1,
+      "sha256": "2a69e33d7ac8e3365a8fbd88893da60bc89a921594dd63045cd16f982bfeee6f",
+      "description": "Choose and configure Cocos Studio text widgets, fonts, alignment, outline and shadow correctly across Text, TextField, BMFont and TextAtlas.",
+      "tools": [
+        "get_node",
+        "get_resources",
+        "set_node_text",
+        "set_node_resource",
+        "set_node_color",
+        "set_node_alpha"
+      ],
+      "requires": ["ProjectRead", "NodePropertyWrite"]
+    },
+    {
+      "name": "csd-atlas-and-resources",
+      "revision": 1,
+      "sha256": "17ff6c3d6a43992880a6303ef81cb6f14bb7a4f1e8a762f7ec068bab2e280dcd",
+      "description": "Bind images, .csi atlases and sub-frames to Cocos Studio nodes without breaking resource references, using read-before-write checks.",
+      "tools": [
+        "get_resources",
+        "get_atlas_frames",
+        "get_node",
+        "set_node_resource",
+        "get_lint_issues",
+        "run_lint"
+      ],
+      "requires": ["ProjectRead", "NodePropertyWrite"]
+    },
+    {
+      "name": "csd-timeline",
+      "revision": 1,
+      "sha256": "17a04fe3b9019de3e5214dac7ccee1b12aa28a80ddae0ae425a73dad0c010a64",
+      "description": "Author Cocos Studio animations safely: ActionTag binding, property tracks, key frames, tween/easing, FrameEvent markers and clip ranges.",
+      "tools": [
+        "get_timeline",
+        "set_timeline_keyframes",
+        "set_animation_events",
+        "set_animation_clip",
+        "get_node"
+      ],
+      "requires": ["DocumentRead", "SceneWrite"]
+    },
+    {
+      "name": "csd-export-and-diagnostics",
+      "revision": 1,
+      "sha256": "f268018317e8683fa70aeed0c239798ddabb9e0a99d0853e28ed2065e7746c68",
+      "description": "Save, lint and export Cocos Studio documents to CSB or JSON with correct preconditions and actionable diagnostics.",
+      "tools": [
+        "get_editor_state",
+        "get_documents",
+        "save_document",
+        "run_lint",
+        "get_lint_issues",
+        "export_document"
+      ],
+      "requires": ["DocumentRead", "DocumentSave", "ExportWrite"]
+    },
+    {
+      "name": "csd-preview-verification",
+      "revision": 1,
+      "sha256": "6ad22e2d1d7b978a2424a0ebd2f6e3cf3ecdab18ecb8f178bfecbf3d9432f2ac",
+      "description": "Verify layout changes against preview devices and viewport captures before claiming a UI task is done.",
+      "tools": [
+        "get_preview_state",
+        "get_layout_bounds",
+        "capture_viewport",
+        "get_node",
+        "get_hierarchy",
+        "get_editor_state"
+      ],
+      "requires": ["DocumentRead", "ViewCapture"]
+    }
+  ]
+}

@@ -20,6 +20,7 @@
 
 #include "app/EditorDocument.h"
 #include "app/agent/AgentHost.h"
+#include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTools.h"
 #include "core/scene/SceneModel.h"
 
@@ -290,13 +291,15 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
         result.insert(QStringLiteral("protocolVersion"), chosen);
         result.insert(QStringLiteral("capabilities"), capabilities);
         result.insert(QStringLiteral("serverInfo"), serverInfo);
-        result.insert(
-            QStringLiteral("instructions"),
+        QString instructions =
             QStringLiteral(
-                "CSD Studio read-only MCP server. Use tools/list to discover the "
-                "available read tools. All scene coordinates are Cocos Studio "
-                "coordinates (Y up). There is no shell or file access; write tools "
-                "are not exposed in this profile."));
+                "CSD Studio MCP server. Use tools/list to discover the tools available "
+                "in the current profile. All scene coordinates are Cocos Studio "
+                "coordinates (Y up). There is no shell or file access; only registered "
+                "tools may be used.");
+        const QString skills = skillIndexText();
+        if (!skills.isEmpty()) instructions += QStringLiteral("\n\n") + skills;
+        result.insert(QStringLiteral("instructions"), instructions);
         return sendRpc(200, rpcResult(id, result),
                        {{QStringLiteral("Mcp-Session-Id"), turn->sessionId}});
     }

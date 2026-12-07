@@ -82,7 +82,7 @@ Creator 扩展宿主
   ├─ 内置 Cocos Runtime（127.0.0.1 HTTP MCP Server）
   │    └─ 场景/节点/组件/资源/Preview/截图/日志 语义工具
   ├─ Local Tools（图片编辑等进程内能力，复用同一代理）
-  └─ Built-in Skills（SKILL.md + capabilities-manifest.json 哈希校验）
+  └─ Built-in Skills（SKILL.md + manifest.json 哈希校验）
 ```
 
 ### 3.2 值得借鉴的设计
@@ -1211,7 +1211,7 @@ P2 遗留工具补齐（12-07）：
 - `get_layout_bounds`：只读工具，复用适配预览的确定性布局（percent/edge/stretch），
   返回节点在指定设备下的世界坐标包围盒；`deviceId` 缺失/无效回退设计尺寸。
 
-只读工具总数为 16（新增 `get_layout_bounds`）。
+只读工具总数为 18（新增 `get_layout_bounds`、`list_skills`、`read_skill`）。
 
 P2 时间轴工具（12-07）：
 
@@ -1230,6 +1230,17 @@ P2 文档保存与导出（12-07）：
   越出工程根；导出后按需生成图集并同步自定义导出根的资源。
 - 已知限制：保存前尚未校验磁盘 `diskHash`，外部修改暂不会被拒绝（后续补
   `EXTERNAL_CHANGE`）。
+
+P2 Skill 体系（12-07）：
+
+- `packaging/agent/skills/manifest.json` + `<name>/SKILL.md`，含 6 个首批 Skill：
+  `csd-ui-composition`、`csd-text-and-fonts`、`csd-atlas-and-resources`、
+  `csd-timeline`、`csd-export-and-diagnostics`、`csd-preview-verification`。
+- `AgentSkillLibrary` 按 `CSDSTUDIO_SKILLS_DIR`、app bundle `Resources/agent/skills`、
+  开发态源目录的顺序发现清单；启动时用 manifest 的 `sha256` 校验正文，未匹配的
+  Skill 标记为不可用并拒绝 `read_skill`。
+- `initialize.instructions` 注入 Skill 索引（名称 + 描述 + 可用性）；`list_skills` /
+  `read_skill` 提供按需读取，避免把全文塞进 system prompt。
 
 验收：
 
