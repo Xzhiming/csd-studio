@@ -1285,6 +1285,33 @@ bool MainWindow::setAgentTimelinePlaying(bool playing, QString* errorOut,
     return true;
 }
 
+bool MainWindow::resolveAgentSpriteSize(const QString& path, const QString& plist,
+                                        QSize* sizeOut, QString* errorOut,
+                                        QString* errorCodeOut) {
+    auto fail = [&](const char* code, const QString& message) {
+        if (errorCodeOut) *errorCodeOut = QString::fromLatin1(code);
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+    if (!sizeOut) return fail("INTERNAL", QStringLiteral("缺少输出尺寸。"));
+    if (path.isEmpty()) {
+        return fail("NOT_FOUND", QStringLiteral("节点没有图片资源。"));
+    }
+    if (!assetCache_) {
+        return fail("UNSUPPORTED", QStringLiteral("资源缓存不可用。"));
+    }
+    core::ResourceSpec spec;
+    spec.type = plist.isEmpty() ? "Normal" : "MarkedSubImage";
+    spec.path = path.toStdString();
+    spec.plist = plist.toStdString();
+    const QImage image = assetCache_->getSpriteImage(spec);
+    if (image.isNull()) {
+        return fail("NOT_FOUND", QStringLiteral("无法读取图片：%1").arg(path));
+    }
+    *sizeOut = image.size();
+    return true;
+}
+
 void MainWindow::restoreSessionDocuments() {
     if (QCoreApplication::instance() &&
         QCoreApplication::instance()->property("csdstudioSmoke").toBool()) {

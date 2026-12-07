@@ -293,6 +293,20 @@ public:
         return true;
     }
 
+    bool resolveSpriteSize(const QString& path, const QString& plist, QSize* sizeOut,
+                           QString* errorOut,
+                           QString* errorCodeOut = nullptr) override {
+        lastSpritePath = path;
+        lastSpritePlist = plist;
+        if (path == QLatin1String("missing.png")) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("NOT_FOUND");
+            if (errorOut) *errorOut = QStringLiteral("无法读取图片。");
+            return false;
+        }
+        if (sizeOut) *sizeOut = QSize(100, 50);
+        return true;
+    }
+
     bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
                         const QString& outDir, QString* outPath,
                         QString* errorOut) override {
@@ -322,6 +336,8 @@ public:
     int lastVerifyLimit = 0;
     int lastTimelineFrame = 0;
     bool lastTimelinePlaying = false;
+    QString lastSpritePath;
+    QString lastSpritePlist;
     QString lastExportDocId;
     QString lastExportFormat;
     bool lastExportSaveFirst = false;
@@ -1473,6 +1489,7 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("save_document")));
         assert(names.contains(QStringLiteral("open_document")));
         assert(names.contains(QStringLiteral("set_preview_device")));
+        assert(names.contains(QStringLiteral("set_scale9")));
         assert(names.contains(QStringLiteral("set_timeline_frame")));
         assert(names.contains(QStringLiteral("play_timeline")));
         assert(!names.contains(QStringLiteral("export_document")));
@@ -3655,6 +3672,68 @@ int main(int argc, char** argv) {
             assert(currentRevision() == before);
         }
 
+        // set_scale9 resolves the texture through the host and validates insets.
+        {
+            QJsonObject missingNode;
+            missingNode.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callResource(QStringLiteral("set_scale9"), missingNode)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject noImage;
+            noImage.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1002"));
+            noImage.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callResource(QStringLiteral("set_scale9"), noImage)) ==
+                   QStringLiteral("NOT_FOUND"));
+
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), buttonId);
+            arguments.insert(QStringLiteral("left"), 10);
+            arguments.insert(QStringLiteral("right"), 10);
+            arguments.insert(QStringLiteral("top"), 5);
+            arguments.insert(QStringLiteral("bottom"), 5);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callResource(QStringLiteral("set_scale9"),
+                                                        arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(host.lastSpritePath == QStringLiteral("icon.png"));
+            assert(host.lastSpritePlist == QStringLiteral("images/atlas.plist"));
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("ResButton");
+            assert(node != nullptr);
+            assert(node->scale9Enabled);
+            assert(node->leftEdge == 10 && node->rightEdge == 10);
+            assert(node->topEdge == 5 && node->bottomEdge == 5);
+            assert(node->scale9Width == 80.0f && node->scale9Height == 40.0f);
+
+            const qint64 before = currentRevision();
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject repeated = callResource(QStringLiteral("set_scale9"),
+                                                      arguments);
+            assert(repeated.value(QStringLiteral("ok")).toBool());
+            assert(!repeated.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+
+            QJsonObject tooWide = arguments;
+            tooWide.insert(QStringLiteral("left"), 60);
+            tooWide.insert(QStringLiteral("right"), 60);
+            tooWide.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callResource(QStringLiteral("set_scale9"), tooWide)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject disable;
+            disable.insert(QStringLiteral("nodeId"), buttonId);
+            disable.insert(QStringLiteral("enabled"), false);
+            disable.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject disabled = callResource(QStringLiteral("set_scale9"), disable);
+            assert(disabled.value(QStringLiteral("ok")).toBool());
+            node = host.document.session().findByName("ResButton");
+            assert(node != nullptr);
+            assert(!node->scale9Enabled);
+        }
+
         // An omitted path clears the slot; clearing twice is a no-op.
         {
             QJsonObject arguments;
@@ -3682,13 +3761,14 @@ int main(int argc, char** argv) {
             assert(currentRevision() == before);
         }
 
-        // Only the three successful writes are recorded, in order.
+        // Only the successful writes are recorded, in order.
         {
             const AgentBridge::TurnReview review = bridge.turnReview(resourceTurn.turnId);
-            assert(review.nodeChanges.size() == 4);
+            assert(review.nodeChanges.size() == 6);
             const QStringList expectedActions = {
                 QStringLiteral("create_node"), QStringLiteral("set_node_resource"),
-                QStringLiteral("set_node_resource"), QStringLiteral("set_node_resource")};
+                QStringLiteral("set_node_resource"), QStringLiteral("set_scale9"),
+                QStringLiteral("set_scale9"), QStringLiteral("set_node_resource")};
             for (int i = 0; i < expectedActions.size(); ++i) {
                 assert(review.nodeChanges.at(i)
                            .toObject()

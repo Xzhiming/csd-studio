@@ -136,6 +136,19 @@ public:
         return false;
     }
 
+    // Resolves a sprite reference (loose image or atlas frame) to its decoded
+    // pixel size. Used by set_scale9 to validate insets against the source texture.
+    virtual bool resolveSpriteSize(const QString& path, const QString& plist,
+                                   QSize* sizeOut, QString* errorOut,
+                                   QString* errorCodeOut = nullptr) {
+        Q_UNUSED(path);
+        Q_UNUSED(plist);
+        Q_UNUSED(sizeOut);
+        Q_UNUSED(errorCodeOut);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主无法解析图片尺寸。");
+        return false;
+    }
+
     // Switches the adaptive preview device. Not an undoable document change.
     virtual bool setPreviewDevice(const QString& deviceId, QString* errorOut) {
         Q_UNUSED(deviceId);

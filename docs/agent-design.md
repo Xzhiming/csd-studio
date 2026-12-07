@@ -1277,6 +1277,16 @@ P2 时间轴预览控制（12-07）：
   （已在末尾则回到起点），`false` 暂停；同样不修改文档。两者结果都附带最新
   `previewState()`（`timelineFrame` / `timelinePlaying`）。
 
+P2 set_scale9（12-07）：
+
+- Edit 档位，`SceneWrite` + `NodePropertyWrite`。先经宿主 `resolveSpriteSize` 解析
+  散图/图集帧的真实像素尺寸，再校验 `left+right < 宽` 与 `top+bottom < 高`；越界
+  返回 `INVALID_ARGS`，无可用图片返回 `NOT_FOUND`。
+- Button 取 `NormalFileData`（空时回退 `PressedFileData`），其余节点取 `FileData`。
+  写入 `Scale9Enable`、`LeftEage`/`RightEage`/`TopEage`/`BottomEage`、
+  `Scale9OriginX/Y`、`Scale9Width/Height`，与检视器保持一致；同值 no-op，写入失败
+  回退本轮已应用属性。`enabled=false` 仅关闭开关并保留原有边距。
+
 验收：
 
 - 自然语言完成“新建按钮并设置位置/文本/资源”。

@@ -47,6 +47,9 @@ public:
     bool verifyWorkspaceResources(const QStringList& docIds, const QString& dir, int limit,
                                   WorkspaceResourceScan* out, QString* errorOut,
                                   QString* errorCodeOut = nullptr) override;
+    bool resolveSpriteSize(const QString& path, const QString& plist,
+                           QSize* sizeOut, QString* errorOut,
+                           QString* errorCodeOut = nullptr) override;
     bool setTimelineFrame(int frame, QString* errorOut,
                           QString* errorCodeOut = nullptr) override;
     bool setTimelinePlaying(bool playing, QString* errorOut,

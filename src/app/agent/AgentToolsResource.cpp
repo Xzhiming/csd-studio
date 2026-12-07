@@ -282,6 +282,303 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
         });
     }
 
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(QStringLiteral("enabled"),
+                          boolProp(true, QStringLiteral("Turn the nine-slice on (default) or off.")));
+        properties.insert(QStringLiteral("left"),
+                          integerProp(0, 100000, 0,
+                                      QStringLiteral("Left inset in source pixels.")));
+        properties.insert(QStringLiteral("right"),
+                          integerProp(0, 100000, 0,
+                                      QStringLiteral("Right inset in source pixels.")));
+        properties.insert(QStringLiteral("top"),
+                          integerProp(0, 100000, 0,
+                                      QStringLiteral("Top inset in source pixels.")));
+        properties.insert(QStringLiteral("bottom"),
+                          integerProp(0, 100000, 0,
+                                      QStringLiteral("Bottom inset in source pixels.")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_scale9"), QStringLiteral("设置九宫格"),
+            QStringLiteral("Set the nine-slice insets of a node's image. Insets are validated "
+                           "against the source texture; the write is undoable."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            const QString nodeName = QString::fromStdString(node->name);
+
+            const QJsonValue enabledValue = arguments.value(QStringLiteral("enabled"));
+            if (!enabledValue.isUndefined() && !enabledValue.isBool()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("enabled 应为布尔值。"));
+            }
+            const bool enabled = enabledValue.isUndefined() ? true : enabledValue.toBool();
+
+            const core::ResourceSpec* spec = nullptr;
+            if (node->ctype == "ButtonObjectData") {
+                if (!node->normalFileData.path.empty()) {
+                    spec = &node->normalFileData;
+                } else if (!node->pressedFileData.path.empty()) {
+                    spec = &node->pressedFileData;
+                }
+            } else {
+                spec = &node->fileData;
+            }
+            if (!spec || spec->path.empty()) {
+                return ToolResult::failure(
+                    QStringLiteral("NOT_FOUND"),
+                    QStringLiteral("节点 %1 没有可用的图片资源，无法设置九宫格。").arg(nodeName),
+                    QStringLiteral("先用 set_node_resource 绑定图片。"));
+            }
+            AgentHost* host = bridge.host();
+            if (!host) {
+                return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                           QStringLiteral("宿主不可用。"));
+            }
+            QSize texture;
+            QString hostError;
+            QString errorCode;
+            if (!host->resolveSpriteSize(QString::fromStdString(spec->path),
+                                         QString::fromStdString(spec->plist), &texture,
+                                         &hostError, &errorCode)) {
+                return ToolResult::failure(
+                    errorCode.isEmpty() ? QStringLiteral("NOT_FOUND") : errorCode,
+                    hostError.isEmpty() ? QStringLiteral("无法读取图片尺寸。") : hostError);
+            }
+            if (texture.width() <= 0 || texture.height() <= 0) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("图片尺寸无效：%1")
+                                               .arg(QString::fromStdString(spec->path)));
+            }
+
+            // Current effective insets follow the inspector: the center rect wins
+            // over the individual edge attributes when both are present.
+            int currentLeft = node->leftEdge;
+            int currentRight = node->rightEdge;
+            int currentTop = node->topEdge;
+            int currentBottom = node->bottomEdge;
+            if (node->scale9Width > 0.0f && node->scale9Height > 0.0f) {
+                currentLeft = static_cast<int>(std::lround(
+                    node->scale9OriginX > 0.0f ? node->scale9OriginX : node->leftEdge));
+                currentTop = static_cast<int>(std::lround(
+                    node->scale9OriginY > 0.0f ? node->scale9OriginY : node->topEdge));
+                currentLeft = std::clamp(currentLeft, 0, texture.width());
+                currentTop = std::clamp(currentTop, 0, texture.height());
+                currentRight = std::clamp(
+                    texture.width() - currentLeft -
+                        static_cast<int>(std::lround(node->scale9Width)),
+                    0, texture.width() - currentLeft);
+                currentBottom = std::clamp(
+                    texture.height() - currentTop -
+                        static_cast<int>(std::lround(node->scale9Height)),
+                    0, texture.height() - currentTop);
+            } else {
+                currentLeft = std::clamp(currentLeft, 0, texture.width());
+                currentRight = std::clamp(currentRight, 0, texture.width() - currentLeft);
+                currentTop = std::clamp(currentTop, 0, texture.height());
+                currentBottom = std::clamp(currentBottom, 0, texture.height() - currentTop);
+            }
+
+            int left = currentLeft;
+            int right = currentRight;
+            int top = currentTop;
+            int bottom = currentBottom;
+            auto readEdge = [&](const char* key, int* out) {
+                const QJsonValue value = arguments.value(QLatin1String(key));
+                if (value.isUndefined()) return true;
+                return readInteger(value, 0, 100000, out, &error, QString::fromLatin1(key));
+            };
+            if (!readEdge("left", &left) || !readEdge("right", &right) ||
+                !readEdge("top", &top) || !readEdge("bottom", &bottom)) {
+                return error;
+            }
+
+            const bool currentEnabled = node->scale9Enabled;
+            // Raw field snapshots for deciding which attributes actually change.
+            const int rawLeft = node->leftEdge;
+            const int rawRight = node->rightEdge;
+            const int rawTop = node->topEdge;
+            const int rawBottom = node->bottomEdge;
+            const int rawOriginX = static_cast<int>(std::lround(node->scale9OriginX));
+            const int rawOriginY = static_cast<int>(std::lround(node->scale9OriginY));
+            const int rawCenterW = static_cast<int>(std::lround(node->scale9Width));
+            const int rawCenterH = static_cast<int>(std::lround(node->scale9Height));
+
+            const bool insetsChanged = enabled &&
+                                       (left != currentLeft || right != currentRight ||
+                                        top != currentTop || bottom != currentBottom);
+            const bool enabledChanged = enabled != currentEnabled;
+            if (!insetsChanged && !enabledChanged) {
+                ToolResult result;
+                result.summary = QStringLiteral("节点 %1 的九宫格已是目标值，无变化。").arg(nodeName);
+                result.warnings.append(
+                    QStringLiteral("请求的九宫格与当前值相同，未产生修改。"));
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("changed"), false);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(session.revision()));
+                return result;
+            }
+
+            if (enabled && (left + right >= texture.width() ||
+                            top + bottom >= texture.height())) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("边距总和必须小于图片尺寸 %1x%2（left+right < %1，"
+                                   "top+bottom < %2）。")
+                        .arg(texture.width())
+                        .arg(texture.height()));
+            }
+
+            std::vector<std::pair<std::string, std::string>> writes;
+            if (enabledChanged) {
+                writes.emplace_back("Scale9Enable",
+                                    core::CsdEditorSession::formatBool(enabled));
+            }
+            if (enabled) {
+                const int centerW = texture.width() - left - right;
+                const int centerH = texture.height() - top - bottom;
+                if (rawLeft != left) writes.emplace_back("LeftEage", std::to_string(left));
+                if (rawOriginX != left) {
+                    writes.emplace_back("Scale9OriginX", std::to_string(left));
+                }
+                if (rawRight != right) writes.emplace_back("RightEage", std::to_string(right));
+                if (rawTop != top) writes.emplace_back("TopEage", std::to_string(top));
+                if (rawOriginY != top) {
+                    writes.emplace_back("Scale9OriginY", std::to_string(top));
+                }
+                if (rawBottom != bottom) {
+                    writes.emplace_back("BottomEage", std::to_string(bottom));
+                }
+                if (rawCenterW != centerW) {
+                    writes.emplace_back("Scale9Width", std::to_string(centerW));
+                }
+                if (rawCenterH != centerH) {
+                    writes.emplace_back("Scale9Height", std::to_string(centerH));
+                }
+            }
+
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            int applied = 0;
+            bool ok = true;
+            for (const auto& write : writes) {
+                if (!nodeEdit.setAttr(path, write.first, write.second, "Set Scale9")) {
+                    ok = false;
+                    break;
+                }
+                ++applied;
+            }
+            if (!ok) {
+                while (applied > 0) {
+                    nodeEdit.undo();
+                    --applied;
+                }
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("九宫格写入失败。"));
+            }
+
+            QJsonObject before;
+            before.insert(QStringLiteral("enabled"), currentEnabled);
+            before.insert(QStringLiteral("left"), currentLeft);
+            before.insert(QStringLiteral("right"), currentRight);
+            before.insert(QStringLiteral("top"), currentTop);
+            before.insert(QStringLiteral("bottom"), currentBottom);
+            QJsonObject after;
+            after.insert(QStringLiteral("enabled"), enabled);
+            after.insert(QStringLiteral("left"), enabled ? left : currentLeft);
+            after.insert(QStringLiteral("right"), enabled ? right : currentRight);
+            after.insert(QStringLiteral("top"), enabled ? top : currentTop);
+            after.insert(QStringLiteral("bottom"), enabled ? bottom : currentBottom);
+
+            QJsonArray changes;
+            QJsonObject change;
+            change.insert(QStringLiteral("property"), QStringLiteral("scale9"));
+            change.insert(QStringLiteral("before"), before);
+            change.insert(QStringLiteral("after"), after);
+            changes.append(change);
+            QJsonObject review;
+            review.insert(QStringLiteral("docId"), docId);
+            review.insert(QStringLiteral("nodeId"), nodeId);
+            review.insert(QStringLiteral("nodeName"), nodeName);
+            review.insert(QStringLiteral("action"), QStringLiteral("set_scale9"));
+            review.insert(QStringLiteral("changes"), changes);
+            bridge.recordNodeChange(context.turnId, review);
+
+            ToolResult result;
+            result.summary =
+                enabled
+                    ? QStringLiteral("已设置节点 %1 的九宫格：左 %2 右 %3 上 %4 下 %5。")
+                          .arg(nodeName)
+                          .arg(left)
+                          .arg(right)
+                          .arg(top)
+                          .arg(bottom)
+                    : QStringLiteral("已关闭节点 %1 的九宫格。").arg(nodeName);
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("enabled"), enabled);
+            result.data.insert(QStringLiteral("left"), left);
+            result.data.insert(QStringLiteral("right"), right);
+            result.data.insert(QStringLiteral("top"), top);
+            result.data.insert(QStringLiteral("bottom"), bottom);
+            result.data.insert(QStringLiteral("changed"), true);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            if (!enabled && (arguments.contains(QStringLiteral("left")) ||
+                             arguments.contains(QStringLiteral("right")) ||
+                             arguments.contains(QStringLiteral("top")) ||
+                             arguments.contains(QStringLiteral("bottom")))) {
+                result.warnings.append(
+                    QStringLiteral("enabled=false 时忽略边距参数。"));
+            }
+            return result;
+        });
+    }
+
 }
 
 } // namespace csdstudio::app::agent

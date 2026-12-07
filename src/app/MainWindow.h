@@ -99,6 +99,10 @@ public:
                                QString* errorCodeOut = nullptr);
     bool setAgentTimelinePlaying(bool playing, QString* errorOut,
                                  QString* errorCodeOut = nullptr);
+    // Resolves a sprite resource to its decoded size via the asset cache.
+    bool resolveAgentSpriteSize(const QString& path, const QString& plist,
+                                QSize* sizeOut, QString* errorOut,
+                                QString* errorCodeOut = nullptr);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.

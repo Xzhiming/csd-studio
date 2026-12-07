@@ -102,6 +102,12 @@ bool MainWindowAgentHost::setTimelinePlaying(bool playing, QString* errorOut,
     return window_->setAgentTimelinePlaying(playing, errorOut, errorCodeOut);
 }
 
+bool MainWindowAgentHost::resolveSpriteSize(const QString& path, const QString& plist,
+                                            QSize* sizeOut, QString* errorOut,
+                                            QString* errorCodeOut) {
+    return window_->resolveAgentSpriteSize(path, plist, sizeOut, errorOut, errorCodeOut);
+}
+
 bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& format,
                                          bool saveFirst, const QString& outDir,
                                          QString* outPath, QString* errorOut) {
