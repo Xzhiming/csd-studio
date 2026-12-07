@@ -32,9 +32,12 @@
 #include "csd2csb/CsdSerializer.h"
 #include "renderer/AssetCache.h"
 
-namespace csdstudio::app::agent {
+namespace csdstudio::app {
+namespace agent {
 class AgentBridge;
 class MainWindowAgentHost;
+}
+class WorkspaceController;
 }
 
 namespace csdstudio::app {
@@ -51,9 +54,9 @@ public:
 
     // --- Read-only agent bridge integration (P0) ---
     const csdstudio::core::WorkspacePaths& workspacePaths() const { return paths_; }
-    int documentCount() const { return static_cast<int>(documents_.size()); }
+    int documentCount() const;
     EditorDocument* documentAt(int index) const;
-    int activeDocumentIndex() const { return activeTabIndex_; }
+    int activeDocumentIndex() const;
     QString exportFormatName() const;
     QSize designResolution() const { return projectDesignResolution_; }
     QJsonObject previewState() const;
@@ -226,8 +229,7 @@ private:
     csd2csb::CsdJsonSerializer csdJsonSerializer_;
     csd2csb::CsdLinter csdLinter_;
 
-    std::vector<std::unique_ptr<EditorDocument>> documents_;
-    int activeTabIndex_ = -1;
+    WorkspaceController* workspace_ = nullptr;
 
     // P0 read-only Agent bridge (created on first use; parented to this window).
     agent::AgentBridge* agentBridge_ = nullptr;

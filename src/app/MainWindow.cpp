@@ -1,4 +1,6 @@
 #include "app/MainWindow.h"
+
+#include "app/workspace/WorkspaceController.h"
 #include "app/PlatformText.h"
 
 #include "app/PathUtils.h"
@@ -73,7 +75,8 @@ MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QW
       paths_(workspacePaths),
       assetCache_(std::make_shared<csdstudio::renderer::AssetCache>(workspacePaths)),
       csdSerializer_(false),
-      csdLinter_(csdSerializer_) {
+      csdLinter_(csdSerializer_),
+      workspace_(new WorkspaceController(this)) {
     setWindowTitle(QStringLiteral("CSD Studio — Cocos Studio v3.10 Native Workbench"));
     resize(1520, 920);
 
@@ -90,7 +93,8 @@ MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QW
             const QString target =
                 QFileInfo(QString::fromStdString(absolutePath)).canonicalFilePath();
             if (target.isEmpty()) return nullptr;
-            for (const auto& doc : documents_) {
+            for (int i = 0; i < workspace_->count(); ++i) {
+                const EditorDocument* doc = workspace_->at(i);
                 const QString openPath = QFileInfo(doc->filePath()).canonicalFilePath();
                 if (!openPath.isEmpty() && openPath == target) {
                     return &doc->session();
@@ -544,7 +548,7 @@ void MainWindow::setupMenusAndToolbar() {
                         this, &MainWindow::onPublishProject);
     fileMenu->addSeparator();
     fileMenu->addAction(QStringLiteral("关闭当前标签"), QKeySequence::Close, this, [this]() {
-        if (activeTabIndex_ >= 0) closeTabAt(activeTabIndex_);
+        if (workspace_->activeIndex() >= 0) closeTabAt(workspace_->activeIndex());
     });
 
     QMenu* editMenu = menuBar()->addMenu(QStringLiteral("编辑(&E)"));
@@ -761,10 +765,7 @@ void MainWindow::setupMenusAndToolbar() {
 }
 
 EditorDocument* MainWindow::activeDocument() const {
-    if (activeTabIndex_ < 0 || static_cast<size_t>(activeTabIndex_) >= documents_.size()) {
-        return nullptr;
-    }
-    return documents_[static_cast<size_t>(activeTabIndex_)].get();
+    return workspace_->active();
 }
 
 MainWindow::~MainWindow() {
@@ -773,9 +774,12 @@ MainWindow::~MainWindow() {
     if (agentDialog_) delete agentDialog_;
 }
 
+int MainWindow::documentCount() const { return workspace_->count(); }
+
+int MainWindow::activeDocumentIndex() const { return workspace_->activeIndex(); }
+
 EditorDocument* MainWindow::documentAt(int index) const {
-    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return nullptr;
-    return documents_[static_cast<size_t>(index)].get();
+    return workspace_->at(index);
 }
 
 QString MainWindow::exportFormatName() const {
@@ -925,9 +929,9 @@ bool MainWindow::revealAgentNode(const QString& docId, const QString& nodeId) {
     if (!doc) return false;
 
     // Switch tabs if the change belongs to another document.
-    for (int i = 0; i < static_cast<int>(documents_.size()); ++i) {
-        if (documents_[static_cast<size_t>(i)].get() == doc) {
-            if (i != activeTabIndex_) docTabBar_->setCurrentIndex(i);
+    for (int i = 0; i < workspace_->count(); ++i) {
+        if (workspace_->at(i) == doc) {
+            if (i != workspace_->activeIndex()) docTabBar_->setCurrentIndex(i);
             break;
         }
     }
@@ -1032,11 +1036,10 @@ bool MainWindow::openCsdFile(const QString& filePath) {
                                   : QFileInfo(filePath).canonicalFilePath();
 
     // Switch to existing tab if already open
-    for (size_t i = 0; i < documents_.size(); ++i) {
-        if (QFileInfo(documents_[i]->filePath()).canonicalFilePath() == cleanPath) {
-            docTabBar_->setCurrentIndex(static_cast<int>(i));
-            return true;
-        }
+    const int existing = workspace_->indexOfPath(cleanPath);
+    if (existing >= 0) {
+        docTabBar_->setCurrentIndex(existing);
+        return true;
     }
 
     auto doc = std::make_unique<EditorDocument>();
@@ -1059,7 +1062,7 @@ bool MainWindow::openCsdFile(const QString& filePath) {
 
     const QString title = doc->displayTitle();
     const auto issues = doc->lintIssues();
-    documents_.push_back(std::move(doc));
+    workspace_->add(std::move(doc));
 
     const int newTabIdx = docTabBar_->addTab(title);
     docTabBar_->setTabToolTip(newTabIdx, cleanPath);
@@ -1085,9 +1088,10 @@ void MainWindow::restoreSessionDocuments() {
     // Select the remembered tab last: every openCsdFile() call above switches to
     // the tab it just created.
     if (activeCanonical.isEmpty()) return;
-    for (size_t i = 0; i < documents_.size(); ++i) {
-        if (QFileInfo(documents_[i]->filePath()).canonicalFilePath() == activeCanonical) {
-            docTabBar_->setCurrentIndex(static_cast<int>(i));
+    for (int i = 0; i < workspace_->count(); ++i) {
+        if (QFileInfo(workspace_->at(i)->filePath()).canonicalFilePath() ==
+            activeCanonical) {
+            docTabBar_->setCurrentIndex(i);
             break;
         }
     }
@@ -1132,15 +1136,15 @@ bool MainWindow::openCsiFile(const QString& filePath) {
 }
 
 void MainWindow::switchActiveTab(int index) {
-    activeTabIndex_ = index;
+    workspace_->setActiveIndex(index);
     syncAllViewsForActiveDocument(true, true);
 }
 
 void MainWindow::closeTabAt(int index) { closeDocumentTab(index); }
 
 bool MainWindow::closeDocumentTab(int index) {
-    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return false;
-    EditorDocument* doc = documents_[static_cast<size_t>(index)].get();
+    if (index < 0 || index >= workspace_->count()) return false;
+    EditorDocument* doc = workspace_->at(index);
     if (doc->session().isDirty()) {
         const auto choice = QMessageBox::question(
             this,
@@ -1158,9 +1162,9 @@ bool MainWindow::closeDocumentTab(int index) {
         }
     }
 
-    documents_.erase(documents_.begin() + index);
+    workspace_->takeAt(index);
     docTabBar_->removeTab(index);
-    activeTabIndex_ = docTabBar_->currentIndex();
+    workspace_->setActiveIndex(docTabBar_->currentIndex());
     syncAllViewsForActiveDocument(true, true);
     return true;
 }
@@ -1168,7 +1172,7 @@ bool MainWindow::closeDocumentTab(int index) {
 void MainWindow::closeAllDocumentTabs(int keepIndex) {
     for (;;) {
         int target = -1;
-        for (int i = 0; i < static_cast<int>(documents_.size()); ++i) {
+        for (int i = 0; i < workspace_->count(); ++i) {
             if (i == keepIndex) continue;
             target = i;
             break;
@@ -1182,8 +1186,8 @@ void MainWindow::closeAllDocumentTabs(int keepIndex) {
 
 void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
     const int index = docTabBar_->tabAt(pos);
-    if (index < 0 || index >= static_cast<int>(documents_.size())) return;
-    EditorDocument* doc = documents_[static_cast<size_t>(index)].get();
+    if (index < 0 || index >= workspace_->count()) return;
+    EditorDocument* doc = workspace_->at(index);
     const QFileInfo info(doc->filePath());
     const QString title = info.fileName().isEmpty() ? doc->displayTitle() : info.fileName();
     const auto shortcutText = [](const QKeySequence& sequence) {
@@ -1202,7 +1206,7 @@ void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
     menu.addSeparator();
     QAction* actReveal = menu.addAction(QStringLiteral("打开所在文件夹"));
 
-    actCloseOthers->setEnabled(documents_.size() > 1);
+    actCloseOthers->setEnabled(workspace_->count() > 1);
     actReveal->setEnabled(info.exists());
 
     connect(actClose, &QAction::triggered, this, [this, index]() { closeTabAt(index); });
@@ -1218,8 +1222,8 @@ void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
 }
 
 void MainWindow::saveDocumentAt(int index) {
-    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return;
-    EditorDocument* doc = documents_[static_cast<size_t>(index)].get();
+    if (index < 0 || index >= workspace_->count()) return;
+    EditorDocument* doc = workspace_->at(index);
     QString err;
     if (!doc->save(&err)) {
         outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
@@ -1229,15 +1233,15 @@ void MainWindow::saveDocumentAt(int index) {
     doc->runLint(csdLinter_);
     docTabBar_->setTabText(index, doc->displayTitle());
     outputPanel_->appendLog(QStringLiteral("已原位保存 CSD：%1").arg(doc->filePath()));
-    if (index == activeTabIndex_) {
+    if (index == workspace_->activeIndex()) {
         outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues());
         updateWindowAndTabTitles();
     }
 }
 
 void MainWindow::revealDocumentInFolder(int index) {
-    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return;
-    const QFileInfo info(documents_[static_cast<size_t>(index)]->filePath());
+    if (index < 0 || index >= workspace_->count()) return;
+    const QFileInfo info(workspace_->at(index)->filePath());
     if (!info.exists()) return;
     QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
 }
@@ -1280,8 +1284,8 @@ void MainWindow::updateWindowAndTabTitles() {
     if (actDeleteNode_) actDeleteNode_->setEnabled(canEditSelection);
     if (actDuplicateNode_) actDuplicateNode_->setEnabled(canEditSelection);
 
-    if (hasDoc && activeTabIndex_ >= 0) {
-        docTabBar_->setTabText(activeTabIndex_, doc->displayTitle());
+    if (hasDoc && workspace_->activeIndex() >= 0) {
+        docTabBar_->setTabText(workspace_->activeIndex(), doc->displayTitle());
         setWindowTitle(QStringLiteral("%1 — CSD Studio").arg(doc->displayTitle()));
         if (nodeSummaryLabel_) {
             nodeSummaryLabel_->setText(
@@ -2020,7 +2024,8 @@ void MainWindow::onRenameResource(const QString& path) {
     if (!ensureNoResourceReferences(QStringLiteral("重命名"), path)) return;
     const QString targetPath = info.absoluteFilePath();
     const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
-    for (const auto& doc : documents_) {
+    for (int i = 0; i < workspace_->count(); ++i) {
+        const EditorDocument* doc = workspace_->at(i);
         const QString docPath = QFileInfo(doc->filePath()).absoluteFilePath();
         const bool openInEditor = info.isDir() ? docPath.startsWith(subtreePrefix)
                                                : docPath == targetPath;
@@ -2076,7 +2081,8 @@ void MainWindow::onDeleteResource(const QString& path) {
     if (!ensureNoResourceReferences(QStringLiteral("删除"), path, true)) return;
     const QString targetPath = info.absoluteFilePath();
     const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
-    for (const auto& doc : documents_) {
+    for (int i = 0; i < workspace_->count(); ++i) {
+        const EditorDocument* doc = workspace_->at(i);
         const QString docPath = QFileInfo(doc->filePath()).absoluteFilePath();
         const bool openInEditor = info.isDir() ? docPath.startsWith(subtreePrefix)
                                                : docPath == targetPath;
@@ -2126,7 +2132,8 @@ void MainWindow::onResourceDirectoryRefreshed() {
     assetCache_->clear();
 
     bool activeReloaded = false;
-    for (const auto& doc : documents_) {
+    for (int i = 0; i < workspace_->count(); ++i) {
+        EditorDocument* doc = workspace_->at(i);
         // Keep unsaved edits untouched.
         if (doc->session().isDirty()) continue;
 
@@ -2145,7 +2152,7 @@ void MainWindow::onResourceDirectoryRefreshed() {
         if (!selection.empty()) doc->setSelectionPaths(selection);
         doc->pruneNodeLocks();
         doc->runLint(csdLinter_);
-        if (doc.get() == activeDocument()) activeReloaded = true;
+        if (doc == activeDocument()) activeReloaded = true;
     }
 
     // Atlas editors keep their own snapshot of the .csi plus an image cache.
@@ -2535,15 +2542,16 @@ void MainWindow::onPublishProject() {
                              5000);
 }
 
-void MainWindow::onSaveCurrent() { saveDocumentAt(activeTabIndex_); }
+void MainWindow::onSaveCurrent() { saveDocumentAt(workspace_->activeIndex()); }
 
 bool MainWindow::onSaveAll() {
     bool allSaved = true;
-    for (size_t i = 0; i < documents_.size(); ++i) {
-        if (documents_[i]->session().isDirty()) {
+    for (int i = 0; i < workspace_->count(); ++i) {
+        EditorDocument* doc = workspace_->at(i);
+        if (doc->session().isDirty()) {
             QString err;
-            if (documents_[i]->save(&err)) {
-                docTabBar_->setTabText(static_cast<int>(i), documents_[i]->displayTitle());
+            if (doc->save(&err)) {
+                docTabBar_->setTabText(i, doc->displayTitle());
             } else {
                 allSaved = false;
                 outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
@@ -3175,8 +3183,8 @@ void MainWindow::changeEvent(QEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    for (size_t i = 0; i < documents_.size(); ++i) {
-        if (documents_[i]->session().isDirty()) {
+    for (int i = 0; i < workspace_->count(); ++i) {
+        if (workspace_->at(i)->session().isDirty()) {
             const auto choice = QMessageBox::question(
                 this,
                 QStringLiteral("退出前确认"),
@@ -3217,7 +3225,8 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         // Remember the mounted project and the open CSD tabs for the next launch.
         QSettings settings;
         QStringList openFiles;
-        for (const auto& doc : documents_) {
+        for (int i = 0; i < workspace_->count(); ++i) {
+            const EditorDocument* doc = workspace_->at(i);
             const QString path = QFileInfo(doc->filePath()).absoluteFilePath();
             if (!path.isEmpty()) openFiles.append(path);
         }

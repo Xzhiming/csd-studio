@@ -79,6 +79,8 @@ add_executable(CSDStudio
     src/app/WidgetTypes.h
     src/app/MainWindow.h
     src/app/MainWindow.cpp
+    src/app/workspace/WorkspaceController.h
+    src/app/workspace/WorkspaceController.cpp
     src/app/viewport/SceneViewport.h
     src/app/viewport/SceneViewport.cpp
     src/app/panels/HierarchyPanel.h
@@ -428,6 +430,17 @@ target_include_directories(test_hierarchy_panel PRIVATE "${CMAKE_CURRENT_SOURCE_
 target_link_libraries(test_hierarchy_panel PRIVATE csdstudio_core csd2csb_lib Qt6::Widgets ZLIB::ZLIB)
 add_test(NAME test_hierarchy_panel COMMAND test_hierarchy_panel)
 set_tests_properties(test_hierarchy_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_workspace_controller
+    tests/test_workspace_controller.cpp
+    src/app/EditorDocument.cpp
+    src/app/workspace/WorkspaceController.h
+    src/app/workspace/WorkspaceController.cpp
+)
+target_include_directories(test_workspace_controller PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_workspace_controller PRIVATE csdstudio_core csd2csb_lib Qt6::Core)
+add_test(NAME test_workspace_controller COMMAND test_workspace_controller)
+set_tests_properties(test_workspace_controller PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_agent_bridge
     tests/test_agent_bridge.cpp
