@@ -1256,6 +1256,11 @@ P2 open_document（12-07）：
   `OUT_OF_SCOPE`，不存在返回 `NOT_FOUND`。宿主以无对话框路径打开/切换标签，返回
   稳定 `docId`；属于副作用，不计入撤销。
 
+P2 set_preview_device（12-07）：
+
+- Edit 档位，`PreviewConfigure` 效果；按设备名切换编辑器适配预览，不修改文档、
+  不进撤销栈；未知设备返回 `INVALID_ARGS`，结果附带最新 `previewState()`。
+
 验收：
 
 - 自然语言完成“新建按钮并设置位置/文本/资源”。

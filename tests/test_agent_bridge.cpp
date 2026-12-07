@@ -223,6 +223,15 @@ public:
         return true;
     }
 
+    bool setPreviewDevice(const QString& deviceId, QString* errorOut) override {
+        lastPreviewDevice = deviceId;
+        if (deviceId == QStringLiteral("Unknown")) {
+            if (errorOut) *errorOut = QStringLiteral("未知适配预览设备。");
+            return false;
+        }
+        return true;
+    }
+
     bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
                         const QString& outDir, QString* outPath,
                         QString* errorOut) override {
@@ -246,6 +255,7 @@ public:
     QString lastLayoutDeviceId;
     QString lastSaveDocId;
     QString lastOpenFilePath;
+    QString lastPreviewDevice;
     QString lastExportDocId;
     QString lastExportFormat;
     bool lastExportSaveFirst = false;
@@ -1316,6 +1326,7 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("get_node")));
         assert(names.contains(QStringLiteral("save_document")));
         assert(names.contains(QStringLiteral("open_document")));
+        assert(names.contains(QStringLiteral("set_preview_device")));
         assert(!names.contains(QStringLiteral("export_document")));
         assert(sawTransform);
     }
@@ -1363,6 +1374,42 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("docId"))
                    .toString() == QStringLiteral("doc_opened"));
+    }
+
+    // set_preview_device forwards to the host and rejects unknown devices.
+    {
+        auto callPreview = [&](QJsonObject arguments) {
+            return callTool(port, editTurn.token.toLatin1(), editSession,
+                            QStringLiteral("set_preview_device"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        const QJsonObject missing = callPreview(QJsonObject());
+        assert(!missing.value(QStringLiteral("ok")).toBool());
+        assert(missing.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject unknown;
+        unknown.insert(QStringLiteral("deviceId"), QStringLiteral("Unknown"));
+        const QJsonObject unknownResult = callPreview(unknown);
+        assert(!unknownResult.value(QStringLiteral("ok")).toBool());
+        assert(unknownResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject valid;
+        valid.insert(QStringLiteral("deviceId"), QStringLiteral("iPhone"));
+        const QJsonObject validResult = callPreview(valid);
+        assert(validResult.value(QStringLiteral("ok")).toBool());
+        assert(host.lastPreviewDevice == QStringLiteral("iPhone"));
+        assert(validResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("deviceId"))
+                   .toString() == QStringLiteral("iPhone"));
     }
 
     // STALE_NODE is reported before any write.

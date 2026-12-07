@@ -92,6 +92,13 @@ public:
         return false;
     }
 
+    // Switches the adaptive preview device. Not an undoable document change.
+    virtual bool setPreviewDevice(const QString& deviceId, QString* errorOut) {
+        Q_UNUSED(deviceId);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持切换预览设备。");
+        return false;
+    }
+
     // Writes the document back to its own .csd path. Returns false on I/O error.
     virtual bool saveDocument(const QString& docId, QString* errorOut) {
         Q_UNUSED(docId);

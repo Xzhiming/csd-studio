@@ -79,6 +79,10 @@ bool MainWindowAgentHost::openDocument(const QString& filePath, QString* docIdOu
     return window_->openAgentDocument(filePath, docIdOut, errorOut, errorCodeOut);
 }
 
+bool MainWindowAgentHost::setPreviewDevice(const QString& deviceId, QString* errorOut) {
+    return window_->setAgentPreviewDevice(deviceId, errorOut);
+}
+
 bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& format,
                                          bool saveFirst, const QString& outDir,
                                          QString* outPath, QString* errorOut) {

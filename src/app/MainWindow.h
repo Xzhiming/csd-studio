@@ -84,6 +84,9 @@ public:
     // are accepted; relative paths resolve against csdRoot.
     bool openAgentDocument(const QString& filePath, QString* docIdOut, QString* errorOut,
                            QString* errorCodeOut = nullptr);
+    // Switches the adaptive preview combo to `deviceId`. Returns false when the
+    // device is unknown.
+    bool setAgentPreviewDevice(const QString& deviceId, QString* errorOut);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.

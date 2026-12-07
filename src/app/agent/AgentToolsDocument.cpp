@@ -61,6 +61,47 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
         });
     }
 
+    // Switch the adaptive preview device. Like opening, this is an editor side
+    // effect and never touches the document or the undo stack.
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("deviceId"),
+            stringProp(QStringLiteral("Adaptive preview device name from the editor's "
+                                      "preview list, e.g. iPhone, iPad.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_preview_device"), QStringLiteral("切换适配预览设备"),
+            QStringLiteral("Switch the adaptive preview device. Not undoable and does "
+                           "not modify the document."),
+            {ToolEffect::PreviewConfigure}, QStringLiteral("preview"),
+            objectSchema(properties, {QStringLiteral("deviceId")}));
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [](const QJsonObject& arguments,
+                              const ToolContext& context) {
+            const QString deviceId =
+                arguments.value(QStringLiteral("deviceId")).toString().trimmed();
+            if (deviceId.isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 deviceId。"));
+            }
+            QString hostError;
+            if (!context.host->setPreviewDevice(deviceId, &hostError)) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    hostError.isEmpty() ? QStringLiteral("切换预览设备失败。")
+                                        : hostError);
+            }
+
+            ToolResult result;
+            result.summary =
+                QStringLiteral("已切换适配预览设备为 %1。").arg(deviceId);
+            result.data.insert(QStringLiteral("deviceId"), deviceId);
+            result.data.insert(QStringLiteral("preview"), context.host->previewState());
+            return result;
+        });
+    }
+
     // Save the document back to its own .csd path. The document may be a non-active
     // tab; the host updates the tab title and lint cache without showing dialogs.
     {

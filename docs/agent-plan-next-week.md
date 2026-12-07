@@ -129,3 +129,5 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 - 12-07 续十六（P2 open_document）：新增 `open_document`（Edit 档位），只允许
   `csdRoot` 内 `.csd`，相对路径按 csdRoot 解析；宿主无对话框打开/切换标签并返回
   稳定 `docId`。越界 `OUT_OF_SCOPE`、缺失 `NOT_FOUND`；已补桥接测试。
+- 12-07 续十七（P2 set_preview_device）：按设备名切换适配预览（PreviewConfigure，
+  Edit 档位），不修改文档、不进撤销栈；未知设备 `INVALID_ARGS`。已补桥接测试。

@@ -1128,6 +1128,21 @@ bool MainWindow::openAgentDocument(const QString& filePath, QString* docIdOut,
     return true;
 }
 
+bool MainWindow::setAgentPreviewDevice(const QString& deviceId, QString* errorOut) {
+    auto* combo = findChild<QComboBox*>(QStringLiteral("comboPreviewResolution"));
+    if (!combo) {
+        if (errorOut) *errorOut = QStringLiteral("适配预览设备列表不可用。");
+        return false;
+    }
+    for (int i = 0; i < combo->count(); ++i) {
+        if (combo->itemData(i, Qt::UserRole + 1).toString() != deviceId) continue;
+        combo->setCurrentIndex(i);
+        return true;
+    }
+    if (errorOut) *errorOut = QStringLiteral("未知适配预览设备：%1").arg(deviceId);
+    return false;
+}
+
 void MainWindow::restoreSessionDocuments() {
     if (QCoreApplication::instance() &&
         QCoreApplication::instance()->property("csdstudioSmoke").toBool()) {
