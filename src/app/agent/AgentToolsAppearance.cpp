@@ -627,7 +627,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                 }
                 const QString current = QString::fromStdString(node->labelText);
                 if (textValue.toString() != current) {
-                    pushAttr("LabelText", textValue.toString().toStdString(),
+                    pushAttr(core::schema::text::kLabelText, textValue.toString().toStdString(),
                              QStringLiteral("text"), current, textValue.toString());
                 }
             }
@@ -635,32 +635,32 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             const QJsonValue fontSizeValue = arguments.value(QStringLiteral("fontSize"));
             if (!fontSizeValue.isUndefined()) {
                 int size = 0;
-                if (!readInteger(fontSizeValue, 1, 512, &size, &error,
+                if (!readInteger(fontSizeValue, core::schema::text::kFontSizeMin,
+                                 core::schema::text::kFontSizeMax, &size, &error,
                                  QStringLiteral("fontSize"))) {
                     return error;
                 }
                 if (size != node->fontSize) {
-                    pushAttr("FontSize", std::to_string(size), QStringLiteral("fontSize"),
-                             node->fontSize, size);
+                    pushAttr(core::schema::text::kFontSize, std::to_string(size),
+                             QStringLiteral("fontSize"), node->fontSize, size);
                 }
             }
 
             const QJsonValue alignValue = arguments.value(QStringLiteral("align"));
             if (!alignValue.isUndefined()) {
                 const QString align = alignValue.toString();
-                QString encoded;
-                if (align == QLatin1String("left")) encoded = QStringLiteral("HT_Left");
-                else if (align == QLatin1String("center")) encoded = QStringLiteral("HT_Center");
-                else if (align == QLatin1String("right")) encoded = QStringLiteral("HT_Right");
-                else {
+                const char* encoded =
+                    core::schema::text::encodeHorizontalAlignment(align.toStdString());
+                if (!encoded) {
                     return ToolResult::failure(
                         QStringLiteral("INVALID_ARGS"),
                         QStringLiteral("align 应为 left / center / right。"));
                 }
+                const QString encodedText = QString::fromLatin1(encoded);
                 const QString current = QString::fromStdString(node->hAlign);
-                if (encoded != current) {
-                    pushAttr("HorizontalAlignmentType", encoded.toStdString(),
-                             QStringLiteral("align"), current, encoded);
+                if (encodedText != current) {
+                    pushAttr(core::schema::text::kHorizontalAlign, encoded,
+                             QStringLiteral("align"), current, encodedText);
                 }
             }
 
@@ -693,7 +693,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                             QStringLiteral("outline.enabled 应为布尔值。"));
                     }
                     if (enabled.toBool() != node->outlineEnabled) {
-                        pushAttr("OutlineEnabled",
+                        pushAttr(core::schema::text::kOutlineEnabled,
                                  core::CsdEditorSession::formatBool(enabled.toBool()),
                                  QStringLiteral("outlineEnabled"), node->outlineEnabled,
                                  enabled.toBool());
@@ -702,12 +702,13 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                 if (const QJsonValue size = outline.value(QStringLiteral("size"));
                     !size.isUndefined()) {
                     int pixels = 0;
-                    if (!readInteger(size, 0, 64, &pixels, &error,
+                    if (!readInteger(size, core::schema::text::kOutlineSizeMin,
+                                     core::schema::text::kOutlineSizeMax, &pixels, &error,
                                      QStringLiteral("outline.size"))) {
                         return error;
                     }
                     if (pixels != node->outlineSize) {
-                        pushAttr("OutlineSize", std::to_string(pixels),
+                        pushAttr(core::schema::text::kOutlineSize, std::to_string(pixels),
                                  QStringLiteral("outlineSize"), node->outlineSize, pixels);
                     }
                 }
@@ -718,8 +719,8 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                         return error;
                     }
                     if (!colorsEqual(patched, node->outlineColor)) {
-                        pushColor("OutlineColor", patched, QStringLiteral("outlineColor"),
-                                  node->outlineColor);
+                        pushColor(core::schema::text::kOutlineColor, patched,
+                                  QStringLiteral("outlineColor"), node->outlineColor);
                     }
                 }
             }
@@ -753,7 +754,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                             QStringLiteral("shadow.enabled 应为布尔值。"));
                     }
                     if (enabled.toBool() != node->shadowEnabled) {
-                        pushAttr("ShadowEnabled",
+                        pushAttr(core::schema::text::kShadowEnabled,
                                  core::CsdEditorSession::formatBool(enabled.toBool()),
                                  QStringLiteral("shadowEnabled"), node->shadowEnabled,
                                  enabled.toBool());
@@ -769,11 +770,11 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                     }
                     if (patched.x != node->shadowOffset.x ||
                         patched.y != node->shadowOffset.y) {
-                        pushAttr("ShadowOffsetX",
+                        pushAttr(core::schema::text::kShadowOffsetX,
                                  core::CsdEditorSession::formatFloat4(patched.x),
                                  QStringLiteral("shadowOffset"),
                                  vec2JsonValue(node->shadowOffset), vec2JsonValue(patched));
-                        pushAttr("ShadowOffsetY",
+                        pushAttr(core::schema::text::kShadowOffsetY,
                                  core::CsdEditorSession::formatFloat4(patched.y),
                                  QStringLiteral("shadowOffset"),
                                  vec2JsonValue(node->shadowOffset), vec2JsonValue(patched));
@@ -786,8 +787,8 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                         return error;
                     }
                     if (!colorsEqual(patched, node->shadowColor)) {
-                        pushColor("ShadowColor", patched, QStringLiteral("shadowColor"),
-                                  node->shadowColor);
+                        pushColor(core::schema::text::kShadowColor, patched,
+                                  QStringLiteral("shadowColor"), node->shadowColor);
                     }
                 }
             }

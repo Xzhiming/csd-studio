@@ -52,6 +52,7 @@
 #include "app/atlas/AtlasSourceIndex.h"
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "core/scene/BlendFactors.h"
+#include "core/scene/NodePropertySchema.h"
 #include "renderer/AssetCache.h"
 #include "renderer/SpineSystem.h"
 
@@ -62,6 +63,17 @@ using namespace inspector;
 namespace {
 const QString kImgFilter = QStringLiteral("Images (*.png *.jpg *.jpeg)");
 const QString kFontFilter = QStringLiteral("Fonts (*.ttf *.otf)");
+
+// Display label for an alignment token from core::schema::text. The encoded
+// value comes from the schema table; only the localized label lives here.
+QString alignmentLabel(bool horizontal, const char* token) {
+    const QLatin1String t(token);
+    if (t == QLatin1String("left")) return QStringLiteral("左对齐");
+    if (t == QLatin1String("right")) return QStringLiteral("右对齐");
+    if (t == QLatin1String("top")) return QStringLiteral("顶对齐");
+    if (t == QLatin1String("bottom")) return QStringLiteral("底对齐");
+    return horizontal ? QStringLiteral("水平居中") : QStringLiteral("垂直居中");
+}
 } // namespace
 
 // Resource picker row: text field + drag&drop + browse + optional atlas picker/clear.
@@ -776,7 +788,7 @@ void InspectorPanel::buildButtonSection(QWidget* container, QVBoxLayout* mainLay
         fsh->setContentsMargins(0, 0, 0, 0);
         auto* spFs = makeIntSpin(4, 200, node.fontSize, fsRow);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && editController_.setNodeAttr(path, "FontSize", std::to_string(v), "", "btn-fs")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kFontSize, std::to_string(v), "", "btn-fs")) emit propertyEdited();
         });
         auto* txtColorEdit = new ColorEditWidget(node.textColor, fsRow);
         txtColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
@@ -801,7 +813,7 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
         auto* textEdit = new QPlainTextEdit(QString::fromStdString(node.labelText), txBox);
         textEdit->setFixedHeight(58);
         connect(textEdit, &QPlainTextEdit::textChanged, this, [this, path, textEdit]() {
-            if (doc_ && editController_.setNodeAttr(path, "LabelText", textEdit->toPlainText().toStdString(), "Edit LabelText", "txt-body")) {
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kLabelText, textEdit->toPlainText().toStdString(), "Edit LabelText", "txt-body")) {
                 emit propertyEdited();
             }
         });
@@ -811,7 +823,7 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
 
         auto* spFs = makeIntSpin(4, 250, node.fontSize, txBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && editController_.setNodeAttr(path, "FontSize", std::to_string(v), "", "txt-fs")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kFontSize, std::to_string(v), "", "txt-fs")) emit propertyEdited();
         });
         txForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
 
@@ -819,23 +831,25 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
         auto* ah = new QHBoxLayout(alignRow);
         ah->setContentsMargins(0, 0, 0, 0);
         auto* cbH = new QComboBox(alignRow);
-        cbH->addItem(QStringLiteral("左对齐"), QStringLiteral("HT_Left"));
-        cbH->addItem(QStringLiteral("水平居中"), QStringLiteral("HT_Center"));
-        cbH->addItem(QStringLiteral("右对齐"), QStringLiteral("HT_Right"));
+        for (const auto& choice : core::schema::text::horizontalAlignments()) {
+            cbH->addItem(alignmentLabel(true, choice.token),
+                         QString::fromLatin1(choice.encoded));
+        }
         cbH->setCurrentIndex(std::max(0, cbH->findData(QString::fromStdString(node.hAlign))));
         connect(cbH, &QComboBox::currentIndexChanged, this, [this, path, cbH](int) {
-            if (doc_ && editController_.setNodeAttr(path, "HorizontalAlignmentType", cbH->currentData().toString().toStdString())) {
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kHorizontalAlign, cbH->currentData().toString().toStdString())) {
                 emit propertyEdited();
             }
         });
 
         auto* cbV = new QComboBox(alignRow);
-        cbV->addItem(QStringLiteral("顶对齐"), QStringLiteral("VT_Top"));
-        cbV->addItem(QStringLiteral("垂直居中"), QStringLiteral("VT_Center"));
-        cbV->addItem(QStringLiteral("底对齐"), QStringLiteral("VT_Bottom"));
+        for (const auto& choice : core::schema::text::verticalAlignments()) {
+            cbV->addItem(alignmentLabel(false, choice.token),
+                         QString::fromLatin1(choice.encoded));
+        }
         cbV->setCurrentIndex(std::max(0, cbV->findData(QString::fromStdString(node.vAlign))));
         connect(cbV, &QComboBox::currentIndexChanged, this, [this, path, cbV](int) {
-            if (doc_ && editController_.setNodeAttr(path, "VerticalAlignmentType", cbV->currentData().toString().toStdString())) {
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kVerticalAlign, cbV->currentData().toString().toStdString())) {
                 emit propertyEdited();
             }
         });
@@ -846,7 +860,7 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
         auto* chkCustomSz = new QCheckBox(QStringLiteral("自定义宽高自动换行 (IsCustomSize)"), txBox);
         chkCustomSz->setChecked(node.isCustomSize);
         connect(chkCustomSz, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && editController_.setNodeAttr(path, "IsCustomSize", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kCustomSize, csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
         txForm->addRow(chkCustomSz);
 
@@ -857,17 +871,17 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
         auto* chkOut = new QCheckBox(QStringLiteral("描边"), outRow);
         chkOut->setChecked(node.outlineEnabled);
         connect(chkOut, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && editController_.setNodeAttr(path, "OutlineEnabled", csdstudio::core::CsdEditorSession::formatBool(c))) {
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kOutlineEnabled, csdstudio::core::CsdEditorSession::formatBool(c))) {
                 emit propertyEdited();
             }
         });
         auto* spOutSz = makeIntSpin(1, 32, node.outlineSize, outRow);
         connect(spOutSz, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && editController_.setNodeAttr(path, "OutlineSize", std::to_string(v), "", "out-sz")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kOutlineSize, std::to_string(v), "", "out-sz")) emit propertyEdited();
         });
         auto* outColorEdit = new ColorEditWidget(node.outlineColor, outRow);
         outColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-            if (doc_ && editController_.setNodeColor(path, "OutlineColor", next, false)) {
+            if (doc_ && editController_.setNodeColor(path, core::schema::text::kOutlineColor, next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -883,11 +897,11 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
         auto* chkSh = new QCheckBox(QStringLiteral("阴影"), shRow);
         chkSh->setChecked(node.shadowEnabled);
         connect(chkSh, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && editController_.setNodeAttr(path, "ShadowEnabled", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kShadowEnabled, csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
         auto* shadowColorEdit = new ColorEditWidget(node.shadowColor, shRow);
         shadowColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-            if (doc_ && editController_.setNodeColor(path, "ShadowColor", next, false)) {
+            if (doc_ && editController_.setNodeColor(path, core::schema::text::kShadowColor, next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -908,7 +922,7 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
         spShOffY->setToolTip(QStringLiteral("阴影垂直偏移（像素，向上为正）"));
         connect(spShOffX, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
             if (doc_ && editController_.setNodeAttr(
-                           path, "ShadowOffsetX",
+                           path, core::schema::text::kShadowOffsetX,
                            csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)),
                            "Change ShadowOffsetX", "shadow-off-x")) {
                 emit propertyEdited();
@@ -916,7 +930,7 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
         });
         connect(spShOffY, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
             if (doc_ && editController_.setNodeAttr(
-                           path, "ShadowOffsetY",
+                           path, core::schema::text::kShadowOffsetY,
                            csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)),
                            "Change ShadowOffsetY", "shadow-off-y")) {
                 emit propertyEdited();
@@ -938,7 +952,7 @@ void InspectorPanel::buildTextBMFontSection(QWidget* container, QVBoxLayout* mai
         auto* bmBox = makeSectionBox(QStringLiteral("位图字体特性 (TextBMFont)"), bmForm, container);
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), bmBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
-            if (doc_ && editController_.setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kLabelText, txtEdit->text().toStdString())) emit propertyEdited();
         });
         bmForm->addRow(QStringLiteral("文本内容"), txtEdit);
         addResourcePickerRow(bmForm, path, QStringLiteral("FNT 文件"), "LabelBMFontFile_CNB",
@@ -958,12 +972,12 @@ void InspectorPanel::buildTextFieldSection(QWidget* container, QVBoxLayout* main
         tfForm->addRow(QStringLiteral("占位文本"), phEdit);
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), tfBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
-            if (doc_ && editController_.setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kLabelText, txtEdit->text().toStdString())) emit propertyEdited();
         });
         tfForm->addRow(QStringLiteral("初始内容"), txtEdit);
         auto* spFs = makeIntSpin(4, 200, node.fontSize, tfBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && editController_.setNodeAttr(path, "FontSize", std::to_string(v), "", "tf-fs")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kFontSize, std::to_string(v), "", "tf-fs")) emit propertyEdited();
         });
         tfForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
         addResourcePickerRow(tfForm, path, QStringLiteral("字体文件"), "FontResource", node.fontResource, kFontFilter, tfBox, false, true);
@@ -1534,7 +1548,7 @@ void InspectorPanel::buildTextAtlasSection(QWidget* container, QVBoxLayout* main
 
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), taBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
-            if (doc_ && editController_.setNodeAttr(path, "LabelText",
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kLabelText,
                                                     txtEdit->text().toStdString(), "Edit LabelText")) {
                 emit propertyEdited();
             }

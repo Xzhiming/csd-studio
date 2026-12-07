@@ -197,4 +197,46 @@ const NodePropRule* findNodePropRule(const std::string& name) {
     return it == rules.end() ? nullptr : &*it;
 }
 
+namespace text {
+
+const std::vector<AlignmentChoice>& horizontalAlignments() {
+    static const std::vector<AlignmentChoice> choices = {
+        {"left", "HT_Left"},
+        {"center", "HT_Center"},
+        {"right", "HT_Right"},
+    };
+    return choices;
+}
+
+const std::vector<AlignmentChoice>& verticalAlignments() {
+    static const std::vector<AlignmentChoice> choices = {
+        {"top", "VT_Top"},
+        {"center", "VT_Center"},
+        {"bottom", "VT_Bottom"},
+    };
+    return choices;
+}
+
+namespace {
+
+const char* encode(const std::vector<AlignmentChoice>& choices, const std::string& token) {
+    const auto it = std::find_if(choices.begin(), choices.end(),
+                                 [&token](const AlignmentChoice& choice) {
+                                     return token == choice.token;
+                                 });
+    return it == choices.end() ? nullptr : it->encoded;
+}
+
+} // namespace
+
+const char* encodeHorizontalAlignment(const std::string& token) {
+    return encode(horizontalAlignments(), token);
+}
+
+const char* encodeVerticalAlignment(const std::string& token) {
+    return encode(verticalAlignments(), token);
+}
+
+} // namespace text
+
 } // namespace csdstudio::core::schema

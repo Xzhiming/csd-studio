@@ -175,6 +175,42 @@ void testNodePropRules() {
     REQUIRE(findNodePropRule("") == nullptr);
 }
 
+void testTextRules() {
+    REQUIRE(std::string(text::kLabelText) == "LabelText");
+    REQUIRE(std::string(text::kFontSize) == "FontSize");
+    REQUIRE(std::string(text::kHorizontalAlign) == "HorizontalAlignmentType");
+    REQUIRE(std::string(text::kVerticalAlign) == "VerticalAlignmentType");
+    REQUIRE(std::string(text::kOutlineColor) == "OutlineColor");
+    REQUIRE(std::string(text::kShadowOffsetX) == "ShadowOffsetX");
+
+    REQUIRE(text::kFontSizeMin == 1);
+    REQUIRE(text::kFontSizeMax == 512);
+    REQUIRE(text::kOutlineSizeMin == 0);
+    REQUIRE(text::kOutlineSizeMax == 64);
+
+    REQUIRE(text::horizontalAlignments().size() == 3);
+    REQUIRE(text::verticalAlignments().size() == 3);
+
+    REQUIRE(std::string(text::encodeHorizontalAlignment("left")) == "HT_Left");
+    REQUIRE(std::string(text::encodeHorizontalAlignment("center")) == "HT_Center");
+    REQUIRE(std::string(text::encodeHorizontalAlignment("right")) == "HT_Right");
+    REQUIRE(text::encodeHorizontalAlignment("justify") == nullptr);
+    REQUIRE(text::encodeHorizontalAlignment("") == nullptr);
+
+    REQUIRE(std::string(text::encodeVerticalAlignment("top")) == "VT_Top");
+    REQUIRE(std::string(text::encodeVerticalAlignment("center")) == "VT_Center");
+    REQUIRE(std::string(text::encodeVerticalAlignment("bottom")) == "VT_Bottom");
+    REQUIRE(text::encodeVerticalAlignment("middle") == nullptr);
+
+    // Tokens are unique per axis so a lookup never silently picks a row.
+    for (const auto* choices : {&text::horizontalAlignments(), &text::verticalAlignments()}) {
+        std::set<std::string> tokens;
+        for (const auto& choice : *choices) {
+            REQUIRE(tokens.insert(choice.token).second);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -183,6 +219,7 @@ int main() {
     testResourceSlots();
     testResourceAccessors();
     testNodePropRules();
+    testTextRules();
     std::cout << "test_node_property_schema passed\n";
     return 0;
 }

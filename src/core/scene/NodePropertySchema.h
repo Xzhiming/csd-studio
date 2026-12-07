@@ -81,4 +81,46 @@ struct NodePropRule {
 const std::vector<NodePropRule>& nodePropRules();
 const NodePropRule* findNodePropRule(const std::string& name);
 
+// --- text editing rules ---------------------------------------------------
+
+// CSD attribute names written when editing text nodes. Shared by the
+// Inspector's text sections and the Agent's set_node_text tool so both write
+// the same attributes with the same spelling.
+namespace text {
+
+inline constexpr char kLabelText[] = "LabelText";
+inline constexpr char kFontSize[] = "FontSize";
+inline constexpr char kHorizontalAlign[] = "HorizontalAlignmentType";
+inline constexpr char kVerticalAlign[] = "VerticalAlignmentType";
+inline constexpr char kCustomSize[] = "IsCustomSize";
+inline constexpr char kOutlineEnabled[] = "OutlineEnabled";
+inline constexpr char kOutlineSize[] = "OutlineSize";
+inline constexpr char kOutlineColor[] = "OutlineColor";
+inline constexpr char kShadowEnabled[] = "ShadowEnabled";
+inline constexpr char kShadowOffsetX[] = "ShadowOffsetX";
+inline constexpr char kShadowOffsetY[] = "ShadowOffsetY";
+inline constexpr char kShadowColor[] = "ShadowColor";
+
+// Inclusive ranges accepted by the Agent's text tools.
+inline constexpr int kFontSizeMin = 1;
+inline constexpr int kFontSizeMax = 512;
+inline constexpr int kOutlineSizeMin = 0;
+inline constexpr int kOutlineSizeMax = 64;
+
+// Protocol token (e.g. "left") and the CSD attribute value it encodes to
+// (e.g. "HT_Left"). Tokens are stable: the Agent tool schema exposes them.
+struct AlignmentChoice {
+    const char* token;
+    const char* encoded;
+};
+
+const std::vector<AlignmentChoice>& horizontalAlignments();
+const std::vector<AlignmentChoice>& verticalAlignments();
+
+// Encodes a protocol token; returns nullptr when the token is not supported.
+const char* encodeHorizontalAlignment(const std::string& token);
+const char* encodeVerticalAlignment(const std::string& token);
+
+} // namespace text
+
 } // namespace csdstudio::core::schema

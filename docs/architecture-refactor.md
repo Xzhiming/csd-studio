@@ -323,6 +323,7 @@ struct AgentToolContext {
 - 阶段 3（编辑规则单一来源）：进行中。
   - 已完成：新增 `DocumentEditController`，面板与画布的全部写操作（属性、变换、外观、动画、撤销合并组）统一经此转发；`InspectorPanel` / `TimelinePanel` / `HierarchyPanel` / `SceneViewport` 不再直接调用 `session().set*/remove*`。
   - 已完成（规则单一来源）：`core/scene/NodePropertySchema` 统一 ctype 能力、资源槽位与 `set_node_props` 白名单；Inspector 的尺寸/Scale9 判断、Agent 的 ctype/槽位/属性校验都改为查询 schema。
+  - 已完成（文本规则单一来源）：文本属性名（`LabelText`、`FontSize`、描边/阴影等）、字号与描边取值范围、水平/垂直对齐的 token→CSD 编码表统一放在 `NodePropertySchema` 的 `text` 命名空间；Inspector 文本分区与 Agent `set_node_text` 共用同一份定义。
   - 已完成（Service 层）：`NodeEditService` 负责节点属性/变换/外观/资源写入（strict 模式校验槽位），`AnimationEditService` 负责动画写入；`DocumentEditController` 变为两个服务的组合入口，公开 API 不变。
   - 已完成（可读性拆分）：`InspectorPanel` 3280 → 385 行，按属性分区拆到 `InspectorPanelSections.cpp`，控件专属特性再按 ctype 拆到 `InspectorPanelWidgetSections.cpp`；`TimelinePanel` 1812 → 621 行，按播放/关键帧/片段拆成三个部分类实现；`ResourceTreeModel` 从 `ResourcePanel.cpp` 抽到独立头文件。
   - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 25 个测试通过。
