@@ -536,6 +536,15 @@ bool MainWindow::onSaveAll() {
     for (int i = 0; i < workspace_->count(); ++i) {
         EditorDocument* doc = workspace_->at(i);
         if (doc->session().isDirty()) {
+            const ExternalChangeAction action = resolveExternalChange(doc);
+            if (action == ExternalChangeAction::Cancel) {
+                allSaved = false;
+                continue;
+            }
+            if (action == ExternalChangeAction::Reloaded) {
+                docTabBar_->setTabText(i, doc->displayTitle());
+                continue;
+            }
             QString err;
             if (doc->save(&err)) {
                 docTabBar_->setTabText(i, doc->displayTitle());

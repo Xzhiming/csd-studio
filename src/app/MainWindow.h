@@ -153,6 +153,11 @@ private:
 
     void onOpenCsdDialog();
     bool openCsdFileInternal(const QString& filePath, bool showErrors);
+    // User-initiated saves: when the .csd changed on disk, ask whether to reload,
+    // overwrite or cancel instead of silently clobbering the external edit.
+    enum class ExternalChangeAction { Overwrite, Reloaded, Cancel };
+    ExternalChangeAction resolveExternalChange(EditorDocument* doc);
+    bool reloadDocumentAfterExternalChange(EditorDocument* doc);
     bool openCsiFile(const QString& filePath);
     // 文件 → 新建 / 资源树右键新建: Scene / Layer / Node / SpriteSheet(.csi).
     // startDirOverride 为空时落到当前文档目录或工程根目录。

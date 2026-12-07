@@ -1405,10 +1405,14 @@ bool MainWindow::closeDocumentTab(int index) {
             QMessageBox::Save);
         if (choice == QMessageBox::Cancel) return false;
         if (choice == QMessageBox::Save) {
-            QString err;
-            if (!doc->save(&err)) {
-                QMessageBox::critical(this, QStringLiteral("保存失败"), err);
-                return false;
+            const ExternalChangeAction action = resolveExternalChange(doc);
+            if (action == ExternalChangeAction::Cancel) return false;
+            if (action == ExternalChangeAction::Overwrite) {
+                QString err;
+                if (!doc->save(&err)) {
+                    QMessageBox::critical(this, QStringLiteral("保存失败"), err);
+                    return false;
+                }
             }
         }
     }
@@ -1472,9 +1476,65 @@ void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
     menu.exec(docTabBar_->mapToGlobal(pos));
 }
 
+bool MainWindow::reloadDocumentAfterExternalChange(EditorDocument* doc) {
+    if (!doc) return false;
+    const QString path = doc->filePath();
+    QString error;
+    if (!doc->openFile(path, &error)) {
+        QMessageBox::critical(this, QStringLiteral("重新加载失败"),
+                              error.isEmpty()
+                                  ? QStringLiteral("无法重新加载：%1").arg(path)
+                                  : error);
+        return false;
+    }
+    doc->runLint(csdLinter_);
+    int index = -1;
+    for (int i = 0; i < workspace_->count(); ++i) {
+        if (workspace_->at(i) == doc) {
+            index = i;
+            break;
+        }
+    }
+    if (index >= 0) docTabBar_->setTabText(index, doc->displayTitle());
+    if (doc == activeDocument()) {
+        syncAllViewsForActiveDocument(true, true);
+        outputPanel_->setLintIssues(QFileInfo(path).fileName(), doc->lintIssues());
+        updateWindowAndTabTitles();
+    }
+    outputPanel_->appendLog(QStringLiteral("已从磁盘重新加载：%1").arg(path));
+    return true;
+}
+
+MainWindow::ExternalChangeAction MainWindow::resolveExternalChange(EditorDocument* doc) {
+    if (!doc || !doc->hasExternalChange()) return ExternalChangeAction::Overwrite;
+
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(QStringLiteral("文件已被外部修改"));
+    box.setText(QStringLiteral("文件 %1 在磁盘上已被其他程序修改。\n"
+                               "请选择如何处理当前未保存的编辑。")
+                    .arg(doc->displayTitle()));
+    QPushButton* reload = box.addButton(QStringLiteral("重新加载（丢弃修改）"),
+                                        QMessageBox::DestructiveRole);
+    QPushButton* overwrite = box.addButton(QStringLiteral("覆盖保存"),
+                                           QMessageBox::AcceptRole);
+    box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(overwrite);
+    box.exec();
+    if (box.clickedButton() == reload) {
+        return reloadDocumentAfterExternalChange(doc) ? ExternalChangeAction::Reloaded
+                                                      : ExternalChangeAction::Cancel;
+    }
+    if (box.clickedButton() == overwrite) return ExternalChangeAction::Overwrite;
+    return ExternalChangeAction::Cancel;
+}
+
 void MainWindow::saveDocumentAt(int index) {
     if (index < 0 || index >= workspace_->count()) return;
     EditorDocument* doc = workspace_->at(index);
+    const ExternalChangeAction action = resolveExternalChange(doc);
+    if (action == ExternalChangeAction::Cancel) return;
+    if (action == ExternalChangeAction::Reloaded) return;
     QString err;
     if (!doc->save(&err)) {
         outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
