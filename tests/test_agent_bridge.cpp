@@ -198,11 +198,37 @@ public:
         return true;
     }
 
+    bool saveDocument(const QString& docId, QString* errorOut) override {
+        lastSaveDocId = docId;
+        return document.save(errorOut);
+    }
+
+    bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
+                        const QString& outDir, QString* outPath,
+                        QString* errorOut) override {
+        Q_UNUSED(errorOut);
+        lastExportDocId = docId;
+        lastExportFormat = format;
+        lastExportSaveFirst = saveFirst;
+        lastExportOutDir = outDir;
+        const QString root = outDir.isEmpty() ? QStringLiteral("/tmp/agent-export")
+                                              : outDir;
+        if (outPath) {
+            *outPath = root + QStringLiteral("/out.") + format;
+        }
+        return true;
+    }
+
     EditorDocument document;
     bool lastCaptureIncludeOverlay = true;
     QString lastAlignRelativeTo;
     QString lastDistributeRelativeTo;
     QString lastLayoutDeviceId;
+    QString lastSaveDocId;
+    QString lastExportDocId;
+    QString lastExportFormat;
+    bool lastExportSaveFirst = false;
+    QString lastExportOutDir;
 
 private:
     QString projectRoot_;
@@ -1010,6 +1036,8 @@ int main(int argc, char** argv) {
             }
         }
         assert(names.contains(QStringLiteral("get_node")));
+        assert(names.contains(QStringLiteral("save_document")));
+        assert(!names.contains(QStringLiteral("export_document")));
         assert(sawTransform);
     }
 
@@ -2700,6 +2728,165 @@ int main(int argc, char** argv) {
         assert(bridge.undoTurn(timelineTurn.turnId, &undoError));
         assert(host.document.session().xmlDocument().source() == sourceBeforeTimeline);
         assert(host.document.session().sceneNodeCount() == baseCount);
+    }
+
+    // save_document writes the document back to disk and no-ops when clean.
+    {
+        const std::string sourceBeforeSave =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn saveTurn = bridge.beginTurn(Profile::Edit);
+        const QString saveSession = initSession(port, saveTurn.token.toLatin1());
+        auto callSave = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, saveTurn.token.toLatin1(), saveSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        QJsonObject rename;
+        rename.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        rename.insert(QStringLiteral("name"), QStringLiteral("SavedButton"));
+        rename.insert(QStringLiteral("expectedRevision"), currentRevision());
+        assert(callSave(QStringLiteral("rename_node"), rename)
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+        assert(host.document.session().isDirty());
+
+        QJsonObject save;
+        save.insert(QStringLiteral("docId"), docId);
+        save.insert(QStringLiteral("expectedRevision"), currentRevision());
+        const QJsonObject structured =
+            callSave(QStringLiteral("save_document"), save);
+        assert(structured.value(QStringLiteral("ok")).toBool());
+        assert(structured.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("changed"))
+                   .toBool());
+        assert(host.lastSaveDocId == docId);
+        assert(!host.document.session().isDirty());
+
+        QFile saved(host.document.filePath());
+        assert(saved.open(QIODevice::ReadOnly));
+        assert(saved.readAll() ==
+               QByteArray::fromStdString(
+                   host.document.session().xmlDocument().source()));
+
+        save.insert(QStringLiteral("expectedRevision"), currentRevision());
+        const QJsonObject repeat = callSave(QStringLiteral("save_document"), save);
+        assert(repeat.value(QStringLiteral("ok")).toBool());
+        assert(!repeat.value(QStringLiteral("data"))
+                    .toObject()
+                    .value(QStringLiteral("changed"))
+                    .toBool());
+
+        assert(bridge.endTurn(saveTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(saveTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeSave);
+    }
+
+    // export_document: dirty gating, format forwarding, outDir profile rules.
+    {
+        const std::string sourceBeforeExport =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn exportTurn = bridge.beginTurn(Profile::Export);
+        const QString exportSession = initSession(port, exportTurn.token.toLatin1());
+        auto callExport = [&](QJsonObject arguments) {
+            return callTool(port, exportTurn.token.toLatin1(), exportSession,
+                            QStringLiteral("export_document"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto errorCode = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        QJsonObject rename;
+        rename.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        rename.insert(QStringLiteral("name"), QStringLiteral("ExportButton"));
+        rename.insert(QStringLiteral("expectedRevision"), currentRevision());
+        const QJsonObject renamed = callTool(
+            port, exportTurn.token.toLatin1(), exportSession,
+            QStringLiteral("rename_node"), rename);
+        assert(renamed.value(QStringLiteral("structuredContent"))
+                   .toObject()
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+
+        QJsonObject dirty;
+        dirty.insert(QStringLiteral("format"), QStringLiteral("csb"));
+        dirty.insert(QStringLiteral("saveFirst"), false);
+        assert(errorCode(callExport(dirty)) == QStringLiteral("DOCUMENT_DIRTY"));
+
+        QJsonObject jsonExport;
+        jsonExport.insert(QStringLiteral("format"), QStringLiteral("json"));
+        const QJsonObject exported = callExport(jsonExport);
+        assert(exported.value(QStringLiteral("ok")).toBool());
+        assert(host.lastExportDocId == docId);
+        assert(host.lastExportFormat == QStringLiteral("json"));
+        assert(host.lastExportSaveFirst);
+        assert(host.lastExportOutDir.isEmpty());
+        assert(exported.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("outputPath"))
+                   .toString()
+                   .endsWith(QStringLiteral("out.json")));
+
+        QJsonObject customDir;
+        customDir.insert(QStringLiteral("outDir"), QStringLiteral("exports/agent"));
+        assert(errorCode(callExport(customDir)) == QStringLiteral("UNSUPPORTED"));
+
+        QJsonObject badFormat;
+        badFormat.insert(QStringLiteral("format"), QStringLiteral("yaml"));
+        assert(errorCode(callExport(badFormat)) == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject traversal;
+        traversal.insert(QStringLiteral("outDir"), QStringLiteral("../escape"));
+        assert(errorCode(callExport(traversal)) == QStringLiteral("UNSUPPORTED"));
+
+        assert(bridge.endTurn(exportTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(exportTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeExport);
+    }
+
+    // Full profile may export into a custom directory.
+    {
+        const AgentBridge::Turn fullTurn = bridge.beginTurn(Profile::Full);
+        const QString fullSession = initSession(port, fullTurn.token.toLatin1());
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("format"), QStringLiteral("csb"));
+        arguments.insert(QStringLiteral("saveFirst"), true);
+        arguments.insert(QStringLiteral("outDir"), QStringLiteral("exports/agent"));
+        const QJsonObject structured =
+            callTool(port, fullTurn.token.toLatin1(), fullSession,
+                     QStringLiteral("export_document"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(structured.value(QStringLiteral("ok")).toBool());
+        assert(host.lastExportOutDir == QStringLiteral("exports/agent"));
+
+        QJsonObject traversal;
+        traversal.insert(QStringLiteral("outDir"), QStringLiteral("../escape"));
+        const QJsonObject rejected =
+            callTool(port, fullTurn.token.toLatin1(), fullSession,
+                     QStringLiteral("export_document"), traversal)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(rejected.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        assert(bridge.endTurn(fullTurn.turnId));
     }
 
     // set_node_resource: slot whitelist, existence/atlas-frame validation, no-op

@@ -40,6 +40,10 @@ public:
     bool layoutBounds(const QString& docId, const QString& deviceId,
                       const std::vector<std::vector<int>>& paths,
                       std::vector<QRectF>* boundsOut, QString* errorOut) override;
+    bool saveDocument(const QString& docId, QString* errorOut) override;
+    bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
+                        const QString& outDir, QString* outPath,
+                        QString* errorOut) override;
 
 private:
     MainWindow* window_ = nullptr;

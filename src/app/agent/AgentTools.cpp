@@ -13,6 +13,7 @@ void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
     registerAppearanceTools(registry, bridge);
     registerResourceTools(registry, bridge);
     registerTimelineTools(registry, bridge);
+    registerDocumentTools(registry, bridge);
     registerTurnTools(registry, bridge);
 }
 

@@ -536,7 +536,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 
 > `get_lint_issues` 只读取当前缓存的检查结果；`run_lint` 会重新执行检查并刷新缓存。两者都不要在未授权情况下修改文档。
 >
-> `export_document` 必须明确内容来源：`saveFirst=true`（默认）先保存再序列化，Review 记录一次 `DocumentSave`/`FileWrite`；`saveFirst=false` 仅允许在文档 clean 时导出，否则返回 `DOCUMENT_DIRTY`。不得导出磁盘上的旧版本而不告知。导出/图集写入使用临时文件 + rename，失败不留下半成品。
+> `save_document` 走编辑器同一条保存路径（`EditorDocument::save`），保存后刷新 Lint 缓存；文档 clean 时为 no-op，不递增 revision。`export_document` 必须明确内容来源：`saveFirst=true`（默认）先保存再序列化；`saveFirst=false` 仅允许在文档 clean 时导出，否则返回 `DOCUMENT_DIRTY`。`format` 缺省跟随工程导出格式；自定义 `outDir` 需要 Full 档位，且相对路径不能越出工程根目录。导出成功后会按需生成图集，并在自定义导出根下同步引用资源；这些附加步骤失败只记录日志，不把已写出的 CSD 导出标记为失败。当前版本尚未实现 `diskHash` 外部修改校验（见进度备注）。
 >
 > `set_node_resource` 的 `slot` 使用 CSD 子标签名，例如 `FileData`、`ImageFileData`、`NormalFileData`、`PressedFileData`、`DisabledFileData`、`FontResource`、`LabelBMFontFile_CNB`、`LabelAtlasFileImage_CNB`、`NormalBackFileData`、`PressedBackFileData`、`DisableBackFileData`、`NodeNormalFileData`、`NodeDisableFileData`、`BackGroundData`、`ProgressBarData`、`BallNormalData`、`BallPressedData`、`BallDisabledData`。服务端按节点 ctype 校验 slot 是否合法；带 `plist` 时必须确认 `frame` 存在，散图/图集自动识别失败则返回 `NOT_FOUND`，不猜测。`path` 省略或空串表示清除槽位；使用 `plist`+`frame` 时不要同时传 `path`。新帧绑定写 `MarkedSubImage`（原有 `PlistSubImage` 节点保留旧类型），子 CSD 只允许绑定到 ProjectNode 的 `FileData`。
 >
@@ -1220,6 +1220,16 @@ P2 时间轴工具（12-07）：
 - `set_animation_events`：整体替换 FrameEvent 轨道，空数组删除；重复值 no-op。
 - `set_animation_clip`：片段 create/rename/remove 以及 `duration` / `speed`；
   多步改动失败时回退已应用的部分。片段属于文档级变更，Review 行不带 `nodeId`。
+
+P2 文档保存与导出（12-07）：
+
+- `save_document`：经宿主写回 `.csd`，clean 时 no-op；文档可非活动标签，宿主刷新
+  tab 标题与 Lint 缓存，不弹对话框。
+- `export_document`：按工程格式或指定 `format` 导出 CSB/JSON；`saveFirst=false`
+  且文档 dirty 返回 `DOCUMENT_DIRTY`；自定义 `outDir` 需 Full 档位，相对路径禁止
+  越出工程根；导出后按需生成图集并同步自定义导出根的资源。
+- 已知限制：保存前尚未校验磁盘 `diskHash`，外部修改暂不会被拒绝（后续补
+  `EXTERNAL_CHANGE`）。
 
 验收：
 

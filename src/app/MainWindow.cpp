@@ -929,6 +929,38 @@ bool MainWindow::layoutAgentBounds(const QString& docId, const QString& deviceId
     return true;
 }
 
+bool MainWindow::saveAgentDocument(const QString& docId, QString* errorOut) {
+    EditorDocument* doc = agentBridge_ ? agentBridge_->document(docId) : nullptr;
+    if (!doc) {
+        if (errorOut) *errorOut = QStringLiteral("未知文档：%1").arg(docId);
+        return false;
+    }
+    QString saveError;
+    if (!doc->save(&saveError)) {
+        if (errorOut) *errorOut = saveError;
+        return false;
+    }
+    doc->runLint(csdLinter_);
+    for (int i = 0; i < workspace_->count(); ++i) {
+        if (workspace_->at(i) == doc) {
+            docTabBar_->setTabText(i, doc->displayTitle());
+            break;
+        }
+    }
+    if (doc == activeDocument()) {
+        if (outputPanel_) {
+            outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(),
+                                        doc->lintIssues());
+        }
+        updateWindowAndTabTitles();
+    }
+    if (outputPanel_) {
+        outputPanel_->appendLog(
+            QStringLiteral("已保存 CSD（Agent）：%1").arg(doc->filePath()));
+    }
+    return true;
+}
+
 void MainWindow::showAgentBridgeDialog() {
     QSettings settings;
     if (!settings.value(QStringLiteral("agent/enabled"), false).toBool()) {

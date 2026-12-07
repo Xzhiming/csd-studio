@@ -76,6 +76,10 @@ public:
     bool layoutAgentBounds(const QString& docId, const QString& deviceId,
                            const std::vector<std::vector<int>>& paths,
                            std::vector<QRectF>* boundsOut, QString* errorOut);
+    // Dialog-free save/export used by the Agent bridge; `docId` may be any open tab.
+    bool saveAgentDocument(const QString& docId, QString* errorOut);
+    bool exportAgentDocument(const QString& docId, const QString& format, bool saveFirst,
+                             const QString& outDir, QString* outPath, QString* errorOut);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.

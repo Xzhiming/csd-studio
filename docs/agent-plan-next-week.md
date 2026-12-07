@@ -110,3 +110,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   支持 tween/easing，无 ActionTag 时自动分配）、`set_animation_events`
   （整体替换 FrameEvent 轨道）与 `set_animation_clip`（片段增删改 + duration/speed）
   已完成并补桥接测试；整轮撤销后 CSD 字节级还原。
+- 12-07 续十二（P2 保存与导出）：`save_document`（写回 `.csd`、clean no-op）与
+  `export_document`（CSB/JSON、saveFirst、DOCUMENT_DIRTY、自定义 outDir 需 Full）
+  已完成并补桥接测试；已知限制为尚未做 `diskHash` 外部修改校验。

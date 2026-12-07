@@ -80,6 +80,28 @@ public:
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持布局 bounds。");
         return false;
     }
+
+    // Writes the document back to its own .csd path. Returns false on I/O error.
+    virtual bool saveDocument(const QString& docId, QString* errorOut) {
+        Q_UNUSED(docId);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持保存文档。");
+        return false;
+    }
+
+    // Exports the document as CSB or JSON. `format` is "csb" or "json"; an empty
+    // outDir uses the project's configured export directory. `saveFirst` requests
+    // a save before serialization; the caller still checks dirty state when false.
+    virtual bool exportDocument(const QString& docId, const QString& format,
+                                bool saveFirst, const QString& outDir,
+                                QString* outPath, QString* errorOut) {
+        Q_UNUSED(docId);
+        Q_UNUSED(format);
+        Q_UNUSED(saveFirst);
+        Q_UNUSED(outDir);
+        Q_UNUSED(outPath);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持导出。");
+        return false;
+    }
 };
 
 } // namespace csdstudio::app::agent

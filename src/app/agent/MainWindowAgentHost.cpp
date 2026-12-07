@@ -70,4 +70,15 @@ bool MainWindowAgentHost::layoutBounds(const QString& docId, const QString& devi
     return window_->layoutAgentBounds(docId, deviceId, paths, boundsOut, errorOut);
 }
 
+bool MainWindowAgentHost::saveDocument(const QString& docId, QString* errorOut) {
+    return window_->saveAgentDocument(docId, errorOut);
+}
+
+bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& format,
+                                         bool saveFirst, const QString& outDir,
+                                         QString* outPath, QString* errorOut) {
+    return window_->exportAgentDocument(docId, format, saveFirst, outDir, outPath,
+                                        errorOut);
+}
+
 } // namespace csdstudio::app::agent

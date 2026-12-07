@@ -159,6 +159,85 @@ void MainWindow::onExportCurrentCsb() {
                              4000);
 }
 
+bool MainWindow::exportAgentDocument(const QString& docId, const QString& format,
+                                     bool saveFirst, const QString& outDir,
+                                     QString* outPath, QString* errorOut) {
+    EditorDocument* doc = agentBridge_ ? agentBridge_->document(docId) : nullptr;
+    if (!doc) {
+        if (errorOut) *errorOut = QStringLiteral("未知文档：%1").arg(docId);
+        return false;
+    }
+    if (saveFirst && doc->session().isDirty() &&
+        !saveAgentDocument(docId, errorOut)) {
+        return false;
+    }
+
+    const bool exportJson = (format == QLatin1String("json"));
+    const QString fmtName = exportJson ? QStringLiteral("JSON") : QStringLiteral("CSB");
+    const std::filesystem::path csdFile = pathFromQString(doc->filePath());
+
+    std::filesystem::path outRoot;
+    if (!outDir.isEmpty()) {
+        outRoot = pathFromQString(outDir);
+        if (outRoot.is_relative()) outRoot = paths_.projectRoot() / outRoot;
+    } else if (!exportCsbDir_.isEmpty()) {
+        outRoot = pathFromQString(exportCsbDir_);
+    }
+    const std::filesystem::path outFile =
+        outRoot.empty()
+            ? (exportJson ? paths_.toJsonPath(csdFile) : paths_.toCsbPath(csdFile))
+            : (exportJson ? paths_.toJsonPath(csdFile, outRoot)
+                          : paths_.toCsbPath(csdFile, outRoot));
+
+    std::error_code ec;
+    std::filesystem::create_directories(outFile.parent_path(), ec);
+    if (ec) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("无法创建导出目录：%1（%2）")
+                            .arg(pathToQString(outFile.parent_path()),
+                                 QString::fromStdString(ec.message()));
+        }
+        return false;
+    }
+
+    const std::string err =
+        exportJson ? csdJsonSerializer_.serializeFile(
+                         pathToUtf8(csdFile), pathToUtf8(outFile),
+                         pathToUtf8(paths_.csdRoot()), pathToUtf8(paths_.csbRoot()))
+                   : csdSerializer_.serializeFile(pathToUtf8(csdFile),
+                                                  pathToUtf8(outFile));
+    if (!err.empty()) {
+        if (errorOut) *errorOut = QString::fromStdString(err);
+        return false;
+    }
+    if (outPath) *outPath = pathToQString(outFile);
+
+    // Best-effort side assets: atlas generation and (for a standalone export root)
+    // copying referenced assets. None of this invalidates the exported file itself.
+    ensureReferencedAtlases(
+        collectDocumentAtlasPlists(paths_, pathToQString(csdFile)));
+    if (!outRoot.empty()) {
+        const QStringList assets =
+            collectDocumentAssets(paths_, pathToQString(csdFile));
+        const AssetCopyResult copy =
+            copyAssetsToDirectory(paths_, assets, pathToQString(outRoot));
+        if (outputPanel_) {
+            outputPanel_->appendLog(
+                QStringLiteral("✓ 已同步 CSD 引用资源：更新 %1，跳过 %2，失败 %3 → %4")
+                    .arg(copy.copied)
+                    .arg(copy.skipped)
+                    .arg(copy.errors.size())
+                    .arg(QDir::toNativeSeparators(pathToQString(outRoot))),
+                !copy.errors.isEmpty());
+        }
+    }
+    if (outputPanel_) {
+        outputPanel_->appendLog(QStringLiteral("已导出原生 %1（Agent）：%2")
+                                    .arg(fmtName, pathToQString(outFile)));
+    }
+    return true;
+}
+
 void MainWindow::onExportAllCsb() {
     const bool exportJson = (projectExportFormat_ == ExportFormat::Json);
     const QString fmtName = exportJson ? QStringLiteral("JSON") : QStringLiteral("CSB");
