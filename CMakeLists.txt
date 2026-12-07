@@ -81,6 +81,10 @@ add_executable(CSDStudio
     src/app/WidgetTypes.h
     src/app/MainWindow.h
     src/app/MainWindow.cpp
+    src/app/MainWindowNodes.cpp
+    src/app/MainWindowResources.cpp
+    src/app/MainWindowProject.cpp
+    src/app/MainWindowExport.cpp
     src/app/workspace/WorkspaceController.h
     src/app/workspace/WorkspaceController.cpp
     src/app/viewport/SceneViewport.h
