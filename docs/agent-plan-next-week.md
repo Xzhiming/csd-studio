@@ -142,3 +142,8 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   已补桥接测试。
 - 12-07 续二十一（P2 set_node_visible）：写 `VisibleForFrame`，同值 no-op、按轮
   撤销，Review 记录 before/after。已补桥接测试。
+- 12-07 续二十二（P2 端到端验收）：`test_agent_bridge` 新增单轮 Full 档位闭环用例，
+  依次跑通 `get_resources` → `create_node` → `set_node_resource`（图集帧）→
+  `set_layout` → `set_scale9` → `capture_viewport` → `run_lint` →
+  `export_document` → `verify_workspace_resources`，并校验 Review 顺序与整轮撤销
+  后的字节级还原。

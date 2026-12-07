@@ -3959,6 +3959,175 @@ int main(int argc, char** argv) {
         assert(bridge.endTurn(readTurn.turnId));
     }
 
+    // P2 acceptance: one Full-profile turn runs the whole authoring loop —
+    // read resources -> create node -> bind atlas frame -> layout -> scale9 ->
+    // capture viewport -> lint -> export -> workspace resource audit.
+    {
+        const std::string sourceBeforeLoop =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn loopTurn = bridge.beginTurn(Profile::Full);
+        const QString loopSession = initSession(port, loopTurn.token.toLatin1());
+        auto callLoop = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, loopTurn.token.toLatin1(), loopSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        // 1. Discover an existing image resource.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("kind"), QStringLiteral("image"));
+            arguments.insert(QStringLiteral("query"), QStringLiteral("bg"));
+            const QJsonObject structured = callLoop(QStringLiteral("get_resources"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonArray resources = structured.value(QStringLiteral("data"))
+                                             .toObject()
+                                             .value(QStringLiteral("resources"))
+                                             .toArray();
+            assert(!resources.isEmpty());
+            assert(resources.at(0).toObject().value(QStringLiteral("path")).toString() ==
+                   QStringLiteral("images/bg.png"));
+        }
+
+        // 2. Create the control.
+        QString nodeId;
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("LoopButton"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured =
+                callLoop(QStringLiteral("create_node"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            nodeId = structured.value(QStringLiteral("data"))
+                         .toObject()
+                         .value(QStringLiteral("nodeId"))
+                         .toString();
+            assert(!nodeId.isEmpty());
+        }
+
+        // 3. Bind an atlas frame.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), nodeId);
+            arguments.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            arguments.insert(QStringLiteral("plist"), QStringLiteral("images/atlas.plist"));
+            arguments.insert(QStringLiteral("frame"), QStringLiteral("icon.png"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callLoop(QStringLiteral("set_node_resource"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+        }
+
+        // 4. Apply layout margins.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), nodeId);
+            arguments.insert(QStringLiteral("margins"),
+                             QJsonObject{{QStringLiteral("left"), 8},
+                                         {QStringLiteral("right"), 8},
+                                         {QStringLiteral("top"), 6},
+                                         {QStringLiteral("bottom"), 6}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callLoop(QStringLiteral("set_layout"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+        }
+
+        // 5. Configure nine-slice insets against the resolved texture size.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), nodeId);
+            arguments.insert(QStringLiteral("left"), 2);
+            arguments.insert(QStringLiteral("right"), 2);
+            arguments.insert(QStringLiteral("top"), 2);
+            arguments.insert(QStringLiteral("bottom"), 2);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callLoop(QStringLiteral("set_scale9"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(host.lastSpritePlist == QStringLiteral("images/atlas.plist"));
+        }
+
+        // 6. Capture the viewport.
+        {
+            const QJsonObject structured =
+                callLoop(QStringLiteral("capture_viewport"), QJsonObject());
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("width"))
+                       .toInt() == 64);
+        }
+
+        // 7. Re-run lint and confirm the returned count is consistent.
+        {
+            const QJsonObject structured =
+                callLoop(QStringLiteral("run_lint"), QJsonObject());
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("count")).toInt() ==
+                   data.value(QStringLiteral("issues")).toArray().size());
+        }
+
+        // 8. Export (saving first).
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("format"), QStringLiteral("csb"));
+            arguments.insert(QStringLiteral("saveFirst"), true);
+            const QJsonObject structured =
+                callLoop(QStringLiteral("export_document"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("outputPath"))
+                       .toString()
+                       .endsWith(QStringLiteral("out.csb")));
+        }
+
+        // 9. Audit workspace resource references.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("docIds"), QJsonArray{docId});
+            arguments.insert(QStringLiteral("limit"), 10);
+            const QJsonObject structured =
+                callLoop(QStringLiteral("verify_workspace_resources"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("totalIssues"))
+                       .toInt() == 3);
+        }
+
+        // Every authoring step is attributed to the loop turn, in order.
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(loopTurn.turnId);
+            const QStringList expectedActions = {
+                QStringLiteral("create_node"), QStringLiteral("set_node_resource"),
+                QStringLiteral("set_layout"), QStringLiteral("set_scale9"),
+                QStringLiteral("export_document")};
+            assert(review.nodeChanges.size() == expectedActions.size());
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        // The loop is still reversible byte-for-byte.
+        assert(bridge.endTurn(loopTurn.turnId));
+        QString loopUndoError;
+        assert(bridge.undoTurn(loopTurn.turnId, &loopUndoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeLoop);
+        assert(host.document.session().findByName("LoopButton") == nullptr);
+    }
+
     bridge.stop();
     assert(!bridge.isRunning());
 
