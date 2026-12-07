@@ -1490,6 +1490,7 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("open_document")));
         assert(names.contains(QStringLiteral("set_preview_device")));
         assert(names.contains(QStringLiteral("set_scale9")));
+        assert(names.contains(QStringLiteral("set_node_visible")));
         assert(names.contains(QStringLiteral("set_timeline_frame")));
         assert(names.contains(QStringLiteral("play_timeline")));
         assert(!names.contains(QStringLiteral("export_document")));
@@ -1885,6 +1886,71 @@ int main(int argc, char** argv) {
             assert(host.document.session().xmlDocument().source() == sourceBeforeEdit);
         }
         assert(bridge.endTurn(undoer.turnId));
+    }
+
+    // set_node_visible: Edit write on VisibleForFrame, undoable per turn.
+    {
+        const std::string sourceBeforeVisible =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn visibleTurn = bridge.beginTurn(Profile::Edit);
+        const QString visibleSession = initSession(port, visibleTurn.token.toLatin1());
+        auto callVisible = [&](QJsonObject arguments) {
+            return callTool(port, visibleTurn.token.toLatin1(), visibleSession,
+                            QStringLiteral("set_node_visible"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        QJsonObject missing;
+        missing.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1002"));
+        missing.insert(QStringLiteral("expectedRevision"), currentRevision());
+        const QJsonObject missingResult = callVisible(missing);
+        assert(!missingResult.value(QStringLiteral("ok")).toBool());
+        assert(missingResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject hide;
+        hide.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1002"));
+        hide.insert(QStringLiteral("visible"), false);
+        hide.insert(QStringLiteral("expectedRevision"), currentRevision());
+        const QJsonObject hideResult = callVisible(hide);
+        assert(hideResult.value(QStringLiteral("ok")).toBool());
+        assert(hideResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("changed"))
+                   .toBool());
+        const csdstudio::core::SceneNode* plain =
+            host.document.session().findByName("Plain");
+        assert(plain != nullptr);
+        assert(!plain->visibleForFrame);
+
+        const qint64 before = currentRevision();
+        hide.insert(QStringLiteral("expectedRevision"), before);
+        const QJsonObject repeated = callVisible(hide);
+        assert(repeated.value(QStringLiteral("ok")).toBool());
+        assert(!repeated.value(QStringLiteral("data"))
+                    .toObject()
+                    .value(QStringLiteral("changed"))
+                    .toBool());
+        assert(currentRevision() == before);
+
+        QJsonObject show = hide;
+        show.insert(QStringLiteral("visible"), true);
+        const QJsonObject showResult = callVisible(show);
+        assert(showResult.value(QStringLiteral("ok")).toBool());
+        plain = host.document.session().findByName("Plain");
+        assert(plain != nullptr);
+        assert(plain->visibleForFrame);
+
+        assert(bridge.endTurn(visibleTurn.turnId));
+        QString visibleUndoError;
+        assert(bridge.undoTurn(visibleTurn.turnId, &visibleUndoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeVisible);
     }
 
     // A user edit after the turn blocks the range undo; force rollback restores the

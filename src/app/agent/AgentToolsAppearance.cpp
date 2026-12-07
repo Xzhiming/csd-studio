@@ -162,6 +162,119 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
     }
 
     {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(QStringLiteral("visible"),
+                          boolProp(true, QStringLiteral("true shows the node, false hides it.")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_node_visible"), QStringLiteral("设置节点可见性"),
+            QStringLiteral("Set the node's VisibleForFrame attribute. Undoable; same value "
+                           "is a no-op."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("visible"),
+                          QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            const QString nodeName = QString::fromStdString(node->name);
+
+            const QJsonValue visibleValue = arguments.value(QStringLiteral("visible"));
+            if (!visibleValue.isBool()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("visible 应为布尔值。"));
+            }
+            const bool visible = visibleValue.toBool();
+            const bool before = node->visibleForFrame;
+            if (before == visible) {
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("节点 %1 的可见性已是目标值，无变化。").arg(nodeName);
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("changed"), false);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(session.revision()));
+                return result;
+            }
+
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            if (!nodeEdit.setAttr(path, "VisibleForFrame",
+                                  core::CsdEditorSession::formatBool(visible),
+                                  "Agent Visible")) {
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("可见性写入失败。"));
+            }
+
+            QJsonArray changes;
+            QJsonObject change;
+            change.insert(QStringLiteral("property"), QStringLiteral("visible"));
+            change.insert(QStringLiteral("before"), before);
+            change.insert(QStringLiteral("after"), visible);
+            changes.append(change);
+
+            QJsonObject review;
+            review.insert(QStringLiteral("docId"), docId);
+            review.insert(QStringLiteral("nodeId"), nodeId);
+            review.insert(QStringLiteral("nodeName"), nodeName);
+            review.insert(QStringLiteral("action"), QStringLiteral("set_node_visible"));
+            review.insert(QStringLiteral("changes"), changes);
+            bridge.recordNodeChange(context.turnId, review);
+
+            ToolResult result;
+            result.summary = visible
+                                 ? QStringLiteral("已显示节点 %1。").arg(nodeName)
+                                 : QStringLiteral("已隐藏节点 %1。").arg(nodeName);
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("visible"), visible);
+            result.data.insert(QStringLiteral("changed"), true);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
+    {
         QJsonObject colorProperties;
         for (const QString& channel : {QStringLiteral("r"), QStringLiteral("g"),
                                        QStringLiteral("b"), QStringLiteral("a")}) {

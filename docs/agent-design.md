@@ -1287,6 +1287,12 @@ P2 set_scale9（12-07）：
   `Scale9OriginX/Y`、`Scale9Width/Height`，与检视器保持一致；同值 no-op，写入失败
   回退本轮已应用属性。`enabled=false` 仅关闭开关并保留原有边距。
 
+P2 set_node_visible（12-07）：
+
+- Edit 档位，`SceneWrite` + `NodePropertyWrite`，写节点 `VisibleForFrame` 属性；
+  与 `set_node_alpha` 相同：同值 no-op、按轮撤销，Review 记录 `visible` 的
+  before/after。隐藏节点不影响其子节点数据，只是运行时/画布不渲染。
+
 验收：
 
 - 自然语言完成“新建按钮并设置位置/文本/资源”。

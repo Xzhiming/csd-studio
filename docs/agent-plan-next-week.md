@@ -140,3 +140,5 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 - 12-07 续二十（P2 set_scale9）：按宿主解析的图片/图集帧尺寸校验九宫格边距，
   写入与检视器一致的属性组；同值 no-op、失败回退，支持 `enabled=false` 关闭开关。
   已补桥接测试。
+- 12-07 续二十一（P2 set_node_visible）：写 `VisibleForFrame`，同值 no-op、按轮
+  撤销，Review 记录 before/after。已补桥接测试。
