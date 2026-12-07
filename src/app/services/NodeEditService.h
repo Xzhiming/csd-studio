@@ -41,6 +41,7 @@ public:
     void sealMergeGroup();
     // Rolls back the last edit (used by atomic multi-attribute writes).
     bool undo();
+    bool redo();
 
     // Transform writes.
     bool setPosition(const std::vector<int>& scenePath, float x, float y,

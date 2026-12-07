@@ -4,6 +4,7 @@
 #include "app/PlatformText.h"
 
 #include "app/PathUtils.h"
+#include "app/services/NodeEditService.h"
 #include "app/ProjectSettings.h"
 #include "app/WidgetTypes.h"
 #include "app/ResourceAudit.h"
@@ -104,7 +105,8 @@ void MainWindow::createNodeUnder(const std::vector<int>& parentScenePath, const 
 
     std::vector<int> newPath;
     csdstudio::core::CsdEditorSession::AddNodeOptions options;
-    if (!doc->session().addNode(parentScenePath, ctype.toStdString(), options, &newPath)) {
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath, ctype.toStdString(), options, &newPath)) {
         outputPanel_->appendLog(QStringLiteral("新建节点失败：%1").arg(ctype), true);
         return;
     }
@@ -137,11 +139,12 @@ void MainWindow::createNodeFromWidgetDrop(const QString& ctype,
                         static_cast<float>(parentLocalPos.y())};
 
     std::vector<int> newPath;
-    if (!doc->session().addNode(parentScenePath, ctype.toStdString(), options, &newPath)) {
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath, ctype.toStdString(), options, &newPath)) {
         // The resolved container may not be extendable (e.g. a hidden/foreign XML element):
         // fall back to the nearest valid insertion parent with its default position.
         csdstudio::core::CsdEditorSession::AddNodeOptions fallback;
-        if (!doc->session().addNode(activeInsertionParent(), ctype.toStdString(), fallback, &newPath)) {
+        if (!nodeEdit.addNode(activeInsertionParent(), ctype.toStdString(), fallback, &newPath)) {
             outputPanel_->appendLog(QStringLiteral("从控件拖拽新建失败：%1").arg(ctype), true);
             return;
         }
@@ -239,10 +242,11 @@ bool MainWindow::createProjectNodeFromCsd(const QString& csdFilePath,
     }
 
     std::vector<int> newPath;
-    if (!doc->session().addNode(parentScenePath,
-                                "ProjectNodeObjectData",
-                                options,
-                                &newPath)) {
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath,
+                          "ProjectNodeObjectData",
+                          options,
+                          &newPath)) {
         outputPanel_->appendLog(
             QStringLiteral("创建 ProjectNode 失败：%1").arg(csdFilePath), true);
         return false;
@@ -252,7 +256,7 @@ bool MainWindow::createProjectNodeFromCsd(const QString& csdFilePath,
     spec.type = "Normal";
     spec.path = relative;
     spec.plist.clear();
-    if (!doc->session().setNodeResource(newPath, "FileData", spec)) {
+    if (!nodeEdit.setResource(newPath, "FileData", spec)) {
         outputPanel_->appendLog(
             QStringLiteral("ProjectNode 已创建，但写入 FileData 失败：%1").arg(csdFilePath), true);
     }
@@ -336,7 +340,8 @@ bool MainWindow::createSpriteFromAtlasFrame(const QString& plistPath,
     }
 
     std::vector<int> newPath;
-    if (!doc->session().addNode(parentScenePath, "SpriteObjectData", options, &newPath)) {
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath, "SpriteObjectData", options, &newPath)) {
         outputPanel_->appendLog(
             QStringLiteral("创建图集精灵失败：%1 / %2").arg(relative, frameName), true);
         return false;
@@ -346,7 +351,7 @@ bool MainWindow::createSpriteFromAtlasFrame(const QString& plistPath,
     spec.type = "PlistSubImage";
     spec.path = frameName.toStdString();
     spec.plist = relative.toStdString();
-    if (!doc->session().setNodeResource(newPath, "FileData", spec)) {
+    if (!nodeEdit.setResource(newPath, "FileData", spec)) {
         outputPanel_->appendLog(
             QStringLiteral("精灵已创建，但写入图集引用失败：%1").arg(frameName), true);
     }
@@ -424,13 +429,14 @@ bool MainWindow::createSpriteFromImage(const QString& imageFilePath,
     }
 
     std::vector<int> newPath;
-    if (!doc->session().addNode(parentScenePath, "SpriteObjectData", options, &newPath)) {
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath, "SpriteObjectData", options, &newPath)) {
         outputPanel_->appendLog(
             QStringLiteral("从图片创建 Sprite 失败：%1").arg(imageFilePath), true);
         return false;
     }
 
-    if (!doc->session().setNodeResource(newPath, "FileData", spec)) {
+    if (!nodeEdit.setResource(newPath, "FileData", spec)) {
         outputPanel_->appendLog(
             QStringLiteral("Sprite 已创建，但写入图片引用失败：%1").arg(imageFilePath), true);
     }
@@ -459,11 +465,12 @@ void MainWindow::deleteSelectedNode() {
 
     int removed = 0;
     std::vector<int> fallbackParent;
+    NodeEditService nodeEdit(doc);
     for (const auto& path : paths) {
         const auto* node = doc->session().nodeAt(path);
         if (!node || node->isSceneRoot) continue;
         std::vector<int> parentPath(path.begin(), path.end() - 1);
-        if (doc->session().removeNode(path)) {
+        if (nodeEdit.removeNode(path)) {
             ++removed;
             if (fallbackParent.empty()) fallbackParent = parentPath;
         }
@@ -643,11 +650,12 @@ bool MainWindow::createSpineWidgetUnder(const std::vector<int>& parentScenePath,
     options.name = nodeName;
 
     std::vector<int> newPath;
-    if (!doc->session().addNode(parentScenePath, "SingleNodeObjectData", options, &newPath)) {
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath, "SingleNodeObjectData", options, &newPath)) {
         outputPanel_->appendLog(QStringLiteral("创建 Spine 节点失败"), true);
         return false;
     }
-    doc->session().setNodeAttr(newPath, "CustomClassName", "Spine", "Set CustomClassName");
+    nodeEdit.setAttr(newPath, "CustomClassName", "Spine", "Set CustomClassName");
     refreshAfterStructuralChange(newPath);
     outputPanel_->appendLog(
         QStringLiteral("已创建 Spine 节点：请在属性面板选择 3.x 骨架 .json（同目录需有同名 .atlas）"));
@@ -673,12 +681,13 @@ bool MainWindow::createCustomWidgetUnder(const std::vector<int>& parentScenePath
         options.position = {static_cast<float>(position.x()), static_cast<float>(position.y())};
     }
     std::vector<int> newPath;
-    if (!doc->session().addNode(parentScenePath, "SingleNodeObjectData", options, &newPath)) {
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath, "SingleNodeObjectData", options, &newPath)) {
         outputPanel_->appendLog(QStringLiteral("创建自定义控件失败"), true);
         return false;
     }
-    doc->session().setNodeAttr(newPath, "CustomClassName", className.toStdString(),
-                               "Set CustomClassName");
+    nodeEdit.setAttr(newPath, "CustomClassName", className.toStdString(),
+                     "Set CustomClassName");
     refreshAfterStructuralChange(newPath);
     outputPanel_->appendLog(QStringLiteral("已创建自定义控件 CustomClassName=%1").arg(className));
     return true;

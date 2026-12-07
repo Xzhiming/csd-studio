@@ -5,6 +5,7 @@
 #include "app/MainWindowSettings.h"
 
 #include "app/PathUtils.h"
+#include "app/services/NodeEditService.h"
 #include "app/ProjectSettings.h"
 #include "app/WidgetTypes.h"
 #include "app/ResourceAudit.h"
@@ -327,7 +328,8 @@ void MainWindow::setupDockPanels() {
             [this](const std::vector<int>& path, const QString& newName) {
                 auto* doc = activeDocument();
                 if (!doc) return;
-                if (!doc->session().renameNode(path, newName.toStdString())) {
+                NodeEditService nodeEdit(doc);
+                if (!nodeEdit.renameNode(path, newName.toStdString())) {
                     hierarchyPanel_->refreshTree();
                 }
                 inspectorPanel_->refreshInspector(true);
@@ -342,8 +344,9 @@ void MainWindow::setupDockPanels() {
                    int insertIndex) {
                 auto* doc = activeDocument();
                 if (!doc) return;
+                NodeEditService nodeEdit(doc);
                 std::vector<int> newPath;
-                if (!doc->session().moveNode(path, newParentPath, insertIndex, &newPath)) {
+                if (!nodeEdit.moveNode(path, newParentPath, insertIndex, &newPath)) {
                     hierarchyPanel_->refreshTree();
                     outputPanel_->appendLog(QStringLiteral("移动节点失败（不能移动到自身子节点内）"), true);
                     return;
@@ -1348,7 +1351,8 @@ void MainWindow::showAboutDialog() {
 
 void MainWindow::onUndo() {
     EditorDocument* doc = activeDocument();
-    if (doc && doc->session().undo()) {
+    NodeEditService nodeEdit(doc);
+    if (doc && nodeEdit.undo()) {
         doc->pruneNodeLocks();
         if (doc->hasSelection() && !doc->session().nodeAt(doc->selectedPath())) {
             doc->clearSelection();
@@ -1367,7 +1371,8 @@ void MainWindow::onUndo() {
 
 void MainWindow::onRedo() {
     EditorDocument* doc = activeDocument();
-    if (doc && doc->session().redo()) {
+    NodeEditService nodeEdit(doc);
+    if (doc && nodeEdit.redo()) {
         doc->pruneNodeLocks();
         if (doc->hasSelection() && !doc->session().nodeAt(doc->selectedPath())) {
             doc->clearSelection();
@@ -1397,7 +1402,8 @@ void MainWindow::alignSelectedInParent(bool horizontal, double anchorRatio) {
                                   : (parent->size.y > 1.0f ? parent->size.y : 0.0);
     const float nextX = horizontal ? static_cast<float>(parentSpan * anchorRatio) : node->position.x;
     const float nextY = horizontal ? node->position.y : static_cast<float>(parentSpan * anchorRatio);
-    if (doc->session().setNodePosition(doc->selectedPath(), nextX, nextY)) {
+    NodeEditService nodeEdit(doc);
+    if (nodeEdit.setPosition(doc->selectedPath(), nextX, nextY)) {
         inspectorPanel_->refreshInspector(false);
         viewport_->update();
         updateWindowAndTabTitles();

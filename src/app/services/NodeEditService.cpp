@@ -64,6 +64,11 @@ bool NodeEditService::undo() {
     return s && s->undo();
 }
 
+bool NodeEditService::redo() {
+    auto* s = session();
+    return s && s->redo();
+}
+
 bool NodeEditService::setPosition(const std::vector<int>& scenePath, float x, float y,
                                   const std::string& mergeKey, const std::string& label) {
     auto* s = session();
