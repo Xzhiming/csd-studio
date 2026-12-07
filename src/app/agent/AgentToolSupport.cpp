@@ -25,6 +25,7 @@
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
+#include "app/services/NodeEditService.h"
 #include "app/atlas/AtlasSourceIndex.h"
 #include "core/scene/NodePropertySchema.h"
 #include "core/scene/SceneModel.h"
@@ -444,14 +445,14 @@ bool readVec2FromObject(const QJsonValue& value, const QString& keyX, const QStr
 // Applies one attribute per undo step, rolling back what was already written when
 // a later step fails, so a failed call leaves the document byte-identical.
 bool applyAttrOps(const std::vector<std::pair<std::string, std::string>>& ops,
-                  core::CsdEditorSession& session, const std::vector<int>& path,
+                  app::NodeEditService& edits, const std::vector<int>& path,
                   const QString& label, bool* anyApplied) {
     *anyApplied = false;
     int applied = 0;
     for (const auto& op : ops) {
-        if (!session.setNodeAttr(path, op.first, op.second, label.toStdString())) {
+        if (!edits.setAttr(path, op.first, op.second, label.toStdString())) {
             while (applied > 0) {
-                session.undo();
+                edits.undo();
                 --applied;
             }
             return false;

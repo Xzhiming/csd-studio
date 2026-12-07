@@ -549,6 +549,7 @@ add_executable(test_agent_bridge
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
     src/app/agent/AgentToolsTurn.cpp
+    src/app/services/NodeEditService.cpp
     src/app/atlas/AtlasSourceIndex.cpp
     src/renderer/PlistAtlas.cpp
     src/app/agent/LiveContext.h

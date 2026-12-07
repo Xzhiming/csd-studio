@@ -25,6 +25,10 @@ namespace csdstudio::app::agent {
 class AgentBridge;
 }
 
+namespace csdstudio::app {
+class NodeEditService;
+}
+
 namespace csdstudio::app::agent::tools {
 
 QJsonObject schemaProp(const QString& type, const QString& description);
@@ -74,7 +78,7 @@ QJsonObject vec2JsonValue(const core::Vec2f& value);
 bool readVec2FromObject(const QJsonValue& value, const QString& keyX, const QString& keyY,
                         core::Vec2f* out, ToolResult* error, const QString& name);
 bool applyAttrOps(const std::vector<std::pair<std::string, std::string>>& ops,
-                  core::CsdEditorSession& session, const std::vector<int>& path,
+                  app::NodeEditService& edits, const std::vector<int>& path,
                   const QString& label, bool* anyApplied);
 QStringList resourceSlotsFor(const QString& ctype);
 const core::ResourceSpec& currentResourceForSlot(const core::SceneNode& node,

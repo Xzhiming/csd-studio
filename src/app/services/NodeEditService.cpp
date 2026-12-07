@@ -59,6 +59,11 @@ void NodeEditService::sealMergeGroup() {
     if (auto* s = session()) s->sealMergeGroup();
 }
 
+bool NodeEditService::undo() {
+    auto* s = session();
+    return s && s->undo();
+}
+
 bool NodeEditService::setPosition(const std::vector<int>& scenePath, float x, float y,
                                   const std::string& mergeKey, const std::string& label) {
     auto* s = session();
@@ -134,6 +139,32 @@ bool NodeEditService::setResource(const std::vector<int>& scenePath,
     if (!s) return false;
     if (enforceSlotRules && !isLegalResourceSlot(scenePath, resourceChildTag)) return false;
     return s->setNodeResource(scenePath, resourceChildTag, spec);
+}
+
+bool NodeEditService::addNode(const std::vector<int>& parentScenePath,
+                              const std::string& ctype,
+                              const core::CsdEditorSession::AddNodeOptions& options,
+                              std::vector<int>* newScenePath) {
+    auto* s = session();
+    return s && s->addNode(parentScenePath, ctype, options, newScenePath);
+}
+
+bool NodeEditService::removeNode(const std::vector<int>& scenePath) {
+    auto* s = session();
+    return s && s->removeNode(scenePath);
+}
+
+bool NodeEditService::renameNode(const std::vector<int>& scenePath,
+                                 const std::string& newName) {
+    auto* s = session();
+    return s && s->renameNode(scenePath, newName);
+}
+
+bool NodeEditService::moveNode(const std::vector<int>& scenePath,
+                               const std::vector<int>& newParentScenePath, int insertIndex,
+                               std::vector<int>* newScenePath) {
+    auto* s = session();
+    return s && s->moveNode(scenePath, newParentScenePath, insertIndex, newScenePath);
 }
 
 } // namespace csdstudio::app

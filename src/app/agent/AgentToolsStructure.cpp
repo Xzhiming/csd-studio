@@ -28,6 +28,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
+#include "app/services/NodeEditService.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/PlistAtlas.h"
@@ -73,6 +74,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
 
             core::CsdEditorSession& session = document->session();
+            [[maybe_unused]] NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             const QString parentNodeId =
@@ -138,7 +140,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
                 session.clearEditContext();
             });
-            created = session.addNode(parentPath, ctype.toStdString(), options, &newPath);
+            created = nodeEdit.addNode(parentPath, ctype.toStdString(), options, &newPath);
             if (!created) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("节点创建失败。"));
@@ -229,6 +231,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
 
             core::CsdEditorSession& session = document->session();
+            [[maybe_unused]] NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             QStringList nodeIds;
@@ -279,7 +282,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             });
             // Delete siblings from the highest index down so lower paths stay valid.
             for (auto it = order.rbegin(); it != order.rend(); ++it) {
-                if (!session.removeNode(*it)) {
+                if (!nodeEdit.removeNode(*it)) {
                     ok = false;
                     break;
                 }
@@ -351,6 +354,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
 
             core::CsdEditorSession& session = document->session();
+            [[maybe_unused]] NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             QStringList nodeIds;
@@ -444,7 +448,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             // Move from the highest path down so earlier paths stay addressable.
             for (auto it = order.rbegin(); it != order.rend(); ++it) {
                 const int targetIndex = insertIndex >= 0 ? insertIndex + applied : -1;
-                if (!session.moveNode(*it, targetPath, targetIndex)) {
+                if (!nodeEdit.moveNode(*it, targetPath, targetIndex)) {
                     ok = false;
                     break;
                 }
@@ -515,6 +519,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
 
             core::CsdEditorSession& session = document->session();
+            [[maybe_unused]] NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             QStringList nodeIds;

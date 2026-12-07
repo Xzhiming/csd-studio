@@ -28,6 +28,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
+#include "app/services/NodeEditService.h"
 #include "core/scene/NodePropertySchema.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
@@ -89,6 +90,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             const core::SceneNode* treeRoot = session.sceneRoot();
@@ -127,7 +129,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
                 session.clearEditContext();
             });
-            if (!session.setNodeAttr(path, "Alpha", std::to_string(alpha), "Agent Alpha")) {
+            if (!nodeEdit.setAttr(path, "Alpha", std::to_string(alpha), "Agent Alpha")) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("Alpha 写入失败。"));
             }
@@ -202,6 +204,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (!requireNodeId(arguments, &nodeId, &error)) return error;
 
             core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             const core::SceneNode* treeRoot = session.sceneRoot();
@@ -245,7 +248,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
                 session.clearEditContext();
             });
-            if (!session.setNodeColor(path, "CColor", next, true)) {
+            if (!nodeEdit.setColor(path, "CColor", next, true)) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("颜色写入失败。"));
             }
@@ -321,6 +324,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             const core::SceneNode* treeRoot = session.sceneRoot();
@@ -419,7 +423,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                 session.clearEditContext();
             });
             if (!ops.empty() &&
-                !applyAttrOps(ops, session, path, QStringLiteral("Set Node Props"),
+                !applyAttrOps(ops, nodeEdit, path, QStringLiteral("Set Node Props"),
                               &anyApplied)) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("属性写入失败。"));
@@ -535,6 +539,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (!requireNodeId(arguments, &nodeId, &error)) return error;
 
             core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             const core::SceneNode* treeRoot = session.sceneRoot();
@@ -796,9 +801,8 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             for (const auto& item : pending) {
                 const bool stepOk =
                     item.kind == Pending::Kind::Attr
-                        ? session.setNodeAttr(path, item.key, item.value,
-                                              "Set Node Text")
-                        : session.setNodeColor(path, item.key, item.color);
+                        ? nodeEdit.setAttr(path, item.key, item.value, "Set Node Text")
+                        : nodeEdit.setColor(path, item.key, item.color);
                 if (!stepOk) {
                     ok = false;
                     break;

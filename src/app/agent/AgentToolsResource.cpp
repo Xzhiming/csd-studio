@@ -28,6 +28,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
+#include "app/services/NodeEditService.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/PlistAtlas.h"
@@ -121,6 +122,7 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             const core::SceneNode* treeRoot = session.sceneRoot();
@@ -242,7 +244,7 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
             [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
                 session.clearEditContext();
             });
-            changed = session.setNodeResource(path, slot.toStdString(), spec);
+            changed = nodeEdit.setResource(path, slot.toStdString(), spec, true);
             if (!changed) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("资源绑定失败。"));

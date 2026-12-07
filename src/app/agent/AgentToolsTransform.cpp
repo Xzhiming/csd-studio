@@ -28,6 +28,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
+#include "app/services/NodeEditService.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/PlistAtlas.h"
@@ -87,6 +88,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (!requireNodeId(arguments, &nodeId, &error)) return error;
 
             core::CsdEditorSession& session = document->session();
+            [[maybe_unused]] NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             core::TransformEdit edit;
@@ -309,6 +311,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             core::CsdEditorSession& session = document->session();
+            [[maybe_unused]] NodeEditService nodeEdit(document);
             if (!requireExpectedRevision(arguments, session, &error)) return error;
 
             const core::SceneNode* treeRoot = session.sceneRoot();
@@ -338,7 +341,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                 [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
                     session.clearEditContext();
                 });
-                changed = session.renameNode(path, newName.toStdString());
+                changed = nodeEdit.renameNode(path, newName.toStdString());
                 if (!changed) {
                     return ToolResult::failure(QStringLiteral("CONFLICT"),
                                                QStringLiteral("节点重命名失败。"));
