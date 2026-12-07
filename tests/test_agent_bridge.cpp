@@ -203,8 +203,14 @@ public:
         return true;
     }
 
-    bool saveDocument(const QString& docId, QString* errorOut) override {
+    bool saveDocument(const QString& docId, QString* errorOut,
+                      QString* errorCodeOut = nullptr) override {
         lastSaveDocId = docId;
+        if (forceExternalChange) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("EXTERNAL_CHANGE");
+            if (errorOut) *errorOut = QStringLiteral("文档已被外部修改。");
+            return false;
+        }
         return document.save(errorOut);
     }
 
@@ -309,8 +315,10 @@ public:
 
     bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
                         const QString& outDir, QString* outPath,
-                        QString* errorOut) override {
+                        QString* errorOut,
+                        QString* errorCodeOut = nullptr) override {
         Q_UNUSED(errorOut);
+        Q_UNUSED(errorCodeOut);
         lastExportDocId = docId;
         lastExportFormat = format;
         lastExportSaveFirst = saveFirst;
@@ -338,6 +346,7 @@ public:
     bool lastTimelinePlaying = false;
     QString lastSpritePath;
     QString lastSpritePlist;
+    bool forceExternalChange = false;
     QString lastExportDocId;
     QString lastExportFormat;
     bool lastExportSaveFirst = false;
@@ -3418,6 +3427,23 @@ int main(int argc, char** argv) {
                    .toBool());
         assert(host.document.session().isDirty());
 
+        // A file changed on disk by another tool is not overwritten.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("docId"), docId);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            host.forceExternalChange = true;
+            const QJsonObject refused =
+                callSave(QStringLiteral("save_document"), arguments);
+            host.forceExternalChange = false;
+            assert(!refused.value(QStringLiteral("ok")).toBool());
+            assert(refused.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("EXTERNAL_CHANGE"));
+            assert(host.document.session().isDirty());
+        }
+
         QJsonObject save;
         save.insert(QStringLiteral("docId"), docId);
         save.insert(QStringLiteral("expectedRevision"), currentRevision());
@@ -3444,6 +3470,16 @@ int main(int argc, char** argv) {
                     .toObject()
                     .value(QStringLiteral("changed"))
                     .toBool());
+
+        // EditorDocument tracks the on-disk bytes: an external edit is detected,
+        // and a user save refreshes the recorded hash.
+        {
+            writeFile(host.document.filePath(), QByteArray("external edit"));
+            assert(host.document.hasExternalChange());
+            QString uiSaveError;
+            assert(host.document.save(&uiSaveError));
+            assert(!host.document.hasExternalChange());
+        }
 
         assert(bridge.endTurn(saveTurn.turnId));
         QString undoError;

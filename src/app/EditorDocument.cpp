@@ -1,5 +1,7 @@
 #include "app/EditorDocument.h"
 
+#include <QCryptographicHash>
+#include <QFile>
 #include <QFileInfo>
 
 #include <algorithm>
@@ -7,6 +9,20 @@
 #include <utility>
 
 namespace csdstudio::app {
+
+namespace {
+
+QByteArray hashFileBytes(const QString& filePath, bool* ok) {
+    if (ok) *ok = false;
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file)) return {};
+    if (ok) *ok = true;
+    return hash.result();
+}
+
+} // namespace
 
 std::uint64_t EditorDocument::nextStableId() {
     static std::atomic<std::uint64_t> next{1};
@@ -21,6 +37,7 @@ bool EditorDocument::openFile(const QString& filePath, QString* errorOut) {
     }
     view_.clearSelection();
     view_.setCameraInitialized(false);
+    refreshDiskHash();
     return true;
 }
 
@@ -30,7 +47,23 @@ bool EditorDocument::save(QString* errorOut) {
         if (errorOut) *errorOut = QString::fromStdString(err);
         return false;
     }
+    refreshDiskHash();
     return true;
+}
+
+void EditorDocument::refreshDiskHash() {
+    bool ok = false;
+    const QByteArray hash = hashFileBytes(filePath(), &ok);
+    hasDiskHash_ = ok;
+    diskHash_ = ok ? hash : QByteArray();
+}
+
+bool EditorDocument::hasExternalChange() const {
+    if (!hasDiskHash_) return false; // Never verified: do not block saves.
+    const QByteArray current = filePath().isEmpty()
+                                   ? QByteArray()
+                                   : hashFileBytes(filePath(), nullptr);
+    return current != diskHash_;
 }
 
 QString EditorDocument::displayTitle() const {

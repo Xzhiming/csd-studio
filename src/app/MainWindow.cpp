@@ -935,10 +935,21 @@ bool MainWindow::layoutAgentBounds(const QString& docId, const QString& deviceId
     return true;
 }
 
-bool MainWindow::saveAgentDocument(const QString& docId, QString* errorOut) {
+bool MainWindow::saveAgentDocument(const QString& docId, QString* errorOut,
+                                   QString* errorCodeOut) {
     EditorDocument* doc = agentBridge_ ? agentBridge_->document(docId) : nullptr;
     if (!doc) {
+        if (errorCodeOut) *errorCodeOut = QStringLiteral("NOT_FOUND");
         if (errorOut) *errorOut = QStringLiteral("未知文档：%1").arg(docId);
+        return false;
+    }
+    // Refuse to overwrite a file another tool changed after we opened/saved it.
+    if (doc->hasExternalChange()) {
+        if (errorCodeOut) *errorCodeOut = QStringLiteral("EXTERNAL_CHANGE");
+        if (errorOut) {
+            *errorOut =
+                QStringLiteral("文档已在磁盘上被外部修改，拒绝覆盖：%1").arg(doc->filePath());
+        }
         return false;
     }
     QString saveError;

@@ -147,3 +147,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `set_layout` → `set_scale9` → `capture_viewport` → `run_lint` →
   `export_document` → `verify_workspace_resources`，并校验 Review 顺序与整轮撤销
   后的字节级还原。
+- 12-07 续二十三（P2 外部修改保护）：`EditorDocument` 打开/保存后记录源文件
+  SHA-256；Agent 保存与导出 saveFirst 前检测磁盘变化，不一致返回
+  `EXTERNAL_CHANGE` 且不覆盖；用户手动保存照常写回并刷新哈希。已补桥接测试。

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QPointF>
 #include <QString>
 #include <cstdint>
@@ -19,6 +20,11 @@ public:
 
     bool openFile(const QString& filePath, QString* errorOut = nullptr);
     bool save(QString* errorOut = nullptr);
+
+    // True when the .csd on disk no longer matches the bytes this document last
+    // opened or saved (another tool or editor changed it). Agent-initiated saves
+    // must refuse instead of overwriting the external change.
+    bool hasExternalChange() const;
 
     QString filePath() const { return QString::fromStdString(session_.filePath()); }
     QString displayTitle() const;
@@ -84,10 +90,13 @@ private:
     static std::uint64_t nextStableId();
     static std::string pathToKey(const std::vector<int>& p);
     std::string lockKeyFor(const std::vector<int>& path) const;
+    void refreshDiskHash();
 
     const std::uint64_t stableId_ = nextStableId();
     csdstudio::core::CsdEditorSession session_;
     DocumentViewState view_;
+    QByteArray diskHash_;
+    bool hasDiskHash_ = false;
 
     std::vector<csd2csb::LintIssue> lintIssues_;
 };

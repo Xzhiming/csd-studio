@@ -78,9 +78,11 @@ public:
                            const std::vector<std::vector<int>>& paths,
                            std::vector<QRectF>* boundsOut, QString* errorOut);
     // Dialog-free save/export used by the Agent bridge; `docId` may be any open tab.
-    bool saveAgentDocument(const QString& docId, QString* errorOut);
+    bool saveAgentDocument(const QString& docId, QString* errorOut,
+                           QString* errorCodeOut = nullptr);
     bool exportAgentDocument(const QString& docId, const QString& format, bool saveFirst,
-                             const QString& outDir, QString* outPath, QString* errorOut);
+                             const QString& outDir, QString* outPath, QString* errorOut,
+                             QString* errorCodeOut = nullptr);
     // Dialog-free open used by the Agent bridge. Only .csd files inside csdRoot
     // are accepted; relative paths resolve against csdRoot.
     bool openAgentDocument(const QString& filePath, QString* docIdOut, QString* errorOut,

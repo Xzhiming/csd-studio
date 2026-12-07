@@ -161,14 +161,16 @@ void MainWindow::onExportCurrentCsb() {
 
 bool MainWindow::exportAgentDocument(const QString& docId, const QString& format,
                                      bool saveFirst, const QString& outDir,
-                                     QString* outPath, QString* errorOut) {
+                                     QString* outPath, QString* errorOut,
+                                     QString* errorCodeOut) {
     EditorDocument* doc = agentBridge_ ? agentBridge_->document(docId) : nullptr;
     if (!doc) {
+        if (errorCodeOut) *errorCodeOut = QStringLiteral("NOT_FOUND");
         if (errorOut) *errorOut = QStringLiteral("未知文档：%1").arg(docId);
         return false;
     }
     if (saveFirst && doc->session().isDirty() &&
-        !saveAgentDocument(docId, errorOut)) {
+        !saveAgentDocument(docId, errorOut, errorCodeOut)) {
         return false;
     }
 

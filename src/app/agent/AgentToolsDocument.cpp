@@ -112,7 +112,8 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
                                                     "Mismatch is rejected with STALE_REVISION.")));
         ToolMeta meta = makeMeta(
             QStringLiteral("save_document"), QStringLiteral("保存文档"),
-            QStringLiteral("Write the document back to its .csd path. No-op when clean. "
+            QStringLiteral("Write the document back to its .csd path. No-op when clean; "
+                           "fails with EXTERNAL_CHANGE if the file changed on disk. "
                            "Not undoable (saving does not change revision)."),
             {ToolEffect::DocumentSave}, QStringLiteral("document"),
             objectSchema(properties, {QStringLiteral("expectedRevision")}));
@@ -133,9 +134,10 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
             const bool changed = session.isDirty();
             if (changed) {
                 QString hostError;
-                if (!context.host->saveDocument(docId, &hostError)) {
+                QString errorCode;
+                if (!context.host->saveDocument(docId, &hostError, &errorCode)) {
                     return ToolResult::failure(
-                        QStringLiteral("INTERNAL"),
+                        errorCode.isEmpty() ? QStringLiteral("INTERNAL") : errorCode,
                         hostError.isEmpty() ? QStringLiteral("保存文档失败。") : hostError);
                 }
                 QJsonObject change;
@@ -258,10 +260,11 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             QString outPath;
             QString hostError;
+            QString errorCode;
             if (!context.host->exportDocument(docId, format, saveFirst, outDir, &outPath,
-                                              &hostError)) {
+                                              &hostError, &errorCode)) {
                 return ToolResult::failure(
-                    QStringLiteral("INTERNAL"),
+                    errorCode.isEmpty() ? QStringLiteral("INTERNAL") : errorCode,
                     hostError.isEmpty() ? QStringLiteral("导出失败。") : hostError);
             }
 

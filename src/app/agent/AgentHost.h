@@ -157,8 +157,10 @@ public:
     }
 
     // Writes the document back to its own .csd path. Returns false on I/O error.
-    virtual bool saveDocument(const QString& docId, QString* errorOut) {
+    virtual bool saveDocument(const QString& docId, QString* errorOut,
+                              QString* errorCodeOut = nullptr) {
         Q_UNUSED(docId);
+        Q_UNUSED(errorCodeOut);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持保存文档。");
         return false;
     }
@@ -168,12 +170,14 @@ public:
     // a save before serialization; the caller still checks dirty state when false.
     virtual bool exportDocument(const QString& docId, const QString& format,
                                 bool saveFirst, const QString& outDir,
-                                QString* outPath, QString* errorOut) {
+                                QString* outPath, QString* errorOut,
+                                QString* errorCodeOut = nullptr) {
         Q_UNUSED(docId);
         Q_UNUSED(format);
         Q_UNUSED(saveFirst);
         Q_UNUSED(outDir);
         Q_UNUSED(outPath);
+        Q_UNUSED(errorCodeOut);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持导出。");
         return false;
     }

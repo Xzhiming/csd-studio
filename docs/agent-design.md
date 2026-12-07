@@ -536,7 +536,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 
 > `get_lint_issues` 只读取当前缓存的检查结果；`run_lint` 会重新执行检查并刷新缓存。两者都不要在未授权情况下修改文档。
 >
-> `save_document` 走编辑器同一条保存路径（`EditorDocument::save`），保存后刷新 Lint 缓存；文档 clean 时为 no-op，不递增 revision。`export_document` 必须明确内容来源：`saveFirst=true`（默认）先保存再序列化；`saveFirst=false` 仅允许在文档 clean 时导出，否则返回 `DOCUMENT_DIRTY`。`format` 缺省跟随工程导出格式；自定义 `outDir` 需要 Full 档位，且相对路径不能越出工程根目录。导出成功后会按需生成图集，并在自定义导出根下同步引用资源；这些附加步骤失败只记录日志，不把已写出的 CSD 导出标记为失败。当前版本尚未实现 `diskHash` 外部修改校验（见进度备注）。
+> `save_document` 走编辑器同一条保存路径（`EditorDocument::save`），保存后刷新 Lint 缓存；文档 clean 时为 no-op，不递增 revision。`export_document` 必须明确内容来源：`saveFirst=true`（默认）先保存再序列化；`saveFirst=false` 仅允许在文档 clean 时导出，否则返回 `DOCUMENT_DIRTY`。`format` 缺省跟随工程导出格式；自定义 `outDir` 需要 Full 档位，且相对路径不能越出工程根目录。导出成功后会按需生成图集，并在自定义导出根下同步引用资源；这些附加步骤失败只记录日志，不把已写出的 CSD 导出标记为失败。Agent 保存前会比对 `diskHash`，磁盘已被外部修改则返回 `EXTERNAL_CHANGE`（用户手动保存不受影响，见进度备注）。
 >
 > `set_node_resource` 的 `slot` 使用 CSD 子标签名，例如 `FileData`、`ImageFileData`、`NormalFileData`、`PressedFileData`、`DisabledFileData`、`FontResource`、`LabelBMFontFile_CNB`、`LabelAtlasFileImage_CNB`、`NormalBackFileData`、`PressedBackFileData`、`DisableBackFileData`、`NodeNormalFileData`、`NodeDisableFileData`、`BackGroundData`、`ProgressBarData`、`BallNormalData`、`BallPressedData`、`BallDisabledData`。服务端按节点 ctype 校验 slot 是否合法；带 `plist` 时必须确认 `frame` 存在，散图/图集自动识别失败则返回 `NOT_FOUND`，不猜测。`path` 省略或空串表示清除槽位；使用 `plist`+`frame` 时不要同时传 `path`。新帧绑定写 `MarkedSubImage`（原有 `PlistSubImage` 节点保留旧类型），子 CSD 只允许绑定到 ProjectNode 的 `FileData`。
 >
@@ -1228,8 +1228,9 @@ P2 文档保存与导出（12-07）：
 - `export_document`：按工程格式或指定 `format` 导出 CSB/JSON；`saveFirst=false`
   且文档 dirty 返回 `DOCUMENT_DIRTY`；自定义 `outDir` 需 Full 档位，相对路径禁止
   越出工程根；导出后按需生成图集并同步自定义导出根的资源。
-- 已知限制：保存前尚未校验磁盘 `diskHash`，外部修改暂不会被拒绝（后续补
-  `EXTERNAL_CHANGE`）。
+- 外部修改保护：`EditorDocument` 在打开/保存后记录磁盘文件的 SHA-256，Agent 保存
+  （`save_document` 与 `export_document` 的 saveFirst）前比对当前字节，不一致返回
+  `EXTERNAL_CHANGE` 并拒绝覆盖；用户手动保存仍按原路径写回并刷新哈希。
 
 P2 Skill 体系（12-07）：
 

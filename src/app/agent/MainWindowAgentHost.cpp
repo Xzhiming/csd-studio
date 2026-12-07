@@ -70,8 +70,9 @@ bool MainWindowAgentHost::layoutBounds(const QString& docId, const QString& devi
     return window_->layoutAgentBounds(docId, deviceId, paths, boundsOut, errorOut);
 }
 
-bool MainWindowAgentHost::saveDocument(const QString& docId, QString* errorOut) {
-    return window_->saveAgentDocument(docId, errorOut);
+bool MainWindowAgentHost::saveDocument(const QString& docId, QString* errorOut,
+                                       QString* errorCodeOut) {
+    return window_->saveAgentDocument(docId, errorOut, errorCodeOut);
 }
 
 bool MainWindowAgentHost::openDocument(const QString& filePath, QString* docIdOut,
@@ -110,9 +111,10 @@ bool MainWindowAgentHost::resolveSpriteSize(const QString& path, const QString& 
 
 bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& format,
                                          bool saveFirst, const QString& outDir,
-                                         QString* outPath, QString* errorOut) {
+                                         QString* outPath, QString* errorOut,
+                                         QString* errorCodeOut) {
     return window_->exportAgentDocument(docId, format, saveFirst, outDir, outPath,
-                                        errorOut);
+                                        errorOut, errorCodeOut);
 }
 
 } // namespace csdstudio::app::agent
