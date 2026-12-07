@@ -6,7 +6,7 @@
 
 ## 1. 背景
 
-项目已经具备可用的编辑器和 Agent 能力，但代码是在功能迭代中持续堆叠出来的。当前主要文件规模：
+项目已经具备可用的编辑器和 Agent 能力，但代码是在功能迭代中持续堆叠出来的。重构前的基线规模：
 
 | 文件 | 行数 | 观察 |
 | --- | ---: | --- |
@@ -318,8 +318,21 @@ struct AgentToolContext {
 
 ## 11. 实施进度
 
-- 阶段 1（Agent 域拆分）：完成。`AgentTools.cpp` 仅保留注册聚合，读/写工具按域拆到 `AgentToolsRead.cpp` 与 `AgentTools{Transform,Structure,Selection,Appearance,Resource,Turn}.cpp`；`AgentBridge` 拆为身份/序列化/轮次三个实现文件。
+- 阶段 1（Agent 域拆分）：完成。`AgentTools.cpp` 仅保留 18 行注册聚合，读/写工具按域拆到 `AgentToolsRead.cpp` 与 `AgentTools{Transform,Structure,Selection,Appearance,Resource,Turn}.cpp`；`AgentBridge` 拆为身份/序列化/轮次三个实现文件。
 - 阶段 2（Workspace 与文档生命周期）：完成。`WorkspaceController` 接管文档集合，`DocumentViewState` 承载选择/相机/参考线/锁定，`MainWindow` 拆为节点/资源/工程/导出四个部分类实现。
 - 阶段 3（编辑规则单一来源）：进行中。
-  - 已新增 `DocumentEditController`，面板与画布的全部写操作（属性、变换、外观、动画、撤销合并组）统一经此转发；`InspectorPanel` / `TimelinePanel` / `HierarchyPanel` / `SceneViewport` 不再直接调用 `session().set*/remove*`。
+  - 已完成：新增 `DocumentEditController`，面板与画布的全部写操作（属性、变换、外观、动画、撤销合并组）统一经此转发；`InspectorPanel` / `TimelinePanel` / `HierarchyPanel` / `SceneViewport` 不再直接调用 `session().set*/remove*`。
+  - 已完成（可读性拆分）：`InspectorPanel` 3280 → 385 行，按属性分区拆到 `InspectorPanelSections.cpp`，控件专属特性再按 ctype 拆到 `InspectorPanelWidgetSections.cpp`；`TimelinePanel` 1812 → 621 行，按播放/关键帧/片段拆成三个部分类实现；`ResourceTreeModel` 从 `ResourcePanel.cpp` 抽到独立头文件。
   - 待办：抽取 `NodePropertySchema` 与 `NodeEditService` / `ResourceService` / `AnimationService`，让面板与 Agent 工具共用同一校验与字节变更路径；补充表驱动测试。
+
+当前主要文件规模（阶段 1–3 完成后）：
+
+| 文件 | 行数 | 说明 |
+| --- | ---: | --- |
+| `src/app/MainWindow.cpp` + 4 个部分类实现 | 1479 + 2049 | 窗口壳；业务拆到节点/资源/工程/导出实现 |
+| `src/app/panels/ResourcePanel.cpp` | 1634 | 资源面板视图装配与交互（模型已抽出） |
+| `src/app/panels/InspectorPanel*.cpp` | 385 + 1245 + 1585 | 分发骨架 + 属性分区 + 控件专属分区 |
+| `src/app/panels/TimelinePanel*.cpp` | 621 + 273 + 832 + 171 | 骨架 / 播放 / 关键帧 / 片段 |
+| `src/app/agent/AgentTools*.cpp` | 18（聚合）+ 各域 286–985 | 按工具域拆分 |
+| `src/app/viewport/SceneViewport*.cpp` | 137（骨架）+ 434/1048/974/196 | 相机 / 渲染 / 交互 / 对齐 |
+| `src/app/controllers/DocumentEditController.cpp` | 约 280 | 视图写入的唯一入口 |
