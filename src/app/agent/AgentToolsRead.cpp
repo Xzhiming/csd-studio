@@ -1127,6 +1127,91 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
             });
     }
 
+    // Read-only workspace scan for missing/invalid resource references.
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("docIds"),
+            arrayProp(QStringLiteral("string"),
+                      QStringLiteral("Optional open document IDs to scope the scan.")));
+        properties.insert(
+            QStringLiteral("dir"),
+            stringProp(QStringLiteral("Optional csdRoot-relative directory; only "
+                                      "issues whose source file is under it are "
+                                      "returned.")));
+        properties.insert(QStringLiteral("limit"),
+                          integerProp(1, 2000, 200,
+                                      QStringLiteral("Maximum issues to return.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("verify_workspace_resources"),
+                QStringLiteral("扫描资源引用"),
+                QStringLiteral("Scan the workspace for missing files, plists, frames "
+                               "and atlas textures. Read-only."),
+                {ToolEffect::ProjectRead}, QStringLiteral("resource"),
+                objectSchema(properties, QStringList())),
+            [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+                QStringList docIds;
+                const QJsonValue docIdsValue =
+                    arguments.value(QStringLiteral("docIds"));
+                if (!docIdsValue.isUndefined()) {
+                    if (!docIdsValue.isArray() || docIdsValue.toArray().size() > 200) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("docIds 应为不超过 200 项的数组。"));
+                    }
+                    for (const QJsonValue& value : docIdsValue.toArray()) {
+                        if (!value.isString() || value.toString().isEmpty()) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("docIds 只能包含非空字符串。"));
+                        }
+                        docIds.append(value.toString());
+                    }
+                }
+                const QString dir = arguments.value(QStringLiteral("dir")).toString();
+                const int limit = std::clamp(
+                    arguments.value(QStringLiteral("limit")).toInt(200), 1, 2000);
+
+                WorkspaceResourceScan scan;
+                QString hostError;
+                QString errorCode;
+                if (!context.host->verifyWorkspaceResources(docIds, dir, limit, &scan,
+                                                           &hostError, &errorCode)) {
+                    return ToolResult::failure(
+                        errorCode.isEmpty() ? QStringLiteral("UNSUPPORTED") : errorCode,
+                        hostError.isEmpty() ? QStringLiteral("资源扫描失败。")
+                                            : hostError);
+                }
+
+                QJsonArray issues;
+                for (const QJsonValue& value : scan.issues) {
+                    if (!value.isObject()) continue;
+                    QJsonObject issue = value.toObject();
+                    issue.insert(QStringLiteral("file"), bridge.displayPath(
+                        issue.value(QStringLiteral("file")).toString()));
+                    issues.append(issue);
+                }
+
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("扫描 %1 个文档、%2 处引用，发现 %3 个资源问题。")
+                        .arg(scan.scannedDocuments)
+                        .arg(scan.checkedReferences)
+                        .arg(scan.totalIssues);
+                result.data.insert(QStringLiteral("issues"), issues);
+                result.data.insert(QStringLiteral("returned"), issues.size());
+                result.data.insert(QStringLiteral("totalIssues"), scan.totalIssues);
+                result.data.insert(QStringLiteral("scannedDocuments"),
+                                   scan.scannedDocuments);
+                result.data.insert(QStringLiteral("checkedReferences"),
+                                   scan.checkedReferences);
+                result.data.insert(QStringLiteral("truncated"),
+                                   issues.size() < scan.totalIssues);
+                return result;
+            });
+    }
+
     // Built-in Skill index and full text. Skills are versioned data, verified
     // against the manifest hash before their content is exposed.
     {

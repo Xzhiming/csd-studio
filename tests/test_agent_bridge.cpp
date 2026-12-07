@@ -232,6 +232,46 @@ public:
         return true;
     }
 
+    bool verifyWorkspaceResources(const QStringList& docIds, const QString& dir, int limit,
+                                  WorkspaceResourceScan* out, QString* errorOut,
+                                  QString* errorCodeOut = nullptr) override {
+        Q_UNUSED(errorOut);
+        lastVerifyDocIds = docIds;
+        lastVerifyDir = dir;
+        lastVerifyLimit = limit;
+        if (docIds.contains(QStringLiteral("doc_missing"))) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("NOT_FOUND");
+            return false;
+        }
+        if (dir == QStringLiteral("outside")) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("OUT_OF_SCOPE");
+            return false;
+        }
+        QJsonArray all;
+        for (int i = 0; i < 3; ++i) {
+            QJsonObject issue;
+            issue.insert(QStringLiteral("kind"), 0);
+            issue.insert(QStringLiteral("kindLabel"), QStringLiteral("缺失文件"));
+            issue.insert(QStringLiteral("file"),
+                         csdRoot_ + QStringLiteral("/ui/Test.csd"));
+            issue.insert(QStringLiteral("nodeName"), QStringLiteral("Node%1").arg(i));
+            issue.insert(QStringLiteral("referencePath"),
+                         QStringLiteral("images/missing%1.png").arg(i));
+            issue.insert(QStringLiteral("plistPath"), QString());
+            issue.insert(QStringLiteral("message"), QStringLiteral("missing"));
+            all.append(issue);
+        }
+        if (out) {
+            QJsonArray capped;
+            for (int i = 0; i < all.size() && i < limit; ++i) capped.append(all.at(i));
+            out->issues = capped;
+            out->scannedDocuments = 4;
+            out->checkedReferences = 12;
+            out->totalIssues = all.size();
+        }
+        return true;
+    }
+
     bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
                         const QString& outDir, QString* outPath,
                         QString* errorOut) override {
@@ -256,6 +296,9 @@ public:
     QString lastSaveDocId;
     QString lastOpenFilePath;
     QString lastPreviewDevice;
+    QStringList lastVerifyDocIds;
+    QString lastVerifyDir;
+    int lastVerifyLimit = 0;
     QString lastExportDocId;
     QString lastExportFormat;
     bool lastExportSaveFirst = false;
@@ -619,7 +662,7 @@ int main(int argc, char** argv) {
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
 
-        // P0 acceptance: exactly the 18 read tools, nothing that writes or
+        // P0 acceptance: exactly the 19 read tools, nothing that writes or
         // reaches the shell/filesystem.
         const QSet<QString> expected = {
             QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
@@ -630,6 +673,7 @@ int main(int argc, char** argv) {
             QStringLiteral("get_atlas_frames"), QStringLiteral("get_timeline"),
             QStringLiteral("run_lint"),         QStringLiteral("get_preview_state"),
             QStringLiteral("get_layout_bounds"), QStringLiteral("capture_viewport"),
+            QStringLiteral("verify_workspace_resources"),
             QStringLiteral("list_skills"),      QStringLiteral("read_skill")};
         assert(names == expected);
     }
@@ -708,6 +752,85 @@ int main(int argc, char** argv) {
                    .value(QStringLiteral("children"))
                    .toArray()
                    .size() == 2);
+    }
+
+    // verify_workspace_resources forwards scope/limit and maps host errors.
+    {
+        auto callVerify = [&](QJsonObject arguments) {
+            return callTool(port, turn.token.toLatin1(), sessionId,
+                            QStringLiteral("verify_workspace_resources"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        const QJsonObject all = callVerify(QJsonObject());
+        assert(all.value(QStringLiteral("ok")).toBool());
+        const QJsonObject allData = all.value(QStringLiteral("data")).toObject();
+        assert(allData.value(QStringLiteral("scannedDocuments")).toInt() == 4);
+        assert(allData.value(QStringLiteral("checkedReferences")).toInt() == 12);
+        assert(allData.value(QStringLiteral("totalIssues")).toInt() == 3);
+        assert(allData.value(QStringLiteral("returned")).toInt() == 3);
+        assert(!allData.value(QStringLiteral("truncated")).toBool());
+        const QJsonArray allIssues = allData.value(QStringLiteral("issues")).toArray();
+        assert(allIssues.size() == 3);
+        assert(allIssues.at(0)
+                   .toObject()
+                   .value(QStringLiteral("file"))
+                   .toString()
+                   .endsWith(QStringLiteral("Test.csd")));
+        assert(allIssues.at(0)
+                   .toObject()
+                   .value(QStringLiteral("kindLabel"))
+                   .toString() == QStringLiteral("缺失文件"));
+        assert(host.lastVerifyLimit == 200);
+        assert(host.lastVerifyDocIds.isEmpty());
+        assert(host.lastVerifyDir.isEmpty());
+
+        QJsonObject capped;
+        capped.insert(QStringLiteral("limit"), 1);
+        const QJsonObject cappedResult = callVerify(capped);
+        const QJsonObject cappedData =
+            cappedResult.value(QStringLiteral("data")).toObject();
+        assert(cappedData.value(QStringLiteral("returned")).toInt() == 1);
+        assert(cappedData.value(QStringLiteral("totalIssues")).toInt() == 3);
+        assert(cappedData.value(QStringLiteral("truncated")).toBool());
+        assert(host.lastVerifyLimit == 1);
+
+        QJsonObject scoped;
+        scoped.insert(QStringLiteral("docIds"), QJsonArray{QStringLiteral("doc_opened")});
+        scoped.insert(QStringLiteral("dir"), QStringLiteral("ui"));
+        const QJsonObject scopedResult = callVerify(scoped);
+        assert(scopedResult.value(QStringLiteral("ok")).toBool());
+        assert(host.lastVerifyDocIds == QStringList{QStringLiteral("doc_opened")});
+        assert(host.lastVerifyDir == QStringLiteral("ui"));
+
+        QJsonObject missingDoc;
+        missingDoc.insert(QStringLiteral("docIds"),
+                          QJsonArray{QStringLiteral("doc_missing")});
+        const QJsonObject missingResult = callVerify(missingDoc);
+        assert(!missingResult.value(QStringLiteral("ok")).toBool());
+        assert(missingResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("NOT_FOUND"));
+
+        QJsonObject outside;
+        outside.insert(QStringLiteral("dir"), QStringLiteral("outside"));
+        const QJsonObject outsideResult = callVerify(outside);
+        assert(!outsideResult.value(QStringLiteral("ok")).toBool());
+        assert(outsideResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("OUT_OF_SCOPE"));
+
+        QJsonObject badDocIds;
+        badDocIds.insert(QStringLiteral("docIds"), QStringLiteral("nope"));
+        const QJsonObject badResult = callVerify(badDocIds);
+        assert(!badResult.value(QStringLiteral("ok")).toBool());
+        assert(badResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
     }
 
     // Built-in skills: index, full text, and hash verification.

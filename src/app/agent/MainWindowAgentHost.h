@@ -44,6 +44,9 @@ public:
     bool openDocument(const QString& filePath, QString* docIdOut, QString* errorOut,
                       QString* errorCodeOut = nullptr) override;
     bool setPreviewDevice(const QString& deviceId, QString* errorOut) override;
+    bool verifyWorkspaceResources(const QStringList& docIds, const QString& dir, int limit,
+                                  WorkspaceResourceScan* out, QString* errorOut,
+                                  QString* errorCodeOut = nullptr) override;
     bool exportDocument(const QString& docId, const QString& format, bool saveFirst,
                         const QString& outDir, QString* outPath,
                         QString* errorOut) override;

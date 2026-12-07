@@ -131,3 +131,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   稳定 `docId`。越界 `OUT_OF_SCOPE`、缺失 `NOT_FOUND`；已补桥接测试。
 - 12-07 续十七（P2 set_preview_device）：按设备名切换适配预览（PreviewConfigure，
   Edit 档位），不修改文档、不进撤销栈；未知设备 `INVALID_ARGS`。已补桥接测试。
+- 12-07 续十八（P2 verify_workspace_resources）：只读扫描工作区资源引用，支持
+  `docIds` / `dir` / `limit`，返回问题列表、扫描计数与截断标记；路径输出为工程
+  相对路径。只读工具现为 19 个。已补桥接测试。

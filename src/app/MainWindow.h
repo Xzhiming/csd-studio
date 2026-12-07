@@ -17,6 +17,7 @@
 
 #include "app/EditorDocument.h"
 #include "app/ProjectSettings.h"
+#include "app/agent/AgentHost.h"
 #include "app/panels/HierarchyPanel.h"
 #include "app/panels/InspectorPanel.h"
 #include "app/panels/OutputPanel.h"
@@ -87,6 +88,12 @@ public:
     // Switches the adaptive preview combo to `deviceId`. Returns false when the
     // device is unknown.
     bool setAgentPreviewDevice(const QString& deviceId, QString* errorOut);
+    // Read-only workspace scan for the Agent bridge. `docIds` / `dir` filter the
+    // issue list; `limit` caps it. Issue file paths stay absolute here.
+    bool verifyAgentWorkspaceResources(const QStringList& docIds, const QString& dir,
+                                       int limit, agent::WorkspaceResourceScan* out,
+                                       QString* errorOut,
+                                       QString* errorCodeOut = nullptr);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.

@@ -47,6 +47,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStatusBar>
@@ -1141,6 +1142,91 @@ bool MainWindow::setAgentPreviewDevice(const QString& deviceId, QString* errorOu
     }
     if (errorOut) *errorOut = QStringLiteral("未知适配预览设备：%1").arg(deviceId);
     return false;
+}
+
+bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
+                                               const QString& dir, int limit,
+                                               agent::WorkspaceResourceScan* out,
+                                               QString* errorOut,
+                                               QString* errorCodeOut) {
+    auto fail = [&](const char* code, const QString& message) {
+        if (errorCodeOut) *errorCodeOut = QString::fromLatin1(code);
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+
+    if (paths_.csdRoot().empty()) {
+        return fail("UNSUPPORTED", QStringLiteral("当前工程没有 csdRoot。"));
+    }
+    if (!out) {
+        return fail("INTERNAL", QStringLiteral("资源扫描缺少输出参数。"));
+    }
+
+    QSet<QString> allowedSources;
+    for (const QString& docId : docIds) {
+        EditorDocument* doc = agentBridge_ ? agentBridge_->document(docId) : nullptr;
+        if (!doc) {
+            return fail("NOT_FOUND", QStringLiteral("未知文档：%1").arg(docId));
+        }
+        const QString path = QFileInfo(doc->filePath()).canonicalFilePath();
+        allowedSources.insert(path.isEmpty() ? QDir::cleanPath(doc->filePath()) : path);
+    }
+
+    const QString csdRoot = pathToQString(paths_.csdRoot());
+    const QString rootCanonical = QFileInfo(csdRoot).canonicalFilePath();
+    QString dirPrefix;
+    if (!dir.trimmed().isEmpty()) {
+        if (rootCanonical.isEmpty()) {
+            return fail("UNSUPPORTED", QStringLiteral("当前工程没有 csdRoot。"));
+        }
+        const QString trimmedDir = dir.trimmed();
+        const QString resolved =
+            QDir::isAbsolutePath(trimmedDir)
+                ? QDir::cleanPath(trimmedDir)
+                : QDir(rootCanonical).absoluteFilePath(trimmedDir);
+        const QString canonical = QFileInfo(resolved).canonicalFilePath();
+        const QString target =
+            canonical.isEmpty() ? QDir::cleanPath(resolved) : canonical;
+        const QString prefix = rootCanonical.endsWith(QLatin1Char('/'))
+                                   ? rootCanonical
+                                   : rootCanonical + QLatin1Char('/');
+        if (!target.startsWith(prefix)) {
+            return fail("OUT_OF_SCOPE", QStringLiteral("dir 必须位于工程 csdRoot 内。"));
+        }
+        dirPrefix = target;
+    }
+
+    const ResourceAuditResult audit = auditWorkspaceResources(paths_);
+    QJsonArray issues;
+    int total = 0;
+    for (const ResourceIssue& issue : audit.issues) {
+        const QString canonical = QFileInfo(issue.sourceFile).canonicalFilePath();
+        const QString source =
+            canonical.isEmpty() ? QDir::cleanPath(issue.sourceFile) : canonical;
+        if (!allowedSources.isEmpty() && !allowedSources.contains(source)) continue;
+        if (!dirPrefix.isEmpty() && source != dirPrefix &&
+            !source.startsWith(dirPrefix + QLatin1Char('/'))) {
+            continue;
+        }
+        ++total;
+        if (issues.size() >= limit) continue;
+
+        QJsonObject entry;
+        entry.insert(QStringLiteral("kind"), static_cast<int>(issue.kind));
+        entry.insert(QStringLiteral("kindLabel"), resourceIssueKindLabel(issue.kind));
+        entry.insert(QStringLiteral("file"), issue.sourceFile);
+        entry.insert(QStringLiteral("nodeName"), issue.nodeName);
+        entry.insert(QStringLiteral("referencePath"), issue.referencePath);
+        entry.insert(QStringLiteral("plistPath"), issue.plistPath);
+        entry.insert(QStringLiteral("message"), issue.message);
+        issues.append(entry);
+    }
+
+    out->issues = issues;
+    out->scannedDocuments = audit.scannedDocuments;
+    out->checkedReferences = audit.checkedReferences;
+    out->totalIssues = total;
+    return true;
 }
 
 void MainWindow::restoreSessionDocuments() {

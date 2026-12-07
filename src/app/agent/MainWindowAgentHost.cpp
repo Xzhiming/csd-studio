@@ -83,6 +83,15 @@ bool MainWindowAgentHost::setPreviewDevice(const QString& deviceId, QString* err
     return window_->setAgentPreviewDevice(deviceId, errorOut);
 }
 
+bool MainWindowAgentHost::verifyWorkspaceResources(const QStringList& docIds,
+                                                   const QString& dir, int limit,
+                                                   WorkspaceResourceScan* out,
+                                                   QString* errorOut,
+                                                   QString* errorCodeOut) {
+    return window_->verifyAgentWorkspaceResources(docIds, dir, limit, out, errorOut,
+                                                  errorCodeOut);
+}
+
 bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& format,
                                          bool saveFirst, const QString& outDir,
                                          QString* outPath, QString* errorOut) {

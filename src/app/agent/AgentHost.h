@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QRectF>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <vector>
 
 namespace csdstudio::app {
@@ -12,6 +14,15 @@ class EditorDocument;
 }
 
 namespace csdstudio::app::agent {
+
+// Result of a read-only workspace resource scan. Issue entries carry absolute
+// source paths; the tool layer converts them to project-relative display paths.
+struct WorkspaceResourceScan {
+    QJsonArray issues; // {kind, file, nodeName, referencePath, plistPath, message}
+    int scannedDocuments = 0;
+    int checkedReferences = 0;
+    int totalIssues = 0;
+};
 
 // Narrow interface between the MCP bridge and the running editor. Implemented by
 // MainWindowAgentHost for the app and by a fake host in tests, so the bridge can be
@@ -89,6 +100,22 @@ public:
         Q_UNUSED(docIdOut);
         Q_UNUSED(errorCodeOut);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持打开文档。");
+        return false;
+    }
+
+    // Read-only scan for missing/invalid resource references. `docIds` limits the
+    // issue list to those open documents; `dir` limits it to source files under a
+    // csdRoot-relative directory; `limit` caps returned issues.
+    virtual bool verifyWorkspaceResources(const QStringList& docIds, const QString& dir,
+                                          int limit, WorkspaceResourceScan* out,
+                                          QString* errorOut,
+                                          QString* errorCodeOut = nullptr) {
+        Q_UNUSED(docIds);
+        Q_UNUSED(dir);
+        Q_UNUSED(limit);
+        Q_UNUSED(out);
+        Q_UNUSED(errorCodeOut);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持资源扫描。");
         return false;
     }
 

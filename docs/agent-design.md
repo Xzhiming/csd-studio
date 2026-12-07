@@ -1211,7 +1211,7 @@ P2 遗留工具补齐（12-07）：
 - `get_layout_bounds`：只读工具，复用适配预览的确定性布局（percent/edge/stretch），
   返回节点在指定设备下的世界坐标包围盒；`deviceId` 缺失/无效回退设计尺寸。
 
-只读工具总数为 18（新增 `get_layout_bounds`、`list_skills`、`read_skill`）。
+只读工具总数为 19（新增 `get_layout_bounds`、`list_skills`、`read_skill`、`verify_workspace_resources`）。
 
 P2 时间轴工具（12-07）：
 
@@ -1260,6 +1260,13 @@ P2 set_preview_device（12-07）：
 
 - Edit 档位，`PreviewConfigure` 效果；按设备名切换编辑器适配预览，不修改文档、
   不进撤销栈；未知设备返回 `INVALID_ARGS`，结果附带最新 `previewState()`。
+
+P2 verify_workspace_resources（12-07）：
+
+- 只读工具，复用 `auditWorkspaceResources` 扫描工作区内的 `.csd` / `.csi` 引用；
+  `docIds` 限定已打开文档、`dir` 限定 `csdRoot` 下的源文件、`limit` 限制返回条数；
+  返回 `issues[]`、`totalIssues`、`truncated` 与扫描计数，结果中的文件路径转成
+  工程相对路径。
 
 验收：
 
