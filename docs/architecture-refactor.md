@@ -1,6 +1,6 @@
 # 架构重构设计
 
-> 状态：已确认，分阶段实施中（阶段 1–2 完成，阶段 3 进行中）
+> 状态：已确认，分阶段实施中（阶段 1–3 完成，阶段 4 进行中）
 > 范围：`src/app` 的分层与职责边界；`src/core`、`csd2csb` 只做内部拆分，不改变对外行为
 > 原则：行为不变、工具协议不变、撤销语义不变、每个阶段独立可回滚
 
@@ -278,7 +278,7 @@ struct AgentToolContext {
 - **字节级回归**：所有写工具继续验证“撤销后 CSD 字节完全一致”。
 - **服务层测试**：为 `NodeEditService`、`NodePropertySchema`、`WorkspaceController` 增加不依赖 MCP/窗口的测试。
 - **契约测试**：工具名、schema、错误码对比重构前的快照。
-- **依赖检查**：脚本检查 `views` 不含 `session().set`、`core` 不含 `Q` 头、`transport` 不含 `SceneModel.h`。
+- **依赖检查**：`scripts/check_architecture.py` 已加入 ctest（`architecture_dependencies`），检查 `views` 不含 `session().set*`/`undo()`/`redo()`、`core` 不含 Qt 头、`transport` 不含领域类型、Agent 工具不直接写 session。
 
 ## 7. 风险与处理
 
@@ -320,14 +320,17 @@ struct AgentToolContext {
 
 - 阶段 1（Agent 域拆分）：完成。`AgentTools.cpp` 仅保留 18 行注册聚合，读/写工具按域拆到 `AgentToolsRead.cpp` 与 `AgentTools{Transform,Structure,Selection,Appearance,Resource,Turn}.cpp`；`AgentBridge` 拆为身份/序列化/轮次三个实现文件。
 - 阶段 2（Workspace 与文档生命周期）：完成。`WorkspaceController` 接管文档集合，`DocumentViewState` 承载选择/相机/参考线/锁定，`MainWindow` 拆为节点/资源/工程/导出四个部分类实现。
-- 阶段 3（编辑规则单一来源）：进行中。
+- 阶段 3（编辑规则单一来源）：完成。
   - 已完成：新增 `DocumentEditController`，面板与画布的全部写操作（属性、变换、外观、动画、撤销合并组）统一经此转发；`InspectorPanel` / `TimelinePanel` / `HierarchyPanel` / `SceneViewport` 不再直接调用 `session().set*/remove*`。
   - 已完成（规则单一来源）：`core/scene/NodePropertySchema` 统一 ctype 能力、资源槽位与 `set_node_props` 白名单；Inspector 的尺寸/Scale9 判断、Agent 的 ctype/槽位/属性校验都改为查询 schema。
   - 已完成（文本规则单一来源）：文本属性名（`LabelText`、`FontSize`、描边/阴影等）、字号与描边取值范围、水平/垂直对齐的 token→CSD 编码表统一放在 `NodePropertySchema` 的 `text` 命名空间；Inspector 文本分区与 Agent `set_node_text` 共用同一份定义。
   - 已完成（Service 层）：`NodeEditService` 负责节点属性/变换/外观/资源写入（strict 模式校验槽位），`AnimationEditService` 负责动画写入；`DocumentEditController` 变为两个服务的组合入口，公开 API 不变。
   - 已完成（可读性拆分）：`InspectorPanel` 3280 → 385 行，按属性分区拆到 `InspectorPanelSections.cpp`，控件专属特性再按 ctype 拆到 `InspectorPanelWidgetSections.cpp`；`TimelinePanel` 1812 → 621 行，按播放/关键帧/片段拆成三个部分类实现；`ResourceTreeModel` 从 `ResourcePanel.cpp` 抽到独立头文件；`ResourcePanel` 2124 → 837 行，搜索/索引、悬停预览、文件操作分别拆到 `ResourcePanelSearch/Preview/Files.cpp`，共享小工具放进 `ResourcePanelSupport.h`。
-  - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单/文本规则）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 25 个测试通过。
-  - 剩余：`NodeEditService` 目前仍是 session 的领域封装，尚未把面板与 Agent 对同一属性的写入路径完全收拢为同一函数；`TimelineTrackView`、`SceneModel.cpp` 仍是下一批可拆对象。
+  - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单/文本规则）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 26 个测试通过。
+  - 已完成（依赖护栏）：`MainWindow` 的节点结构/资源/属性写入也改经 `NodeEditService`；`scripts/check_architecture.py` 检查 core 无 Qt、views 无 session 直写、transport 无领域类型、Agent 工具无 session 直写，并作为 ctest 运行。
+- 阶段 4（视图层拆分）：进行中。
+  - 已完成：`InspectorPanel`、`TimelinePanel`、`ResourcePanel` 已按职责拆分；`ResourcePanel` 的搜索/索引、悬停预览、文件操作已独立成文件。
+  - 剩余：`TimelineTrackView.cpp`、`SceneModel.cpp` 仍是下一批可拆对象；`MainWindow` 的 `--smoke-*` 入口尚未迁出。
 
 当前主要文件规模（阶段 1–3 完成后）：
 

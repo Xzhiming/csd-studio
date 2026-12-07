@@ -246,6 +246,14 @@ endif()
 
 # 4. Unit tests
 enable_testing()
+
+# Dependency rules from docs/architecture-refactor.md section 3.3.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME architecture_dependencies
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_architecture.py)
+endif()
 add_executable(test_csdstudio_core
     tests/test_csdstudio_core.cpp
 )
