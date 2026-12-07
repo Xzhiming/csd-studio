@@ -106,3 +106,7 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   补 `relativeTo=parent/canvas`；新增只读 `get_layout_bounds`（按预览设备的确定性
   布局返回世界包围盒）。均已补 `test_agent_bridge` 与 `test_scene_viewport` 覆盖；
   只读工具现为 16 个。
+- 12-07 续十一（P2 时间轴写入）：`set_timeline_keyframes`（按属性类型 upsert，
+  支持 tween/easing，无 ActionTag 时自动分配）、`set_animation_events`
+  （整体替换 FrameEvent 轨道）与 `set_animation_clip`（片段增删改 + duration/speed）
+  已完成并补桥接测试；整轮撤销后 CSD 字节级还原。

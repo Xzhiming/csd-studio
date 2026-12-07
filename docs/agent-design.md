@@ -542,7 +542,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `set_layout` 的 `margins` / `percent` / `edge` / `stretch` 均已开放（P2 补齐 percent / edge / stretch）：`percent` 分别写 `PositionPercentXEnabled` / `PositionPercentYEnabled` 与 `PrePosition`，`size` 写 `PercentWidth` / `PercentHeight` 与 `PreSize`；`edge` 写 `HorizontalEdge` / `VerticalEdge`；`stretch` 写 `StretchWidthEnable` / `StretchHeightEnable`。先校验参数再写入，失败回退本轮已应用的改动；不支持的组合返回 `UNSUPPORTED`，不要用直接改属性的方式绕开联动规则。
 >
-> 时间轴工具要求节点有唯一非零 `ActionTag`；没有时由工具分配并返回新值，Review 中记录该属性变化。支持的属性轨道以 `CsdEditorSession` 当前实现为准（Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor）。
+> 时间轴写入已开放：`set_timeline_keyframes` 按 `property` 的取值类型 upsert 关键帧（`{x,y}` / 数字 / 布尔 / `{r,g,b,a}`，可选 `tween` 与 `easing`），一次调用写成一个 undo step；`set_animation_events` 整体替换 FrameEvent 轨道（空数组表示删除）；`set_animation_clip` 处理片段的 create/rename/remove 以及文档级 `duration` / `speed`。节点没有 `ActionTag` 时由前两个工具分配唯一正值并返回 `assignedActionTag=true`，Review 记录该属性变化。支持的属性轨道为 Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor；重复写入相同值不产生修改。
 >
 > `open_document` 只允许打开项目内的 `.csd`（P1）；`.csi` 通过资源/图集只读工具访问，不开放编辑。`create_node` 只接受 P1 验证过的 ctype 白名单（使用完整 ctype 值：`SpriteObjectData` / `ImageViewObjectData` / `TextObjectData` / `ButtonObjectData` / `PanelObjectData` / `ScrollViewObjectData` / `ListViewObjectData` / `PageViewObjectData` / `LoadingBarObjectData` / `SliderObjectData` / `CheckBoxObjectData` / `TextFieldObjectData` / `SingleNodeObjectData`；不接受 `Text` 这类短名，避免与控件库键名混淆），未知 ctype 返回 `UNSUPPORTED`。
 >
@@ -1212,6 +1212,14 @@ P2 遗留工具补齐（12-07）：
   返回节点在指定设备下的世界坐标包围盒；`deviceId` 缺失/无效回退设计尺寸。
 
 只读工具总数为 16（新增 `get_layout_bounds`）。
+
+P2 时间轴工具（12-07）：
+
+- `set_timeline_keyframes`：按属性类型 upsert 关键帧，支持 `tween` 与 `easing`；
+  整次调用一个 undo step，重复值 no-op；节点无 `ActionTag` 时自动分配。
+- `set_animation_events`：整体替换 FrameEvent 轨道，空数组删除；重复值 no-op。
+- `set_animation_clip`：片段 create/rename/remove 以及 `duration` / `speed`；
+  多步改动失败时回退已应用的部分。片段属于文档级变更，Review 行不带 `nodeId`。
 
 验收：
 

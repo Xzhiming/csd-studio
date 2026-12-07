@@ -160,6 +160,8 @@ add_executable(CSDStudio
     src/app/agent/AgentToolsSelection.cpp
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
+
+    src/app/agent/AgentToolsTimeline.cpp
     src/app/agent/AgentToolsTurn.cpp
     src/app/agent/LiveContext.h
     src/app/agent/LiveContext.cpp
@@ -572,6 +574,8 @@ add_executable(test_agent_bridge
     src/app/agent/AgentToolsSelection.cpp
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
+
+    src/app/agent/AgentToolsTimeline.cpp
     src/app/agent/AgentToolsTurn.cpp
     src/app/services/NodeEditService.cpp
     src/app/atlas/AtlasSourceIndex.cpp

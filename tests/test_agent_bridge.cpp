@@ -41,6 +41,11 @@ const char* kCsdFixture = R"(<GameProjectFile>
           <Position X="10" Y="20" />
           <Children/>
         </AbstractNodeData>
+        <AbstractNodeData Name="Plain" Tag="1002" ctype="SingleNodeObjectData">
+          <Size X="50" Y="50" />
+          <Position X="0" Y="0" />
+          <Children/>
+        </AbstractNodeData>
       </Children>
     </ObjectData>
     <Animation Duration="30" Speed="1" ActivedAnimationName="Default">
@@ -658,7 +663,7 @@ int main(int argc, char** argv) {
         assert(root.value(QStringLiteral("nodeId")).toString() == QStringLiteral("root"));
         assert(root.value(QStringLiteral("stable")).toBool());
         const QJsonArray children = root.value(QStringLiteral("children")).toArray();
-        assert(children.size() == 1);
+        assert(children.size() == 2);
         assert(children.first().toObject().value(QStringLiteral("nodeId")).toString() ==
                QStringLiteral("tag:1001"));
         assert(children.first().toObject().value(QStringLiteral("stable")).toBool());
@@ -2450,6 +2455,250 @@ int main(int argc, char** argv) {
         QString undoError;
         assert(bridge.undoTurn(layoutTurn.turnId, &undoError));
         assert(host.document.session().xmlDocument().source() == sourceBeforeLayout);
+        assert(host.document.session().sceneNodeCount() == baseCount);
+    }
+
+    // Timeline write tools: key frames, FrameEvent markers and clip ranges, all
+    // attributed to the turn and undone byte-for-byte.
+    {
+        const std::string sourceBeforeTimeline =
+            host.document.session().xmlDocument().source();
+        const int baseCount = host.document.session().sceneNodeCount();
+        const AgentBridge::Turn timelineTurn = bridge.beginTurn(Profile::Edit);
+        const QString timelineSession = initSession(port, timelineTurn.token.toLatin1());
+
+        auto callTimeline = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, timelineTurn.token.toLatin1(), timelineSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        auto errorCode = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        // Upsert two Position keys on the existing ActionTag 10.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("property"), QStringLiteral("Position"));
+            arguments.insert(
+                QStringLiteral("keys"),
+                QJsonArray{
+                    QJsonObject{{QStringLiteral("frameIndex"), 5},
+                                {QStringLiteral("value"),
+                                 QJsonObject{{QStringLiteral("x"), 1},
+                                             {QStringLiteral("y"), 2}}}},
+                    QJsonObject{{QStringLiteral("frameIndex"), 10},
+                                {QStringLiteral("tween"), false},
+                                {QStringLiteral("value"),
+                                 QJsonObject{{QStringLiteral("x"), 3},
+                                             {QStringLiteral("y"), 4}}}}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured =
+                callTimeline(QStringLiteral("set_timeline_keyframes"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("actionTag")).toInt() == 10);
+            assert(!data.value(QStringLiteral("assignedActionTag")).toBool());
+
+            const csdstudio::core::AnimationData& anim = host.document.session().animation();
+            const csdstudio::core::AnimKeyFrame* key = anim.findKeyFrame(10, "Position", 5);
+            assert(key != nullptr);
+            assert(std::fabs(key->value2.x - 1.0f) < 1e-4f);
+            assert(std::fabs(key->value2.y - 2.0f) < 1e-4f);
+            const csdstudio::core::AnimKeyFrame* stepped = anim.findKeyFrame(10, "Position", 10);
+            assert(stepped != nullptr);
+            assert(!stepped->tween);
+        }
+
+        // Repeating the same keys is a no-op.
+        {
+            const qint64 before = currentRevision();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("property"), QStringLiteral("Position"));
+            arguments.insert(
+                QStringLiteral("keys"),
+                QJsonArray{QJsonObject{
+                    {QStringLiteral("frameIndex"), 5},
+                    {QStringLiteral("value"),
+                     QJsonObject{{QStringLiteral("x"), 1}, {QStringLiteral("y"), 2}}}}});
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject structured =
+                callTimeline(QStringLiteral("set_timeline_keyframes"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(!structured.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+
+            QJsonObject unsupported = arguments;
+            unsupported.insert(QStringLiteral("property"), QStringLiteral("FileData"));
+            unsupported.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callTimeline(QStringLiteral("set_timeline_keyframes"),
+                                         unsupported)) ==
+                   QStringLiteral("INVALID_ARGS"));
+        }
+
+        // FrameEvent track replacement and no-op detection.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("events"),
+                             QJsonArray{QJsonObject{{QStringLiteral("frame"), 3},
+                                                    {QStringLiteral("value"),
+                                                     QStringLiteral("hit")}},
+                                        QJsonObject{{QStringLiteral("frame"), 7},
+                                                    {QStringLiteral("value"),
+                                                     QStringLiteral("boom")}}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured =
+                callTimeline(QStringLiteral("set_animation_events"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::AnimTrack* track =
+                host.document.session().animation().findTrack(10, "FrameEvent");
+            assert(track != nullptr);
+            assert(track->frames.size() == 2);
+            assert(track->frames[0].frameIndex == 3);
+            assert(track->frames[0].eventValue == "hit");
+            assert(track->frames[1].eventValue == "boom");
+
+            const qint64 before = currentRevision();
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject repeat =
+                callTimeline(QStringLiteral("set_animation_events"), arguments);
+            assert(repeat.value(QStringLiteral("ok")).toBool());
+            assert(!repeat.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+        }
+
+        // A node without an ActionTag (Plain, tag:1002) gets a fresh one when keying.
+        {
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("Plain");
+            assert(node != nullptr);
+            assert(node->actionTag == 0);
+
+            QJsonObject keys;
+            keys.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1002"));
+            keys.insert(QStringLiteral("property"), QStringLiteral("Alpha"));
+            keys.insert(QStringLiteral("keys"),
+                        QJsonArray{QJsonObject{{QStringLiteral("frameIndex"), 0},
+                                               {QStringLiteral("value"), 255}}});
+            keys.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured =
+                callTimeline(QStringLiteral("set_timeline_keyframes"), keys);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("assignedActionTag")).toBool());
+            const int assignedTag = data.value(QStringLiteral("actionTag")).toInt();
+            assert(assignedTag > 10);
+            const csdstudio::core::SceneNode* after =
+                host.document.session().findByName("Plain");
+            assert(after != nullptr);
+            assert(after->actionTag == assignedTag);
+            assert(host.document.session().animation().findKeyFrame(
+                       assignedTag, "Alpha", 0) != nullptr);
+        }
+
+        // Clip create/rename/remove plus duration and speed.
+        {
+            QJsonObject create;
+            create.insert(QStringLiteral("operation"), QStringLiteral("create"));
+            create.insert(QStringLiteral("name"), QStringLiteral("Walk"));
+            create.insert(QStringLiteral("startIndex"), 0);
+            create.insert(QStringLiteral("endIndex"), 15);
+            create.insert(QStringLiteral("duration"), 40);
+            create.insert(QStringLiteral("speed"), 1.5);
+            create.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured =
+                callTimeline(QStringLiteral("set_animation_clip"), create);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::AnimationData& anim = host.document.session().animation();
+            assert(anim.duration == 40);
+            assert(std::fabs(anim.speed - 1.5f) < 1e-4f);
+            assert(anim.activeName == "Walk");
+            bool found = false;
+            for (const csdstudio::core::AnimClipRange& clip : anim.clips) {
+                if (clip.name == "Walk") {
+                    found = true;
+                    assert(clip.startIndex == 0 && clip.endIndex == 15);
+                }
+            }
+            assert(found);
+
+            QJsonObject duplicate;
+            duplicate.insert(QStringLiteral("operation"), QStringLiteral("create"));
+            duplicate.insert(QStringLiteral("name"), QStringLiteral("Walk"));
+            duplicate.insert(QStringLiteral("startIndex"), 0);
+            duplicate.insert(QStringLiteral("endIndex"), 5);
+            duplicate.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callTimeline(QStringLiteral("set_animation_clip"),
+                                         duplicate)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject rename;
+            rename.insert(QStringLiteral("operation"), QStringLiteral("rename"));
+            rename.insert(QStringLiteral("name"), QStringLiteral("Walk"));
+            rename.insert(QStringLiteral("newName"), QStringLiteral("Run"));
+            rename.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(callTimeline(QStringLiteral("set_animation_clip"), rename)
+                       .value(QStringLiteral("ok"))
+                       .toBool());
+
+            QJsonObject remove;
+            remove.insert(QStringLiteral("operation"), QStringLiteral("remove"));
+            remove.insert(QStringLiteral("name"), QStringLiteral("Run"));
+            remove.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(callTimeline(QStringLiteral("set_animation_clip"), remove)
+                       .value(QStringLiteral("ok"))
+                       .toBool());
+            for (const csdstudio::core::AnimClipRange& clip :
+                 host.document.session().animation().clips) {
+                assert(clip.name != "Run");
+            }
+
+            QJsonObject missing;
+            missing.insert(QStringLiteral("operation"), QStringLiteral("remove"));
+            missing.insert(QStringLiteral("name"), QStringLiteral("Nope"));
+            missing.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callTimeline(QStringLiteral("set_animation_clip"), missing)) ==
+                   QStringLiteral("NOT_FOUND"));
+        }
+
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(timelineTurn.turnId);
+            const QStringList expectedActions = {
+                QStringLiteral("set_timeline_keyframes"),
+                QStringLiteral("set_animation_events"),
+                QStringLiteral("set_timeline_keyframes"),
+                QStringLiteral("set_animation_clip"),
+                QStringLiteral("set_animation_clip"),
+                QStringLiteral("set_animation_clip")};
+            assert(review.nodeChanges.size() == expectedActions.size());
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        assert(bridge.endTurn(timelineTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(timelineTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeTimeline);
         assert(host.document.session().sceneNodeCount() == baseCount);
     }
 
