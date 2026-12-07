@@ -12,10 +12,10 @@ class QTimer;
 namespace csdstudio::app::agent {
 
 class AgentBridge;
+class AgentLauncher;
 
-// P0b minimal session panel: starts the loopback MCP server, creates one read-only
-// turn, shows the temp MCP config and the live context, and stops the session when
-// the window closes.
+// P0b session panel: starts the loopback MCP server, creates one read-only turn,
+// launches Claude Code through AgentLauncher, and shows its streamed events.
 class AgentSessionDialog : public QDialog {
     Q_OBJECT
 
@@ -31,23 +31,33 @@ protected:
 private:
     void startSession();
     void stopSession();
+    void prepareTurn();
+    void startAgent();
+    void cancelAgent();
     void updateUi();
     void refreshContext();
     void copyConfig();
+    void appendLog(const QString& text);
 
     AgentBridge* bridge_ = nullptr;
+    AgentLauncher* launcher_ = nullptr;
     QString turnId_;
     QString token_;
     QString configPath_;
+    QString lastError_;
+    bool turnConsumed_ = false;
     QTimer* contextTimer_ = nullptr;
 
     QLabel* statusLabel_ = nullptr;
     QLineEdit* endpointEdit_ = nullptr;
     QLineEdit* tokenEdit_ = nullptr;
     QLineEdit* configEdit_ = nullptr;
+    QLineEdit* promptEdit_ = nullptr;
     QLabel* commandLabel_ = nullptr;
     QPlainTextEdit* contextView_ = nullptr;
     QPlainTextEdit* logView_ = nullptr;
+    QPushButton* launchButton_ = nullptr;
+    QPushButton* cancelButton_ = nullptr;
     QPushButton* stopButton_ = nullptr;
 };
 

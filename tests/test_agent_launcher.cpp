@@ -1,0 +1,191 @@
+#include <QCoreApplication>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonObject>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <cassert>
+#include <iostream>
+#include <string>
+
+#include "app/agent/AgentLauncher.h"
+
+using namespace csdstudio::app::agent;
+
+namespace {
+
+QString shellQuote(const QString& value) {
+    QString quoted = value;
+    quoted.replace(QStringLiteral("'"), QStringLiteral("'\\''"));
+    return QStringLiteral("'") + quoted + QStringLiteral("'");
+}
+
+bool writeExecutable(const QString& path, const QByteArray& body) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    file.write("#!/bin/sh\n");
+    file.write(body);
+    file.close();
+    return file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                               QFileDevice::ExeOwner);
+}
+
+QStringList readDump(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    QStringList args = QString::fromUtf8(file.readAll())
+                           .split(QLatin1Char('\n'), Qt::KeepEmptyParts);
+    if (!args.isEmpty() && args.last().isEmpty()) args.removeLast();
+    return args;
+}
+
+void writeConfig(const QString& path) {
+    QFile file(path);
+    assert(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    file.write(
+        R"({"mcpServers":{"csdstudio":{"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"Bearer SECRET_TOKEN"}}}})");
+    file.close();
+}
+
+struct RunResult {
+    bool started = false;
+    bool text = false;
+    bool finished = false;
+    bool turnOk = false;
+    bool timedOut = false;
+    bool authError = false;
+    QString sessionId;
+    QString resultText;
+    QList<AgentLauncher::Error> errors;
+};
+
+RunResult runLauncher(const QString& configPath) {
+    AgentLauncher launcher;
+    RunResult result;
+
+    QObject::connect(&launcher, &AgentLauncher::started, [&](const QString& id,
+                                                             const QJsonObject&) {
+        result.started = true;
+        result.sessionId = id;
+    });
+    QObject::connect(&launcher, &AgentLauncher::assistantText,
+                     [&](const QString&) { result.text = true; });
+    QObject::connect(&launcher, &AgentLauncher::turnFinished,
+                     [&](bool ok, const QString& text, qint64) {
+                         result.turnOk = ok;
+                         result.resultText = text;
+                     });
+    QObject::connect(&launcher, &AgentLauncher::errorOccurred,
+                     [&](AgentLauncher::Error error, const QString&) {
+                         result.errors.append(error);
+                         if (error == AgentLauncher::Error::AuthenticationFailed) {
+                             result.authError = true;
+                         }
+                     });
+
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, [&]() {
+        result.timedOut = true;
+        loop.quit();
+    });
+    QObject::connect(&launcher, &AgentLauncher::finished,
+                     [&](int, QProcess::ExitStatus) {
+                         result.finished = true;
+                         loop.quit();
+                     });
+
+    QString error;
+    if (!launcher.start(configPath, QStringLiteral("读取当前工程"), &error)) {
+        result.errors.append(AgentLauncher::Error::StartFailed);
+        std::cerr << "start failed: " << error.toStdString() << "\n";
+    }
+    timeout.start(15000);
+    loop.exec();
+    return result;
+}
+
+void testHappyPath(const QString& dir) {
+    const QString dumpPath = dir + QStringLiteral("/args.txt");
+    const QString exePath = dir + QStringLiteral("/fake-claude");
+    const QByteArray body =
+        "{ for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done; } > " +
+        shellQuote(dumpPath).toUtf8() +
+        "\n"
+        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_1\","
+        "\"mcp_servers\":[{\"name\":\"csdstudio\",\"status\":\"connected\"}]}'\n"
+        "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
+        "{\"type\":\"text\",\"text\":\"已读取工程\"}]}}'\n"
+        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+        "\"result\":\"完成\",\"duration_ms\":12}'\n"
+        "exit 0\n";
+    assert(writeExecutable(exePath, body));
+
+    const QString configPath = dir + QStringLiteral("/mcp.json");
+    writeConfig(configPath);
+
+    qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
+    const RunResult result = runLauncher(configPath);
+    qunsetenv("CSDSTUDIO_CLAUDE_EXECUTABLE");
+
+    assert(!result.timedOut);
+    assert(result.started);
+    assert(result.sessionId == QStringLiteral("fake_1"));
+    assert(result.text);
+    assert(result.turnOk);
+    assert(result.resultText == QStringLiteral("完成"));
+    assert(result.finished);
+
+    const QStringList args = readDump(dumpPath);
+    assert(args.contains(QStringLiteral("--strict-mcp-config")));
+    assert(args.contains(QStringLiteral("--output-format")));
+    assert(args.contains(QStringLiteral("stream-json")));
+    assert(args.contains(QStringLiteral("--allowedTools")));
+    assert(args.contains(QStringLiteral("mcp__csdstudio")));
+    assert(args.contains(configPath));
+
+    const int toolsIndex = args.indexOf(QStringLiteral("--tools"));
+    assert(toolsIndex >= 0 && toolsIndex + 1 < args.size());
+    assert(args.at(toolsIndex + 1).isEmpty());
+
+    for (const QString& arg : args) {
+        assert(!arg.contains(QStringLiteral("SECRET_TOKEN")));
+    }
+}
+
+void testAuthFailure(const QString& dir) {
+    const QString exePath = dir + QStringLiteral("/fake-claude-auth");
+    assert(writeExecutable(exePath,
+                           "printf '%s\\n' 'Invalid API key · Please run /login' >&2\n"
+                           "exit 1\n"));
+
+    const QString configPath = dir + QStringLiteral("/mcp-auth.json");
+    writeConfig(configPath);
+
+    qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
+    const RunResult result = runLauncher(configPath);
+    qunsetenv("CSDSTUDIO_CLAUDE_EXECUTABLE");
+
+    assert(!result.timedOut);
+    assert(!result.started);
+    assert(result.finished);
+    assert(result.authError);
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    QCoreApplication app(argc, argv);
+    QTemporaryDir dir;
+    assert(dir.isValid());
+
+    testHappyPath(dir.path());
+    testAuthFailure(dir.path());
+
+    std::cout << "test_agent_launcher passed\n";
+    return 0;
+}

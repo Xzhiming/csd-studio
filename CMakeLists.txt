@@ -107,6 +107,10 @@ add_executable(CSDStudio
     src/app/agent/AgentTools.cpp
     src/app/agent/LiveContext.h
     src/app/agent/LiveContext.cpp
+    src/app/agent/AgentStreamParser.h
+    src/app/agent/AgentStreamParser.cpp
+    src/app/agent/AgentLauncher.h
+    src/app/agent/AgentLauncher.cpp
     src/app/agent/AgentSessionDialog.h
     src/app/agent/AgentSessionDialog.cpp
     src/app/agent/MainWindowAgentHost.h
@@ -436,6 +440,28 @@ target_link_libraries(test_agent_bridge PRIVATE
 add_test(NAME test_agent_bridge COMMAND test_agent_bridge)
 set_tests_properties(test_agent_bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_agent_stream_parser
+    tests/test_agent_stream_parser.cpp
+    src/app/agent/AgentStreamParser.h
+    src/app/agent/AgentStreamParser.cpp
+)
+target_include_directories(test_agent_stream_parser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_stream_parser PRIVATE Qt6::Core)
+add_test(NAME test_agent_stream_parser COMMAND test_agent_stream_parser)
+set_tests_properties(test_agent_stream_parser PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_agent_launcher
+    tests/test_agent_launcher.cpp
+    src/app/agent/AgentLauncher.h
+    src/app/agent/AgentLauncher.cpp
+    src/app/agent/AgentStreamParser.h
+    src/app/agent/AgentStreamParser.cpp
+)
+target_include_directories(test_agent_launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_launcher PRIVATE Qt6::Core)
+add_test(NAME test_agent_launcher COMMAND test_agent_launcher)
+set_tests_properties(test_agent_launcher PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_output_panel
     tests/test_output_panel.cpp
     src/app/panels/OutputPanel.cpp
@@ -467,6 +493,8 @@ set(CSDSTUDIO_TEST_TARGETS
     test_resource_panel
     test_timeline_track_view
     test_agent_bridge
+    test_agent_stream_parser
+    test_agent_launcher
 )
 foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)
     if(MSVC)

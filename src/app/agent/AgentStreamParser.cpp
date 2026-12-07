@@ -1,0 +1,234 @@
+#include "app/agent/AgentStreamParser.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QStringList>
+
+namespace csdstudio::app::agent {
+
+namespace {
+
+constexpr int kMaxBufferedBytes = 16 * 1024 * 1024;
+
+QString compactJson(const QJsonObject& object) {
+    return QString::fromUtf8(
+        QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+QString toolResultSummary(const QJsonValue& content) {
+    if (content.isString()) return content.toString();
+
+    if (content.isArray()) {
+        QStringList parts;
+        for (const QJsonValue& value : content.toArray()) {
+            if (value.isString()) {
+                parts.append(value.toString());
+                continue;
+            }
+            if (!value.isObject()) continue;
+
+            const QJsonObject block = value.toObject();
+            if (block.value(QStringLiteral("type")).toString() ==
+                QStringLiteral("text")) {
+                parts.append(block.value(QStringLiteral("text")).toString());
+            } else {
+                parts.append(compactJson(block));
+            }
+        }
+        return parts.join(QLatin1Char('\n'));
+    }
+
+    if (content.isObject()) return compactJson(content.toObject());
+    return QString();
+}
+
+AgentEvent ignoredEvent(const QJsonObject& event) {
+    AgentEvent out;
+    out.type = AgentEventType::Ignored;
+    out.raw = event;
+    return out;
+}
+
+} // namespace
+
+QList<AgentEvent> AgentStreamParser::feed(const QByteArray& bytes) {
+    QList<AgentEvent> events;
+    buffer_.append(bytes);
+
+    int newline = -1;
+    while ((newline = buffer_.indexOf('\n')) >= 0) {
+        QByteArray line = buffer_.left(newline);
+        buffer_.remove(0, newline + 1);
+        if (line.endsWith('\r')) line.chop(1);
+        if (line.trimmed().isEmpty()) continue;
+        events.append(parseLine(line));
+    }
+
+    // A malformed producer could otherwise grow the buffer without bound.
+    if (buffer_.size() > kMaxBufferedBytes) {
+        AgentEvent out;
+        out.type = AgentEventType::UnparsedLine;
+        out.text = QStringLiteral("stream-json 单行超过 16 MB，已丢弃。");
+        events.append(out);
+        buffer_.clear();
+    }
+    return events;
+}
+
+QList<AgentEvent> AgentStreamParser::flush() {
+    QList<AgentEvent> events;
+    if (!buffer_.trimmed().isEmpty()) events.append(parseLine(buffer_));
+    buffer_.clear();
+    return events;
+}
+
+void AgentStreamParser::reset() {
+    buffer_.clear();
+}
+
+QList<AgentEvent> AgentStreamParser::parseLine(const QByteArray& line) {
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(line, &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject()) {
+        AgentEvent out;
+        out.type = AgentEventType::UnparsedLine;
+        out.text = QString::fromUtf8(line);
+        return {out};
+    }
+    return parseEvent(document.object());
+}
+
+QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
+    const QString type = event.value(QStringLiteral("type")).toString();
+    QList<AgentEvent> events;
+
+    if (type == QStringLiteral("system") &&
+        event.value(QStringLiteral("subtype")).toString() ==
+            QStringLiteral("init")) {
+        AgentEvent out;
+        out.type = AgentEventType::SessionInit;
+        out.sessionId = event.value(QStringLiteral("session_id")).toString();
+        if (out.sessionId.isEmpty()) {
+            out.sessionId = event.value(QStringLiteral("sessionId")).toString();
+        }
+        out.raw = event;
+        events.append(out);
+        return events;
+    }
+
+    if (type == QStringLiteral("assistant")) {
+        const QJsonObject message =
+            event.value(QStringLiteral("message")).toObject();
+        const QJsonValue content = message.value(QStringLiteral("content"));
+
+        if (content.isString()) {
+            AgentEvent out;
+            out.type = AgentEventType::AssistantText;
+            out.text = content.toString();
+            out.raw = event;
+            events.append(out);
+            return events;
+        }
+
+        for (const QJsonValue& value : content.toArray()) {
+            if (!value.isObject()) continue;
+            const QJsonObject block = value.toObject();
+            const QString blockType =
+                block.value(QStringLiteral("type")).toString();
+
+            if (blockType == QStringLiteral("text")) {
+                AgentEvent out;
+                out.type = AgentEventType::AssistantText;
+                out.text = block.value(QStringLiteral("text")).toString();
+                out.raw = event;
+                if (!out.text.isEmpty()) events.append(out);
+                continue;
+            }
+
+            if (blockType == QStringLiteral("tool_use")) {
+                AgentEvent out;
+                out.type = AgentEventType::ToolCallStarted;
+                out.callId = block.value(QStringLiteral("id")).toString();
+                out.toolName = block.value(QStringLiteral("name")).toString();
+                const QJsonValue input = block.value(QStringLiteral("input"));
+                out.input = input.isObject()
+                                ? input.toObject()
+                                : QJsonObject{{QStringLiteral("value"),
+                                               input}};
+                out.raw = event;
+                events.append(out);
+            }
+            // Thinking / redacted blocks are not part of the P0 UI.
+        }
+
+        if (events.isEmpty()) events.append(ignoredEvent(event));
+        return events;
+    }
+
+    if (type == QStringLiteral("user")) {
+        const QJsonObject message =
+            event.value(QStringLiteral("message")).toObject();
+        for (const QJsonValue& value :
+             message.value(QStringLiteral("content")).toArray()) {
+            if (!value.isObject()) continue;
+            const QJsonObject block = value.toObject();
+            if (block.value(QStringLiteral("type")).toString() !=
+                QStringLiteral("tool_result")) {
+                continue;
+            }
+
+            AgentEvent out;
+            out.type = AgentEventType::ToolCallFinished;
+            out.callId = block.value(QStringLiteral("tool_use_id")).toString();
+            if (out.callId.isEmpty()) {
+                out.callId = block.value(QStringLiteral("id")).toString();
+            }
+            out.ok = !block.value(QStringLiteral("is_error")).toBool(false);
+            out.summary = toolResultSummary(
+                block.value(QStringLiteral("content")));
+            out.raw = event;
+            events.append(out);
+        }
+
+        if (events.isEmpty()) events.append(ignoredEvent(event));
+        return events;
+    }
+
+    if (type == QStringLiteral("result")) {
+        AgentEvent out;
+        out.type = AgentEventType::TurnFinished;
+        out.ok = !event.value(QStringLiteral("is_error")).toBool(false);
+        const QString subtype = event.value(QStringLiteral("subtype")).toString();
+        if (subtype == QStringLiteral("error") ||
+            subtype == QStringLiteral("error_max_turns") ||
+            subtype == QStringLiteral("error_during_execution")) {
+            out.ok = false;
+        }
+
+        const QJsonValue result = event.value(QStringLiteral("result"));
+        if (result.isString()) {
+            out.text = result.toString();
+        } else if (result.isObject()) {
+            out.text = result
+                           .toObject()
+                           .value(QStringLiteral("text"))
+                           .toString();
+        }
+        if (out.text.isEmpty()) {
+            out.text = event.value(QStringLiteral("error")).toString();
+        }
+        out.sessionId = event.value(QStringLiteral("session_id")).toString();
+        out.durationMs = event.value(QStringLiteral("duration_ms")).toInteger(-1);
+        out.raw = event;
+        events.append(out);
+        return events;
+    }
+
+    // stream_event wrappers appear when --include-partial-messages is enabled.
+    // We never enable it, so ignoring them avoids duplicate assistant text.
+    events.append(ignoredEvent(event));
+    return events;
+}
+
+} // namespace csdstudio::app::agent

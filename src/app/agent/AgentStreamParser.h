@@ -1,0 +1,51 @@
+#pragma once
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QList>
+#include <QString>
+
+namespace csdstudio::app::agent {
+
+// Normalized view of the CLI stream-json output. UI code should consume these
+// events instead of parsing CLI-specific JSON itself (design doc section 11.5).
+enum class AgentEventType {
+    SessionInit,
+    AssistantText,
+    ToolCallStarted,
+    ToolCallFinished,
+    TurnFinished,
+    UnparsedLine,
+    Ignored,
+};
+
+struct AgentEvent {
+    AgentEventType type = AgentEventType::Ignored;
+    QString text;        // AssistantText / TurnFinished result / UnparsedLine
+    QString sessionId;   // SessionInit
+    QString toolName;    // ToolCallStarted / ToolCallFinished
+    QString callId;      // ToolCallStarted / ToolCallFinished
+    QJsonObject input;   // ToolCallStarted
+    bool ok = true;      // ToolCallFinished / TurnFinished
+    QString summary;     // ToolCallFinished
+    qint64 durationMs = -1; // TurnFinished when reported by the CLI
+    QJsonObject raw;     // Original event for diagnostics
+};
+
+// Incremental parser for newline-delimited JSON. It is deliberately tolerant:
+// blank lines and CRLF are ignored, unparsable lines become UnparsedLine events
+// and unknown event types become Ignored instead of failing the session.
+class AgentStreamParser {
+public:
+    QList<AgentEvent> feed(const QByteArray& bytes);
+    QList<AgentEvent> flush();
+    void reset();
+
+private:
+    QList<AgentEvent> parseLine(const QByteArray& line);
+    QList<AgentEvent> parseEvent(const QJsonObject& event);
+
+    QByteArray buffer_;
+};
+
+} // namespace csdstudio::app::agent
