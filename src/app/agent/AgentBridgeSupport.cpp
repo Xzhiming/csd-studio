@@ -1,0 +1,152 @@
+#include "app/agent/AgentBridgeSupport.h"
+
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+
+#include "core/scene/SceneModel.h"
+
+namespace csdstudio::app::agent::detail {
+
+QString projectTag(const QString& projectRoot) {
+    if (projectRoot.isEmpty()) return QStringLiteral("noproj");
+    const QByteArray digest =
+        QCryptographicHash::hash(projectRoot.toUtf8(), QCryptographicHash::Sha1).toHex();
+    return QString::fromLatin1(digest.left(8));
+}
+
+bool looksSecretKey(const QString& key) {
+    const QString lower = key.toLower();
+    return lower.contains(QStringLiteral("token")) ||
+           lower.contains(QStringLiteral("secret")) ||
+           lower.contains(QStringLiteral("password")) ||
+           lower.contains(QStringLiteral("api_key")) ||
+           lower.contains(QStringLiteral("apikey")) ||
+           lower.contains(QStringLiteral("authorization")) ||
+           lower.contains(QStringLiteral("credential"));
+}
+
+QJsonValue redactValue(const QJsonValue& value, int depth) {
+    if (depth > 6) return QStringLiteral("<too deep>");
+    if (value.isObject()) {
+        QJsonObject object;
+        const QJsonObject source = value.toObject();
+        for (auto it = source.begin(); it != source.end(); ++it) {
+            object.insert(it.key(),
+                          looksSecretKey(it.key()) ? QJsonValue(QStringLiteral("***"))
+                                                   : redactValue(it.value(), depth + 1));
+        }
+        return object;
+    }
+    if (value.isArray()) {
+        QJsonArray array;
+        for (const QJsonValue& item : value.toArray()) {
+            array.append(redactValue(item, depth + 1));
+        }
+        return array;
+    }
+    if (value.isString()) {
+        const QString text = value.toString();
+        // Bearer tokens sometimes appear inside otherwise innocuous strings.
+        if (text.startsWith(QStringLiteral("Bearer "), Qt::CaseInsensitive)) {
+            return QStringLiteral("Bearer ***");
+        }
+    }
+    return value;
+}
+
+QString boundedText(const QString& text) {
+    const QString compact = text.simplified();
+    return compact.size() > kAuditTextLimit
+               ? compact.left(kAuditTextLimit) + QStringLiteral("…")
+               : compact;
+}
+
+QByteArray compactJson(const QJsonObject& object) {
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject rpcError(const QJsonValue& id, int code, const QString& message,
+                     const QJsonObject& data) {
+    QJsonObject error;
+    error.insert(QStringLiteral("code"), code);
+    error.insert(QStringLiteral("message"), message);
+    if (!data.isEmpty()) error.insert(QStringLiteral("data"), data);
+
+    QJsonObject response;
+    response.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
+    response.insert(QStringLiteral("id"), id);
+    response.insert(QStringLiteral("error"), error);
+    return response;
+}
+
+QJsonObject rpcResult(const QJsonValue& id, const QJsonObject& result) {
+    QJsonObject response;
+    response.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
+    response.insert(QStringLiteral("id"), id);
+    response.insert(QStringLiteral("result"), result);
+    return response;
+}
+
+bool constantTimeEquals(const QByteArray& a, const QByteArray& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (int i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a.at(i)) ^ static_cast<unsigned char>(b.at(i));
+    }
+    return diff == 0;
+}
+
+QString bearerToken(const HttpRequest& request) {
+    const QString authorization = request.headers.value(QStringLiteral("authorization"));
+    if (!authorization.startsWith(QStringLiteral("Bearer "), Qt::CaseInsensitive)) {
+        return QString();
+    }
+    return authorization.mid(7).trimmed();
+}
+
+QJsonObject vec2Json(const core::Vec2f& value, const QString& xKey, const QString& yKey) {
+    QJsonObject object;
+    object.insert(xKey, static_cast<double>(value.x));
+    object.insert(yKey, static_cast<double>(value.y));
+    return object;
+}
+
+QJsonObject colorJson(const core::ColorRGBA& color) {
+    QJsonObject object;
+    object.insert(QStringLiteral("r"), static_cast<int>(color.r));
+    object.insert(QStringLiteral("g"), static_cast<int>(color.g));
+    object.insert(QStringLiteral("b"), static_cast<int>(color.b));
+    object.insert(QStringLiteral("a"), static_cast<int>(color.a));
+    return object;
+}
+
+QJsonObject resourceJson(const core::ResourceSpec& resource) {
+    QJsonObject object;
+    object.insert(QStringLiteral("type"), QString::fromStdString(resource.type));
+    object.insert(QStringLiteral("path"), QString::fromStdString(resource.path));
+    object.insert(QStringLiteral("plist"), QString::fromStdString(resource.plist));
+    return object;
+}
+
+void addResource(QJsonObject& resources, const QString& tag,
+                 const core::ResourceSpec& resource) {
+    if (resource.path.empty() && resource.plist.empty()) return;
+    resources.insert(tag, resourceJson(resource));
+}
+
+QString trimTrailingSlash(QString path) {
+    while (path.size() > 1 && path.endsWith(QLatin1Char('/'))) path.chop(1);
+    return path;
+}
+
+QString toolResultText(const ToolResult& result) {
+    if (result.ok) {
+        return result.summary.isEmpty() ? QStringLiteral("OK") : result.summary;
+    }
+    QString text = QStringLiteral("[%1] %2").arg(result.errorCode, result.errorMessage);
+    if (!result.hint.isEmpty()) text += QStringLiteral("\n") + result.hint;
+    return text;
+}
+
+} // namespace csdstudio::app::agent::detail

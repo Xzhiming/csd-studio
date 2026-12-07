@@ -112,6 +112,12 @@ add_executable(CSDStudio
     src/app/agent/McpHttpServer.cpp
     src/app/agent/AgentBridge.h
     src/app/agent/AgentBridge.cpp
+    src/app/agent/AgentAuditLog.h
+    src/app/agent/AgentBridgeSupport.h
+    src/app/agent/AgentBridgeSupport.cpp
+    src/app/agent/AgentBridgeIdentity.cpp
+    src/app/agent/AgentBridgeJson.cpp
+    src/app/agent/AgentBridgeTurn.cpp
     src/app/agent/AgentTools.h
     src/app/agent/AgentTools.cpp
     src/app/agent/AgentToolsInternal.h
@@ -470,6 +476,12 @@ add_executable(test_agent_bridge
     src/app/agent/McpHttpServer.cpp
     src/app/agent/AgentBridge.h
     src/app/agent/AgentBridge.cpp
+    src/app/agent/AgentAuditLog.h
+    src/app/agent/AgentBridgeSupport.h
+    src/app/agent/AgentBridgeSupport.cpp
+    src/app/agent/AgentBridgeIdentity.cpp
+    src/app/agent/AgentBridgeJson.cpp
+    src/app/agent/AgentBridgeTurn.cpp
     src/app/agent/AgentTools.h
     src/app/agent/AgentTools.cpp
     src/app/agent/AgentToolsInternal.h
