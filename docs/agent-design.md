@@ -537,7 +537,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `export_document` 必须明确内容来源：`saveFirst=true`（默认）先保存再序列化，Review 记录一次 `DocumentSave`/`FileWrite`；`saveFirst=false` 仅允许在文档 clean 时导出，否则返回 `DOCUMENT_DIRTY`。不得导出磁盘上的旧版本而不告知。导出/图集写入使用临时文件 + rename，失败不留下半成品。
 >
-> `set_node_resource` 的 `slot` 使用 CSD 子标签名，例如 `FileData`、`ImageFileData`、`NormalFileData`、`PressedFileData`、`DisabledFileData`、`FontResource`、`LabelBMFontFile_CNB`、`LabelAtlasFileImage_CNB`、`NormalBackFileData`、`PressedBackFileData`、`DisableBackFileData`、`NodeNormalFileData`、`NodeDisableFileData`、`BackGroundData`、`ProgressBarData`、`BallNormalData`、`BallPressedData`、`BallDisabledData`。服务端按节点 ctype 校验 slot 是否合法；带 `plist` 时必须确认 `frame` 存在，散图/图集自动识别失败则返回 `NOT_FOUND`，不猜测。
+> `set_node_resource` 的 `slot` 使用 CSD 子标签名，例如 `FileData`、`ImageFileData`、`NormalFileData`、`PressedFileData`、`DisabledFileData`、`FontResource`、`LabelBMFontFile_CNB`、`LabelAtlasFileImage_CNB`、`NormalBackFileData`、`PressedBackFileData`、`DisableBackFileData`、`NodeNormalFileData`、`NodeDisableFileData`、`BackGroundData`、`ProgressBarData`、`BallNormalData`、`BallPressedData`、`BallDisabledData`。服务端按节点 ctype 校验 slot 是否合法；带 `plist` 时必须确认 `frame` 存在，散图/图集自动识别失败则返回 `NOT_FOUND`，不猜测。`path` 省略或空串表示清除槽位；使用 `plist`+`frame` 时不要同时传 `path`。新帧绑定写 `MarkedSubImage`（原有 `PlistSubImage` 节点保留旧类型），子 CSD 只允许绑定到 ProjectNode 的 `FileData`。
 >
 > `set_layout` 的 `percent` / `edge` / `stretch` 只在 `CsdEditorSession` 已有对应语义 API 时开放；P1 先支持 margins，其余在 P2 补齐。不支持的组合返回 `UNSUPPORTED`，不要用直接改属性的方式绕开联动规则。
 >
@@ -1165,6 +1165,11 @@ AgentEvent {
 > IconVisible / TouchEnable / CascadeColorEnabled / CascadeOpacityEnabled / UserData 白名单，
 > 未知属性返回 `UNSUPPORTED`）与 `set_node_text`（文本 / 字号 / 水平对齐 / 描边 / 阴影，
 > 仅限文本控件；颜色支持部分通道，未提供的通道保留当前值；相同值不产生修改）。
+> 资源绑定新增 `set_node_resource`（按节点 ctype 校验 slot；散图自动识别为 `Normal`，
+> 或经 `.csi` 识别为 `MarkedSubImage`；`plist`+`frame` 同时提供时先验证帧存在，新绑定
+> 写 `MarkedSubImage`，原有 `PlistSubImage` 节点保留旧类型；`path` 省略或空串表示清除；
+> 子 CSD 仅允许 ProjectNode 的 `FileData`；缺失资源 / 帧 / plist 返回 `NOT_FOUND`，
+> 非法 slot 返回 `UNSUPPORTED`；相同绑定不产生修改）。
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，

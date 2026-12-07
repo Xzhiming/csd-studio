@@ -433,6 +433,8 @@ add_executable(test_agent_bridge
     src/app/agent/AgentBridge.cpp
     src/app/agent/AgentTools.h
     src/app/agent/AgentTools.cpp
+    src/app/atlas/AtlasSourceIndex.cpp
+    src/renderer/PlistAtlas.cpp
     src/app/agent/LiveContext.h
     src/app/agent/LiveContext.cpp
 )

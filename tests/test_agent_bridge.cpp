@@ -1525,6 +1525,240 @@ int main(int argc, char** argv) {
         assert(host.document.session().findByName("Title") == nullptr);
     }
 
+    // set_node_resource: slot whitelist, existence/atlas-frame validation, no-op
+    // detection, clearing and per-turn undo.
+    {
+        writeFile(csdRoot + QStringLiteral("/images/atlas.plist"),
+                  QByteArray(R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>frames</key>
+  <dict>
+    <key>icon.png</key>
+    <dict>
+      <key>frame</key><string>{{0,0},{10,10}}</string>
+      <key>offset</key><string>{0,0}</string>
+      <key>rotated</key><false/>
+      <key>sourceColorRect</key><string>{{0,0},{10,10}}</string>
+      <key>sourceSize</key><string>{10,10}</string>
+    </dict>
+  </dict>
+  <key>metadata</key>
+  <dict>
+    <key>textureFileName</key><string>atlas.png</string>
+  </dict>
+</dict>
+</plist>
+)"));
+
+        const std::string sourceBeforeResource =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn resourceTurn = bridge.beginTurn(Profile::Edit);
+        const QString resourceSession = initSession(port, resourceTurn.token.toLatin1());
+
+        auto callResource = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, resourceTurn.token.toLatin1(), resourceSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        auto errorCode = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        QString buttonId;
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("ResButton"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callResource(QStringLiteral("create_node"),
+                                                        arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            buttonId = structured.value(QStringLiteral("data"))
+                           .toObject()
+                           .value(QStringLiteral("nodeId"))
+                           .toString();
+            assert(!buttonId.isEmpty());
+        }
+
+        // Bind a loose image; the tool detects it as a Normal reference.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), buttonId);
+            arguments.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            arguments.insert(QStringLiteral("path"), QStringLiteral("images/bg.png"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callResource(QStringLiteral("set_node_resource"),
+                                                        arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("changed"))
+                       .toBool());
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("ResButton");
+            assert(node != nullptr);
+            assert(node->normalFileData.type == "Normal");
+            assert(node->normalFileData.path == "images/bg.png");
+        }
+
+        // A slot the ctype does not own is rejected before touching the document.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), buttonId);
+            arguments.insert(QStringLiteral("slot"), QStringLiteral("FileData"));
+            arguments.insert(QStringLiteral("path"), QStringLiteral("images/bg.png"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callResource(QStringLiteral("set_node_resource"),
+                                                        arguments);
+            assert(errorCode(structured) == QStringLiteral("UNSUPPORTED"));
+        }
+
+        // Missing files and malformed atlas requests are rejected, not written.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), buttonId);
+            arguments.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            arguments.insert(QStringLiteral("path"), QStringLiteral("images/missing.png"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callResource(QStringLiteral("set_node_resource"),
+                                                        arguments);
+            assert(errorCode(structured) == QStringLiteral("NOT_FOUND"));
+
+            QJsonObject plistOnly;
+            plistOnly.insert(QStringLiteral("nodeId"), buttonId);
+            plistOnly.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            plistOnly.insert(QStringLiteral("plist"), QStringLiteral("images/atlas.plist"));
+            plistOnly.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callResource(QStringLiteral("set_node_resource"), plistOnly)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject frameOnly;
+            frameOnly.insert(QStringLiteral("nodeId"), buttonId);
+            frameOnly.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            frameOnly.insert(QStringLiteral("frame"), QStringLiteral("icon.png"));
+            frameOnly.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callResource(QStringLiteral("set_node_resource"), frameOnly)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject both;
+            both.insert(QStringLiteral("nodeId"), buttonId);
+            both.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            both.insert(QStringLiteral("path"), QStringLiteral("images/bg.png"));
+            both.insert(QStringLiteral("plist"), QStringLiteral("images/atlas.plist"));
+            both.insert(QStringLiteral("frame"), QStringLiteral("icon.png"));
+            both.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callResource(QStringLiteral("set_node_resource"), both)) ==
+                   QStringLiteral("INVALID_ARGS"));
+        }
+
+        // Missing plist and missing frame both report NOT_FOUND.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), buttonId);
+            arguments.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            arguments.insert(QStringLiteral("plist"), QStringLiteral("images/nope.plist"));
+            arguments.insert(QStringLiteral("frame"), QStringLiteral("icon.png"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callResource(QStringLiteral("set_node_resource"), arguments)) ==
+                   QStringLiteral("NOT_FOUND"));
+
+            QJsonObject badFrame = arguments;
+            badFrame.insert(QStringLiteral("plist"), QStringLiteral("images/atlas.plist"));
+            badFrame.insert(QStringLiteral("frame"), QStringLiteral("not-there.png"));
+            assert(errorCode(callResource(QStringLiteral("set_node_resource"), badFrame)) ==
+                   QStringLiteral("NOT_FOUND"));
+        }
+
+        // A verified frame binds as MarkedSubImage with frame key + plist.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), buttonId);
+            arguments.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            arguments.insert(QStringLiteral("plist"), QStringLiteral("images/atlas.plist"));
+            arguments.insert(QStringLiteral("frame"), QStringLiteral("icon.png"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callResource(QStringLiteral("set_node_resource"),
+                                                        arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("ResButton");
+            assert(node != nullptr);
+            assert(node->normalFileData.type == "MarkedSubImage");
+            assert(node->normalFileData.path == "icon.png");
+            assert(node->normalFileData.plist == "images/atlas.plist");
+
+            // Repeating the same binding is a no-op and keeps the revision.
+            const qint64 before = currentRevision();
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject repeated = callResource(QStringLiteral("set_node_resource"),
+                                                      arguments);
+            assert(repeated.value(QStringLiteral("ok")).toBool());
+            assert(!repeated.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+        }
+
+        // An omitted path clears the slot; clearing twice is a no-op.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), buttonId);
+            arguments.insert(QStringLiteral("slot"), QStringLiteral("NormalFileData"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callResource(QStringLiteral("set_node_resource"),
+                                                        arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("ResButton");
+            assert(node != nullptr);
+            assert(node->normalFileData.type == "Default");
+            assert(node->normalFileData.path.empty());
+
+            const qint64 before = currentRevision();
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject repeated = callResource(QStringLiteral("set_node_resource"),
+                                                      arguments);
+            assert(repeated.value(QStringLiteral("ok")).toBool());
+            assert(!repeated.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+        }
+
+        // Only the three successful writes are recorded, in order.
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(resourceTurn.turnId);
+            assert(review.nodeChanges.size() == 4);
+            const QStringList expectedActions = {
+                QStringLiteral("create_node"), QStringLiteral("set_node_resource"),
+                QStringLiteral("set_node_resource"), QStringLiteral("set_node_resource")};
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        assert(bridge.endTurn(resourceTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(resourceTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeResource);
+        assert(host.document.session().findByName("ResButton") == nullptr);
+    }
+
     bridge.stop();
     assert(!bridge.isRunning());
 
