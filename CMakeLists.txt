@@ -113,6 +113,8 @@ add_executable(CSDStudio
     src/app/agent/AgentLauncher.cpp
     src/app/agent/AgentSessionDialog.h
     src/app/agent/AgentSessionDialog.cpp
+    src/app/agent/AgentConversationView.h
+    src/app/agent/AgentConversationView.cpp
     src/app/agent/MainWindowAgentHost.h
     src/app/agent/MainWindowAgentHost.cpp
     src/app/ImageViewerDialog.h
@@ -462,6 +464,16 @@ target_link_libraries(test_agent_launcher PRIVATE Qt6::Core)
 add_test(NAME test_agent_launcher COMMAND test_agent_launcher)
 set_tests_properties(test_agent_launcher PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_agent_conversation_view
+    tests/test_agent_conversation_view.cpp
+    src/app/agent/AgentConversationView.h
+    src/app/agent/AgentConversationView.cpp
+)
+target_include_directories(test_agent_conversation_view PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_conversation_view PRIVATE Qt6::Widgets)
+add_test(NAME test_agent_conversation_view COMMAND test_agent_conversation_view)
+set_tests_properties(test_agent_conversation_view PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_output_panel
     tests/test_output_panel.cpp
     src/app/panels/OutputPanel.cpp
@@ -495,6 +507,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_bridge
     test_agent_stream_parser
     test_agent_launcher
+    test_agent_conversation_view
 )
 foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)
     if(MSVC)

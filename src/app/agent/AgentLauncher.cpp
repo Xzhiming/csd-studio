@@ -227,6 +227,10 @@ bool AgentLauncher::start(const QString& configPath, const QString& prompt,
         return false;
     }
 
+    // The prompt is an argument, so the CLI never needs stdin. Closing it means
+    // a CLI that decides to prompt can fail fast instead of waiting forever.
+    process_->closeWriteChannel();
+
     startTimer_->start();
     return true;
 }

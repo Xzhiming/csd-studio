@@ -3080,6 +3080,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
     }
     event->accept();
+    // Close the Agent panel before the bridge goes away: its destructor cancels
+    // the CLI child and ends the turn while the bridge can still answer.
+    if (agentDialog_) agentDialog_->close();
     if (agentBridge_) agentBridge_->stop();
     saveLayoutToSettings(); // remember the user's customised dock layout for the next session
     if (!(QCoreApplication::instance() &&

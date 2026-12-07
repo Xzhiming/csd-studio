@@ -1106,13 +1106,16 @@ AgentEvent {
 
 > 建议拆成两步：P0a 先只做 Bridge + 用 MCP 测试客户端/CLI 验证只读工具；P0b 再做最小面板。这样工具设计问题不会和 UI 问题混在一起。
 
-> 实施状态（2026-12-05）：P0a 已完成——`src/app/agent/` 下的 `AgentBridge`、
+> 实施状态（2026-12-07）：P0a 已完成——`src/app/agent/` 下的 `AgentBridge`、
 > `ToolRegistry`、`McpHttpServer`（`QTcpServer` 实现）、`AgentTools`（12 个只读工具）、
 > `LiveContext`，以及 `test_agent_bridge` 覆盖 initialize、tools/list、tools/call、
-> 401/403/404/405/415、路径穿越与 token 失效。P0b 的最小面板已可用（显示端点/token/
-> 配置、实时上下文与工具日志），启动命令需手动复制到终端；自动拉起 Claude Code 的
-> `AgentLauncher` 与流式会话界面留待 P0b 收尾。已知限制：`capture_viewport` 当前包含
-> 选中框/网格叠加层。
+> 401/403/404/405/415、路径穿越与 token 失效。P0b 已收尾：`AgentLauncher` 用 `QProcess`
+> 自动拉起 Claude Code（固定参数、最小环境变量、token 只走 0600 临时配置），
+> `AgentStreamParser` 解析 stream-json，会话页以流式文本 + 工具调用卡片（工具名、OK/FAIL、
+> 耗时）展示，支持取消与重新开始；「复制兜底命令」降级为自动启动失败时的备用路径。
+> `test_agent_launcher`（假 CLI）覆盖正常流、认证失败、工具调用生命周期与取消；
+> `test_agent_conversation_view` 覆盖卡片状态流转与清空。已知限制：`capture_viewport`
+> 当前包含选中框/网格叠加层。
 
 验收：
 

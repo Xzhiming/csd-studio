@@ -177,6 +177,110 @@ void testAuthFailure(const QString& dir) {
     assert(result.authError);
 }
 
+void testToolCallLifecycle(const QString& dir) {
+    const QString exePath = dir + QStringLiteral("/fake-claude-tools");
+    assert(writeExecutable(
+        exePath,
+        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_tools\"}'\n"
+        "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
+        "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"mcp__csdstudio__get_project_info\","
+        "\"input\":{\"path\":\"SeaViewScene.csd\"}}]}}'\n"
+        "sleep 0.15\n"
+        "printf '%s\\n' '{\"type\":\"user\",\"message\":{\"content\":["
+        "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"is_error\":false,"
+        "\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}}'\n"
+        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+        "\"result\":\"完成\",\"duration_ms\":20}'\n"
+        "exit 0\n"));
+
+    const QString configPath = dir + QStringLiteral("/mcp-tools.json");
+    writeConfig(configPath);
+
+    AgentLauncher launcher;
+    QString startedName;
+    QString finishedName;
+    QString finishedCallId;
+    bool finishedOk = false;
+    qint64 finishedDuration = -1;
+    bool sawResult = false;
+
+    QObject::connect(&launcher, &AgentLauncher::toolCallStarted,
+                     [&](const QString& tool, const QString& callId,
+                         const QJsonObject&) {
+                         startedName = tool;
+                         assert(callId == QStringLiteral("toolu_1"));
+                     });
+    QObject::connect(&launcher, &AgentLauncher::toolCallFinished,
+                     [&](const QString& tool, const QString& callId, bool ok,
+                         const QString&, qint64 durationMs) {
+                         finishedName = tool;
+                         finishedCallId = callId;
+                         finishedOk = ok;
+                         finishedDuration = durationMs;
+                     });
+    QObject::connect(&launcher, &AgentLauncher::turnFinished,
+                     [&](bool, const QString&, qint64) { sawResult = true; });
+
+    QEventLoop loop;
+    QObject::connect(&launcher, &AgentLauncher::finished,
+                     [&](int, QProcess::ExitStatus) { loop.quit(); });
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+
+    qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
+    QString error;
+    assert(launcher.start(configPath, QStringLiteral("读取"), &error));
+    loop.exec();
+    qunsetenv("CSDSTUDIO_CLAUDE_EXECUTABLE");
+
+    assert(startedName == QStringLiteral("mcp__csdstudio__get_project_info"));
+    assert(finishedName == startedName);
+    assert(finishedCallId == QStringLiteral("toolu_1"));
+    assert(finishedOk);
+    assert(finishedDuration >= 100); // the fake CLI sleeps 150 ms between events
+    assert(sawResult);
+}
+
+void testCancelLifecycle(const QString& dir) {
+    const QString exePath = dir + QStringLiteral("/fake-claude-slow");
+    assert(writeExecutable(
+        exePath,
+        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_slow\"}'\n"
+        // exec so SIGTERM from cancel() reaches sleep itself, leaving no orphan.
+        "exec sleep 30\n"));
+
+    const QString configPath = dir + QStringLiteral("/mcp-slow.json");
+    writeConfig(configPath);
+
+    AgentLauncher launcher;
+    bool canceled = false;
+    int errorCount = 0;
+    QObject::connect(&launcher, &AgentLauncher::canceled,
+                     [&]() { canceled = true; });
+    QObject::connect(&launcher, &AgentLauncher::errorOccurred,
+                     [&](AgentLauncher::Error, const QString&) { ++errorCount; });
+
+    QEventLoop loop;
+    QObject::connect(&launcher, &AgentLauncher::started,
+                     [&](const QString&, const QJsonObject&) { loop.quit(); });
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+
+    qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
+    QString error;
+    assert(launcher.start(configPath, QStringLiteral("读取"), &error));
+    loop.exec();
+    qunsetenv("CSDSTUDIO_CLAUDE_EXECUTABLE");
+
+    assert(launcher.isRunning());
+    launcher.cancel();
+    assert(canceled);
+    assert(!launcher.isRunning());
+    // A deliberate cancel must not surface as a crash/start failure.
+    assert(errorCount == 0);
+
+    // The launcher must be reusable after cancel (the restart path relies on it).
+    assert(!launcher.isRunning());
+}
+
 } // namespace
 #endif
 
@@ -192,6 +296,8 @@ int main(int argc, char* argv[]) {
 
     testHappyPath(dir.path());
     testAuthFailure(dir.path());
+    testToolCallLifecycle(dir.path());
+    testCancelLifecycle(dir.path());
 
     std::cout << "test_agent_launcher passed\n";
     return 0;

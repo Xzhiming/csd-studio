@@ -2,7 +2,6 @@
 
 #include <QClipboard>
 #include <QCloseEvent>
-#include <QFile>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -20,6 +19,7 @@
 #include <QVBoxLayout>
 
 #include "app/agent/AgentBridge.h"
+#include "app/agent/AgentConversationView.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
 #include "app/agent/LiveContext.h"
@@ -101,24 +101,28 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     layout->addWidget(commandLabel_);
 
     auto* tabs = new QTabWidget(this);
+    conversationView_ = new AgentConversationView(tabs);
     contextView_ = new QPlainTextEdit(tabs);
     contextView_->setReadOnly(true);
     contextView_->setLineWrapMode(QPlainTextEdit::NoWrap);
     logView_ = new QPlainTextEdit(tabs);
     logView_->setReadOnly(true);
+    tabs->addTab(conversationView_, QStringLiteral("会话"));
     tabs->addTab(contextView_, QStringLiteral("实时上下文"));
-    tabs->addTab(logView_, QStringLiteral("Agent 会话"));
+    tabs->addTab(logView_, QStringLiteral("事件日志"));
     layout->addWidget(tabs, 1);
 
     auto* buttons = new QHBoxLayout();
-    auto* copyButton = new QPushButton(QStringLiteral("复制 MCP 配置"), this);
+    auto* copyButton = new QPushButton(QStringLiteral("复制兜底命令"), this);
     launchButton_ = new QPushButton(QStringLiteral("启动 Agent"), this);
     cancelButton_ = new QPushButton(QStringLiteral("取消"), this);
+    restartButton_ = new QPushButton(QStringLiteral("重新开始"), this);
     stopButton_ = new QPushButton(QStringLiteral("结束会话"), this);
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
     buttons->addWidget(copyButton);
     buttons->addWidget(launchButton_);
     buttons->addWidget(cancelButton_);
+    buttons->addWidget(restartButton_);
     buttons->addStretch(1);
     buttons->addWidget(stopButton_);
     buttons->addWidget(closeButton);
@@ -126,9 +130,12 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
 
     launcher_ = new AgentLauncher(this);
 
-    connect(copyButton, &QPushButton::clicked, this, &AgentSessionDialog::copyConfig);
+    connect(copyButton, &QPushButton::clicked, this,
+            &AgentSessionDialog::copyFallbackCommand);
     connect(launchButton_, &QPushButton::clicked, this, &AgentSessionDialog::startAgent);
     connect(cancelButton_, &QPushButton::clicked, this, &AgentSessionDialog::cancelAgent);
+    connect(restartButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::restartAgent);
     connect(stopButton_, &QPushButton::clicked, this, &AgentSessionDialog::stopSession);
     connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
 
@@ -153,17 +160,25 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                     line += QStringLiteral(" · MCP %1").arg(servers);
                 }
                 appendLog(line);
+                if (conversationView_) {
+                    conversationView_->addSystemLine(
+                        QStringLiteral("Agent 已启动 · session %1").arg(sessionId));
+                }
                 updateUi();
             });
     connect(launcher_, &AgentLauncher::assistantText, this,
             [this](const QString& text) {
                 appendLog(QStringLiteral("[%1] Agent: %2").arg(timestamp(), text));
+                if (conversationView_) conversationView_->addAssistantText(text);
             });
     connect(launcher_, &AgentLauncher::toolCallStarted, this,
             [this](const QString& toolName, const QString& callId,
-                   const QJsonObject&) {
+                   const QJsonObject& input) {
                 appendLog(QStringLiteral("[%1] → %2 (%3)")
                               .arg(timestamp(), shortToolName(toolName), callId));
+                if (conversationView_) {
+                    conversationView_->addToolCall(callId, toolName, input);
+                }
             });
     connect(launcher_, &AgentLauncher::toolCallFinished, this,
             [this](const QString& toolName, const QString& callId, bool ok,
@@ -181,6 +196,10 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 const QString compact = summary.simplified().left(200);
                 if (!compact.isEmpty()) line += QStringLiteral(" · %1").arg(compact);
                 appendLog(line);
+                if (conversationView_) {
+                    conversationView_->finishToolCall(callId, ok, summary,
+                                                      durationMs);
+                }
             });
     connect(launcher_, &AgentLauncher::turnFinished, this,
             [this](bool ok, const QString& resultText, qint64 durationMs) {
@@ -195,6 +214,15 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 if (!ok && !resultText.trimmed().isEmpty()) {
                     appendLog(resultText.trimmed());
                 }
+                if (conversationView_) {
+                    conversationView_->addSystemLine(
+                        QStringLiteral("本轮结束 · %1%2")
+                            .arg(ok ? QStringLiteral("成功")
+                                    : QStringLiteral("失败"))
+                            .arg(durationMs >= 0
+                                     ? QStringLiteral(" · %1 ms").arg(durationMs)
+                                     : QString()));
+                }
                 updateUi();
             });
     connect(launcher_, &AgentLauncher::stderrText, this,
@@ -206,10 +234,17 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 lastError_ = QStringLiteral("%1: %2")
                                  .arg(AgentLauncher::errorName(error), message);
                 appendLog(QStringLiteral("[%1] 错误 %2").arg(timestamp(), lastError_));
+                if (conversationView_) {
+                    conversationView_->addSystemLine(
+                        QStringLiteral("错误 · %1").arg(message));
+                }
                 updateUi();
             });
     connect(launcher_, &AgentLauncher::canceled, this, [this]() {
         appendLog(QStringLiteral("[%1] 已取消本轮 Agent 进程。").arg(timestamp()));
+        if (conversationView_) {
+            conversationView_->addSystemLine(QStringLiteral("已取消本轮 Agent 进程。"));
+        }
         updateUi();
     });
     connect(launcher_, &AgentLauncher::finished, this,
@@ -220,6 +255,11 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                               .arg(status == QProcess::CrashExit
                                        ? QStringLiteral("，崩溃")
                                        : QString()));
+                if (conversationView_) {
+                    // The CLI is gone, so no tool_result can arrive anymore.
+                    conversationView_->failRunningToolCalls(
+                        QStringLiteral("进程已退出，未收到工具结果。"));
+                }
                 updateUi();
             });
 
@@ -323,6 +363,10 @@ void AgentSessionDialog::startAgent() {
         return;
     }
 
+    if (conversationView_) {
+        conversationView_->addUserMessage(prompt);
+    }
+
     appendLog(QStringLiteral("[%1] 正在启动 Claude Code…").arg(timestamp()));
     QString error;
     const bool started = launcher_->start(configPath_, prompt, &error);
@@ -335,6 +379,23 @@ void AgentSessionDialog::startAgent() {
         }
     }
     updateUi();
+}
+
+void AgentSessionDialog::restartAgent() {
+    // Without a prompt the relaunch would fail after the transcript was already
+    // cleared, leaving an empty conversation tab. Keep the current transcript.
+    if (promptEdit_->text().trimmed().isEmpty()) {
+        appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
+                      .arg(timestamp()));
+        return;
+    }
+    // cancel() blocks until the process is gone, so the cancel/exit notices are
+    // delivered first; clearing afterwards keeps the new transcript clean.
+    if (launcher_ && launcher_->isRunning()) launcher_->cancel();
+    if (conversationView_) conversationView_->clearConversation();
+    lastError_.clear();
+    turnConsumed_ = true; // force a fresh turn/token even if the bridge stays up
+    startAgent();
 }
 
 void AgentSessionDialog::cancelAgent() {
@@ -398,29 +459,37 @@ void AgentSessionDialog::updateUi() {
     configEdit_->setText(configPath_);
 
     promptEdit_->setEnabled(!agentRunning);
-    launchButton_->setEnabled(sessionReady && !agentRunning);
+    // Starting also restarts a stopped bridge, so the launch button must stay
+    // usable after 结束会话; otherwise the open panel has no way forward.
+    launchButton_->setEnabled(!agentRunning);
     cancelButton_->setEnabled(agentRunning);
+    // Restart stays available while a turn runs: it cancels the current process
+    // and relaunches with the prompt in the edit box.
+    restartButton_->setEnabled(sessionReady);
     stopButton_->setEnabled(sessionReady || agentRunning);
 
     if (sessionReady && !configPath_.isEmpty()) {
-        commandLabel_->setText(
+        // Fallback only: the primary path is the launch button. The token is in
+        // the config file, not in this command line.
+        fallbackCommand_ =
             QStringLiteral(
-                "兜底：若自动启动失败，可在终端运行\n"
                 "claude --mcp-config \"%1\" --strict-mcp-config --tools \"\" "
                 "--allowedTools mcp__csdstudio -p --output-format stream-json "
                 "--verbose \"你的指令\"")
-                .arg(configPath_));
+                .arg(configPath_);
+        commandLabel_->setText(
+            QStringLiteral("兜底：若自动启动失败，可在终端运行\n%1")
+                .arg(fallbackCommand_));
     } else {
+        fallbackCommand_.clear();
         commandLabel_->setText(
             QStringLiteral("启动后这里会显示可复制的兜底命令。"));
     }
 }
 
-void AgentSessionDialog::copyConfig() {
-    if (configPath_.isEmpty()) return;
-    QFile file(configPath_);
-    if (!file.open(QIODevice::ReadOnly)) return;
-    QGuiApplication::clipboard()->setText(QString::fromUtf8(file.readAll()));
+void AgentSessionDialog::copyFallbackCommand() {
+    if (fallbackCommand_.isEmpty()) return;
+    QGuiApplication::clipboard()->setText(fallbackCommand_);
 }
 
 void AgentSessionDialog::appendLog(const QString& text) {
