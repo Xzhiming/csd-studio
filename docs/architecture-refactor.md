@@ -1,6 +1,6 @@
 # 架构重构设计
 
-> 状态：设计草案，待确认后分阶段实施
+> 状态：已确认，分阶段实施中（阶段 1–2 完成，阶段 3 进行中）
 > 范围：`src/app` 的分层与职责边界；`src/core`、`csd2csb` 只做内部拆分，不改变对外行为
 > 原则：行为不变、工具协议不变、撤销语义不变、每个阶段独立可回滚
 
@@ -315,3 +315,11 @@ struct AgentToolContext {
 2. 阶段 2/3 是否引入 `QAbstractItemModel` 承载层级/选择，还是一次性保持现有信号接口。
 3. 非 Agent 部分的重构是否同步到 `public-local`；Agent 模块确认只留私有库。
 4. 阶段 1 完成后是否立即冻结 Agent 新功能，还是允许新工具按新目录结构并行添加。
+
+## 11. 实施进度
+
+- 阶段 1（Agent 域拆分）：完成。`AgentTools.cpp` 仅保留注册聚合，读/写工具按域拆到 `AgentToolsRead.cpp` 与 `AgentTools{Transform,Structure,Selection,Appearance,Resource,Turn}.cpp`；`AgentBridge` 拆为身份/序列化/轮次三个实现文件。
+- 阶段 2（Workspace 与文档生命周期）：完成。`WorkspaceController` 接管文档集合，`DocumentViewState` 承载选择/相机/参考线/锁定，`MainWindow` 拆为节点/资源/工程/导出四个部分类实现。
+- 阶段 3（编辑规则单一来源）：进行中。
+  - 已新增 `DocumentEditController`，面板与画布的全部写操作（属性、变换、外观、动画、撤销合并组）统一经此转发；`InspectorPanel` / `TimelinePanel` / `HierarchyPanel` / `SceneViewport` 不再直接调用 `session().set*/remove*`。
+  - 待办：抽取 `NodePropertySchema` 与 `NodeEditService` / `ResourceService` / `AnimationService`，让面板与 Agent 工具共用同一校验与字节变更路径；补充表驱动测试。

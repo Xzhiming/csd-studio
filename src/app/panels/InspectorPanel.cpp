@@ -366,6 +366,7 @@ InspectorPanel::InspectorPanel(const csdstudio::core::WorkspacePaths& paths,
 
 void InspectorPanel::setDocument(EditorDocument* doc) {
     doc_ = doc;
+    editController_.setDocument(doc);
     hasBuiltPath_ = false;
     refreshInspector(true);
 }
@@ -410,12 +411,12 @@ bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
     const int topEdge = node->topEdge;
     const int bottomEdge = node->bottomEdge;
 
-    if (!doc_->session().setNodeSize(scenePath, width, height)) return false;
+    if (!editController_.setNodeSize(scenePath, width, height)) return false;
     if (syncScale9) {
         const int middleWidth = std::max(0, texture.width() - leftEdge - rightEdge);
         const int middleHeight = std::max(0, texture.height() - topEdge - bottomEdge);
-        doc_->session().setNodeAttr(scenePath, "Scale9Width", std::to_string(middleWidth));
-        doc_->session().setNodeAttr(scenePath, "Scale9Height", std::to_string(middleHeight));
+        editController_.setNodeAttr(scenePath, "Scale9Width", std::to_string(middleWidth));
+        editController_.setNodeAttr(scenePath, "Scale9Height", std::to_string(middleHeight));
     }
     return true;
 }
@@ -487,7 +488,7 @@ void InspectorPanel::openScale9Editor(const std::vector<int>& scenePath) {
     const std::string mergeKey = "scale9-editor";
     const std::string editLabel = "编辑九宫格";
     auto setAttr = [&](const char* name, const std::string& value) {
-        doc_->session().setNodeAttr(scenePath, name, value, editLabel, mergeKey);
+        editController_.setNodeAttr(scenePath, name, value, editLabel, mergeKey);
     };
 
     setAttr("Scale9Enable",
@@ -507,7 +508,7 @@ void InspectorPanel::openScale9Editor(const std::vector<int>& scenePath) {
         setAttr("Scale9Height", std::to_string(std::max(0, textureHeight - t - b)));
     }
     // Coalesce the attribute writes above into a single Ctrl+Z step.
-    doc_->session().sealMergeGroup();
+    editController_.sealMergeGroup();
 
     emit propertyEdited();
     scheduleInspectorRebuild();
@@ -641,7 +642,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* posX = makeFloatSpin(-99999, 99999, 1, 2, node.position.x, posPair.first);
         auto* posY = makeFloatSpin(-99999, 99999, 1, 2, node.position.y, posPair.first);
         auto applyPosition = [this, selection, posX, posY]() {
-            if (doc_ && doc_->session().setNodesPosition(
+            if (doc_ && editController_.setNodesPosition(
                            selection, static_cast<float>(posX->value()),
                            static_cast<float>(posY->value()), "batch-position")) {
                 emit propertyEdited();
@@ -657,7 +658,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* sizeW = makeFloatSpin(0, 99999, 1, 2, node.size.x, sizePair.first);
         auto* sizeH = makeFloatSpin(0, 99999, 1, 2, node.size.y, sizePair.first);
         auto applySize = [this, selection, sizeW, sizeH]() {
-            if (doc_ && doc_->session().setNodesSize(
+            if (doc_ && editController_.setNodesSize(
                            selection, static_cast<float>(sizeW->value()),
                            static_cast<float>(sizeH->value()), "batch-size")) {
                 emit propertyEdited();
@@ -673,7 +674,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* rotX = makeFloatSpin(-3600, 3600, 1, 2, node.rotationSkew.x, rotPair.first);
         auto* rotY = makeFloatSpin(-3600, 3600, 1, 2, node.rotationSkew.y, rotPair.first);
         auto applyRotation = [this, selection, rotX, rotY]() {
-            if (doc_ && doc_->session().setNodesRotationSkew(
+            if (doc_ && editController_.setNodesRotationSkew(
                            selection, static_cast<float>(rotX->value()),
                            static_cast<float>(rotY->value()), "batch-rotation")) {
                 emit propertyEdited();
@@ -694,7 +695,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto applyScale = [this, selection, scaleX, scaleY, batchLastScale]() {
             batchLastScale->first = scaleX->value();
             batchLastScale->second = scaleY->value();
-            if (doc_ && doc_->session().setNodesScale(
+            if (doc_ && editController_.setNodesScale(
                            selection, static_cast<float>(scaleX->value()),
                            static_cast<float>(scaleY->value()), "batch-scale")) {
                 emit propertyEdited();
@@ -736,7 +737,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* alphaSpin = makeIntSpin(0, 255, node.alpha, alphaRow);
         alphaSpin->setFixedWidth(54);
         auto applyBatchAlpha = [this, selection](int v) {
-            if (doc_ && doc_->session().setNodesAttr(
+            if (doc_ && editController_.setNodesAttr(
                            selection, "Alpha", std::to_string(v), "Change Alpha", "batch-alpha")) {
                 emit propertyEdited();
             }
@@ -757,7 +758,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, alphaRow);
         connect(zSpin, &QSpinBox::valueChanged, this, [this, selection](int v) {
-            if (doc_ && doc_->session().setNodesAttr(
+            if (doc_ && editController_.setNodesAttr(
                            selection, "ZOrder", std::to_string(v), "Change ZOrder", "batch-z")) {
                 emit propertyEdited();
             }
@@ -778,7 +779,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             check->setChecked(checked);
             connect(check, &QCheckBox::toggled, this,
                     [this, selection, attr, mergeKey](bool value) {
-                        if (doc_ && doc_->session().setNodesAttr(
+                        if (doc_ && editController_.setNodesAttr(
                                        selection, attr,
                                        csdstudio::core::CsdEditorSession::formatBool(value),
                                        "Toggle " + std::string(attr), mergeKey)) {
@@ -810,7 +811,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     auto* nameEdit = new QLineEdit(QString::fromStdString(node.name), genBox);
     connect(nameEdit, &QLineEdit::editingFinished, this, [this, path, nameEdit]() {
         if (!doc_) return;
-        if (doc_->session().setNodeAttr(path, "Name", nameEdit->text().toStdString(), "Rename Node")) {
+        if (editController_.setNodeAttr(path, "Name", nameEdit->text().toStdString(), "Rename Node")) {
             emit propertyEdited();
         }
     });
@@ -822,13 +823,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     tagLayout->setSpacing(4);
     auto* tagSpin = makeIntSpin(-999999, 9999999, node.tag, tagRow);
     connect(tagSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
-        if (doc_ && doc_->session().setNodeAttr(path, "Tag", std::to_string(v), "Change Tag", "spin-tag")) {
+        if (doc_ && editController_.setNodeAttr(path, "Tag", std::to_string(v), "Change Tag", "spin-tag")) {
             emit propertyEdited();
         }
     });
     auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, tagRow);
     connect(zSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
-        if (doc_ && doc_->session().setNodeAttr(path, "ZOrder", std::to_string(v), "Change ZOrder", "spin-z")) {
+        if (doc_ && editController_.setNodeAttr(path, "ZOrder", std::to_string(v), "Change ZOrder", "spin-z")) {
             emit propertyEdited();
         }
     });
@@ -844,7 +845,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     actionTagSpin->setToolTip(
         QStringLiteral("动画/动作索引 ActionTag（与 Tag 一起用于 getActionByTag）"));
     connect(actionTagSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
-        if (doc_ && doc_->session().setNodeAttr(path, "ActionTag", std::to_string(v),
+        if (doc_ && editController_.setNodeAttr(path, "ActionTag", std::to_string(v),
                                                 "Change ActionTag", "spin-action-tag")) {
             emit propertyEdited();
         }
@@ -858,7 +859,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkVis = new QCheckBox(QStringLiteral("可见"), flagsRow);
         chkVis->setChecked(node.visibleForFrame);
         connect(chkVis, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(path, "VisibleForFrame",
+            if (doc_ && editController_.setNodeAttr(path, "VisibleForFrame",
                                                     csdstudio::core::CsdEditorSession::formatBool(checked),
                                                     "Toggle Visible")) {
                 emit propertyEdited();
@@ -867,7 +868,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkTouch = new QCheckBox(QStringLiteral("交互触摸 (Touch)"), flagsRow);
         chkTouch->setChecked(node.touchEnabled);
         connect(chkTouch, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(path, "TouchEnable",
+            if (doc_ && editController_.setNodeAttr(path, "TouchEnable",
                                                     csdstudio::core::CsdEditorSession::formatBool(checked),
                                                     "Toggle TouchEnable")) {
                 emit propertyEdited();
@@ -885,7 +886,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         chkCascadeColor->setChecked(node.cascadeColor);
         chkCascadeColor->setToolTip(QStringLiteral("CascadeColorEnabled"));
         connect(chkCascadeColor, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "CascadeColorEnabled",
                            csdstudio::core::CsdEditorSession::formatBool(checked),
                            "Toggle CascadeColorEnabled")) {
@@ -896,7 +897,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         chkCascadeOpacity->setChecked(node.cascadeOpacity);
         chkCascadeOpacity->setToolTip(QStringLiteral("CascadeOpacityEnabled"));
         connect(chkCascadeOpacity, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "CascadeOpacityEnabled",
                            csdstudio::core::CsdEditorSession::formatBool(checked),
                            "Toggle CascadeOpacityEnabled")) {
@@ -914,8 +915,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     connect(userDataEdit, &QLineEdit::editingFinished, this, [this, path, userDataEdit]() {
         if (!doc_) return;
         const std::string val = userDataEdit->text().toStdString();
-        bool changed = val.empty() ? doc_->session().removeNodeAttr(path, "UserData")
-                                   : doc_->session().setNodeAttr(path, "UserData", val);
+        bool changed = val.empty() ? editController_.removeNodeAttr(path, "UserData")
+                                   : editController_.setNodeAttr(path, "UserData", val);
         if (changed) emit propertyEdited();
     });
     genForm->addRow(QStringLiteral("用户数据"), userDataEdit);
@@ -927,9 +928,9 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 if (!doc_) return;
                 const std::string value = customClassEdit->text().trimmed().toStdString();
                 const bool changed = value.empty()
-                                         ? doc_->session().removeNodeAttr(path, "CustomClassName",
+                                         ? editController_.removeNodeAttr(path, "CustomClassName",
                                                                           "Clear CustomClassName")
-                                         : doc_->session().setNodeAttr(path, "CustomClassName", value,
+                                         : editController_.setNodeAttr(path, "CustomClassName", value,
                                                                        "Set CustomClassName");
                 if (changed) emit propertyEdited();
             });
@@ -993,24 +994,24 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 } else {
                     return;
                 }
-                bool ok = doc_->session().setNodePosition(path,
+                bool ok = editController_.setNodePosition(path,
                                                           static_cast<float>(x),
                                                           static_cast<float>(y),
                                                           "insp-pos-percent");
                 if (ok) {
                     // Flip the LayoutComponent percent flags on the same undo step.
-                    doc_->session().setNodeAttr(path, "PositionPercentXEnabled", "True",
+                    editController_.setNodeAttr(path, "PositionPercentXEnabled", "True",
                                                 "", "insp-pos-percent");
-                    doc_->session().setNodeAttr(path, "PositionPercentYEnabled", "True",
+                    editController_.setNodeAttr(path, "PositionPercentYEnabled", "True",
                                                 "", "insp-pos-percent");
-                    doc_->session().setNodeAttr(path, "PositionPercentXEnable", "True",
+                    editController_.setNodeAttr(path, "PositionPercentXEnable", "True",
                                                 "", "insp-pos-percent");
-                    doc_->session().setNodeAttr(path, "PositionPercentYEnable", "True",
+                    editController_.setNodeAttr(path, "PositionPercentYEnable", "True",
                                                 "", "insp-pos-percent");
                     emit propertyEdited();
                 }
             } else {
-                if (doc_->session().setNodePosition(path,
+                if (editController_.setNodePosition(path,
                                                     static_cast<float>(x),
                                                     static_cast<float>(y),
                                                     "insp-pos")) {
@@ -1123,23 +1124,23 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 } else {
                     return;
                 }
-                bool ok = doc_->session().setNodeSize(path,
+                bool ok = editController_.setNodeSize(path,
                                                       static_cast<float>(w),
                                                       static_cast<float>(h),
                                                       "insp-size-percent");
                 if (ok) {
-                    doc_->session().setNodeAttr(path, "PercentWidthEnabled", "True",
+                    editController_.setNodeAttr(path, "PercentWidthEnabled", "True",
                                                 "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentHeightEnabled", "True",
+                    editController_.setNodeAttr(path, "PercentHeightEnabled", "True",
                                                 "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentWidthEnable", "True",
+                    editController_.setNodeAttr(path, "PercentWidthEnable", "True",
                                                 "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentHeightEnable", "True",
+                    editController_.setNodeAttr(path, "PercentHeightEnable", "True",
                                                 "", "insp-size-percent");
                     emit propertyEdited();
                 }
             } else {
-                if (doc_->session().setNodeSize(path,
+                if (editController_.setNodeSize(path,
                                                 static_cast<float>(w),
                                                 static_cast<float>(h),
                                                 "insp-size")) {
@@ -1230,7 +1231,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                      std::max(1.0, static_cast<double>(fm.height()));
                     const float targetW = static_cast<float>(std::ceil(std::max(w, 10.0)));
                     const float targetH = static_cast<float>(std::ceil(h));
-                    if (doc_->session().setNodeSize(path, targetW, targetH, "insp-reset-size")) {
+                    if (editController_.setNodeSize(path, targetW, targetH, "insp-reset-size")) {
                         emit propertyEdited();
                         scheduleInspectorRebuild();
                     }
@@ -1253,7 +1254,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* spAx = makeFloatSpin(-5.0, 5.0, 0.05, 4, node.anchorPoint.x, ancRow);
         auto* spAy = makeFloatSpin(-5.0, 5.0, 0.05, 4, node.anchorPoint.y, ancRow);
         auto applyAnc = [this, path, spAx, spAy]() {
-            if (doc_ && doc_->session().setNodeAnchor(path,
+            if (doc_ && editController_.setNodeAnchor(path,
                                                       static_cast<float>(spAx->value()),
                                                       static_cast<float>(spAy->value()),
                                                       "insp-anc")) {
@@ -1350,7 +1351,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto applyScale = [this, path, spSx, spSy, lastScale]() {
             lastScale->first = spSx->value();
             lastScale->second = spSy->value();
-            if (doc_ && doc_->session().setNodeScale(path,
+            if (doc_ && editController_.setNodeScale(path,
                                                      static_cast<float>(spSx->value()),
                                                      static_cast<float>(spSy->value()),
                                                      "insp-scale")) {
@@ -1404,14 +1405,14 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkFx = new QCheckBox(QStringLiteral("水平翻转"), flipRow);
         chkFx->setChecked(node.flipX);
         connect(chkFx, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && doc_->session().setNodeAttr(path, "FlipX", csdstudio::core::CsdEditorSession::formatBool(c))) {
+            if (doc_ && editController_.setNodeAttr(path, "FlipX", csdstudio::core::CsdEditorSession::formatBool(c))) {
                 emit propertyEdited();
             }
         });
         auto* chkFy = new QCheckBox(QStringLiteral("垂直翻转"), flipRow);
         chkFy->setChecked(node.flipY);
         connect(chkFy, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && doc_->session().setNodeAttr(path, "FlipY", csdstudio::core::CsdEditorSession::formatBool(c))) {
+            if (doc_ && editController_.setNodeAttr(path, "FlipY", csdstudio::core::CsdEditorSession::formatBool(c))) {
                 emit propertyEdited();
             }
         });
@@ -1461,7 +1462,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         updateSkewIndicator();
 
         auto applySkew = [this, path, spSkewX, spSkewY, updateSkewIndicator]() {
-            if (doc_ && doc_->session().setNodeRotationSkew(path,
+            if (doc_ && editController_.setNodeRotationSkew(path,
                                                             static_cast<float>(spSkewX->value()),
                                                             static_cast<float>(spSkewY->value()),
                                                             "insp-skew")) {
@@ -1485,7 +1486,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                         spSkewX->setValue(deg);
                         spSkewY->setValue(deg);
                     }
-                    if (doc_ && doc_->session().setNodeRotationSkew(path, f, f, "insp-rot")) {
+                    if (doc_ && editController_.setNodeRotationSkew(path, f, f, "insp-rot")) {
                         emit propertyEdited();
                     }
                     updateSkewIndicator();
@@ -1517,16 +1518,16 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         // 边距是布局约束：改边距即移动节点（Position / 其余边距 / PrePosition 同步写回）。
         connect(spML, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeMargin(path, "LeftMargin", static_cast<float>(v), "insp-ml")) emit propertyEdited();
+            if (doc_ && editController_.setNodeMargin(path, "LeftMargin", static_cast<float>(v), "insp-ml")) emit propertyEdited();
         });
         connect(spMR, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeMargin(path, "RightMargin", static_cast<float>(v), "insp-mr")) emit propertyEdited();
+            if (doc_ && editController_.setNodeMargin(path, "RightMargin", static_cast<float>(v), "insp-mr")) emit propertyEdited();
         });
         connect(spMT, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeMargin(path, "TopMargin", static_cast<float>(v), "insp-mt")) emit propertyEdited();
+            if (doc_ && editController_.setNodeMargin(path, "TopMargin", static_cast<float>(v), "insp-mt")) emit propertyEdited();
         });
         connect(spMB, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeMargin(path, "BottomMargin", static_cast<float>(v), "insp-mb")) emit propertyEdited();
+            if (doc_ && editController_.setNodeMargin(path, "BottomMargin", static_cast<float>(v), "insp-mb")) emit propertyEdited();
         });
         auto* mgCenter = new QLabel(QStringLiteral("边缘吸附"), mgRow);
         mgCenter->setAlignment(Qt::AlignCenter);
@@ -1574,17 +1575,17 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         connect(chkStretchW, &QCheckBox::toggled, this, [this, path](bool on) {
             if (!doc_) return;
             const bool changed = on
-                ? doc_->session().setNodeAttr(path, "StretchWidthEnable",
+                ? editController_.setNodeAttr(path, "StretchWidthEnable",
                       csdstudio::core::CsdEditorSession::formatBool(true), "", "insp-stretch-w")
-                : doc_->session().removeNodeAttr(path, "StretchWidthEnable");
+                : editController_.removeNodeAttr(path, "StretchWidthEnable");
             if (changed) emit propertyEdited();
         });
         connect(chkStretchH, &QCheckBox::toggled, this, [this, path](bool on) {
             if (!doc_) return;
             const bool changed = on
-                ? doc_->session().setNodeAttr(path, "StretchHeightEnable",
+                ? editController_.setNodeAttr(path, "StretchHeightEnable",
                       csdstudio::core::CsdEditorSession::formatBool(true), "", "insp-stretch-h")
-                : doc_->session().removeNodeAttr(path, "StretchHeightEnable");
+                : editController_.removeNodeAttr(path, "StretchHeightEnable");
             if (changed) emit propertyEdited();
         });
         connect(edgeH, qOverload<int>(&QComboBox::currentIndexChanged), this,
@@ -1592,8 +1593,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     const QString text = edgeH->currentIndex() == 0 ? QString() : edgeH->currentText();
                     if (!doc_) return;
                     const bool changed = text.isEmpty()
-                        ? doc_->session().removeNodeAttr(path, "HorizontalEdge")
-                        : doc_->session().setNodeAttr(path, "HorizontalEdge",
+                        ? editController_.removeNodeAttr(path, "HorizontalEdge")
+                        : editController_.setNodeAttr(path, "HorizontalEdge",
                               text.toStdString(), "", "insp-edge-h");
                     if (changed) emit propertyEdited();
                 });
@@ -1602,8 +1603,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     const QString text = edgeV->currentIndex() == 0 ? QString() : edgeV->currentText();
                     if (!doc_) return;
                     const bool changed = text.isEmpty()
-                        ? doc_->session().removeNodeAttr(path, "VerticalEdge")
-                        : doc_->session().setNodeAttr(path, "VerticalEdge",
+                        ? editController_.removeNodeAttr(path, "VerticalEdge")
+                        : editController_.setNodeAttr(path, "VerticalEdge",
                               text.toStdString(), "", "insp-edge-v");
                     if (changed) emit propertyEdited();
                 });
@@ -1634,7 +1635,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         spAlpha->setObjectName(QStringLiteral("spin_opacity"));
         spAlpha->setFixedWidth(58);
         auto applyAlpha = [this, path](int a) {
-            if (doc_ && doc_->session().setNodeAttr(path, "Alpha", std::to_string(a), "Change Alpha", "insp-alpha")) {
+            if (doc_ && editController_.setNodeAttr(path, "Alpha", std::to_string(a), "Change Alpha", "insp-alpha")) {
                 emit propertyEdited();
             }
         };
@@ -1659,7 +1660,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         auto* colorEdit = new ColorEditWidget(node.color, colBox);
         colorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-            if (doc_ && doc_->session().setNodeColor(path, "CColor", next, true)) {
+            if (doc_ && editController_.setNodeColor(path, "CColor", next, true)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -1720,7 +1721,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 }
             }
             const bool pathEdited = next.path != spec.path || next.type != spec.type;
-            const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+            const bool changed = editController_.setNodeResource(path, xmlTag, next);
             // Only adopt the texture size when the user actually edited the path;
             // plain focus-out must not reset a deliberately scaled node.
             const bool resized =
@@ -1749,7 +1750,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 next.path = match.frameKey.toStdString();
                 next.plist = match.plistRelative.toStdString();
             }
-            const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+            const bool changed = editController_.setNodeResource(path, xmlTag, next);
             const bool resized = syncNodeSizeToTexture(path, xmlTag, next);
             edit->setText(QString::fromStdString(next.path));
             // Always notify: re-dropping the same path after the underlying file
@@ -1775,7 +1776,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                                            : "MarkedSubImage";
                 next.path = payload.frameName.toStdString();
                 next.plist = payload.plistPath.toStdString();
-                const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+                const bool changed = editController_.setNodeResource(path, xmlTag, next);
                 const bool resized = syncNodeSizeToTexture(path, xmlTag, next);
                 edit->setText(payload.frameName);
                 emit propertyEdited();
@@ -1818,7 +1819,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                                                    : "MarkedSubImage";
                         next.path = frame.toStdString();
                         next.plist = plist.toStdString();
-                        const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+                        const bool changed = editController_.setNodeResource(path, xmlTag, next);
                         const bool resized = syncNodeSizeToTexture(path, xmlTag, next);
                         edit->setText(frame);
                         // Repaint even when the selection is unchanged so a regenerated
@@ -1838,7 +1839,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 if (!doc_) return;
                 csdstudio::core::ResourceSpec empty;
                 empty.type = "Default";
-                if (doc_->session().setNodeResource(path, xmlTag, empty)) {
+                if (editController_.setNodeResource(path, xmlTag, empty)) {
                     emit propertyEdited();
                     scheduleInspectorRebuild();
                 }
@@ -1862,7 +1863,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         rbDisabled->setChecked(!displayState);
         connect(rbNormal, &QRadioButton::toggled, this, [this, path](bool checked) {
             if (!doc_) return;
-            if (doc_->session().setNodeAttr(
+            if (editController_.setNodeAttr(
                     path, "DisplayState",
                     csdstudio::core::CsdEditorSession::formatBool(checked),
                     "Toggle DisplayState")) {
@@ -1904,7 +1905,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 [this, path, blendSrcCombo](int) {
                     if (!doc_) return;
                     const int value = blendSrcCombo->currentData().toInt();
-                    if (doc_->session().setNodeChildAttr(
+                    if (editController_.setNodeChildAttr(
                             path, "BlendFunc", "Src", std::to_string(value),
                             "Change BlendFunc Src", "blend-src")) {
                         emit propertyEdited();
@@ -1914,7 +1915,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 [this, path, blendDstCombo](int) {
                     if (!doc_) return;
                     const int value = blendDstCombo->currentData().toInt();
-                    if (doc_->session().setNodeChildAttr(
+                    if (editController_.setNodeChildAttr(
                             path, "BlendFunc", "Dst", std::to_string(value),
                             "Change BlendFunc Dst", "blend-dst")) {
                         emit propertyEdited();
@@ -1930,9 +1931,9 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         blendPresetLayout->setSpacing(6);
         auto applyBlendPreset = [this, path, blendSrcCombo, blendDstCombo](int src, int dst) {
             if (!doc_) return;
-            const bool ok1 = doc_->session().setNodeChildAttr(
+            const bool ok1 = editController_.setNodeChildAttr(
                 path, "BlendFunc", "Src", std::to_string(src), "Change BlendFunc", "blend-preset");
-            const bool ok2 = doc_->session().setNodeChildAttr(
+            const bool ok2 = editController_.setNodeChildAttr(
                 path, "BlendFunc", "Dst", std::to_string(dst), "Change BlendFunc", "blend-preset");
             if (ok1 || ok2) {
                 const QSignalBlocker b1(blendSrcCombo), b2(blendDstCombo);
@@ -1968,7 +1969,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkS9 = new QCheckBox(QStringLiteral("启用九宫格拉伸 (Scale9Enable)"), s9Box);
         chkS9->setChecked(node.scale9Enabled);
         connect(chkS9, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && doc_->session().setNodeAttr(path, "Scale9Enable", csdstudio::core::CsdEditorSession::formatBool(c))) {
+            if (doc_ && editController_.setNodeAttr(path, "Scale9Enable", csdstudio::core::CsdEditorSession::formatBool(c))) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -1993,23 +1994,23 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             auto* spB = makeIntSpin(0, 4096, node.bottomEdge, edgeRow);
             connect(spL, &QSpinBox::valueChanged, this, [this, path](int v) {
                 if (doc_) {
-                    doc_->session().setNodeAttr(path, "LeftEage", std::to_string(v), "", "s9-l");
-                    doc_->session().setNodeAttr(path, "Scale9OriginX", std::to_string(v), "", "s9-l");
+                    editController_.setNodeAttr(path, "LeftEage", std::to_string(v), "", "s9-l");
+                    editController_.setNodeAttr(path, "Scale9OriginX", std::to_string(v), "", "s9-l");
                     emit propertyEdited();
                 }
             });
             connect(spR, &QSpinBox::valueChanged, this, [this, path](int v) {
-                if (doc_ && doc_->session().setNodeAttr(path, "RightEage", std::to_string(v), "", "s9-r")) emit propertyEdited();
+                if (doc_ && editController_.setNodeAttr(path, "RightEage", std::to_string(v), "", "s9-r")) emit propertyEdited();
             });
             connect(spT, &QSpinBox::valueChanged, this, [this, path](int v) {
                 if (doc_) {
-                    doc_->session().setNodeAttr(path, "TopEage", std::to_string(v), "", "s9-t");
-                    doc_->session().setNodeAttr(path, "Scale9OriginY", std::to_string(v), "", "s9-t");
+                    editController_.setNodeAttr(path, "TopEage", std::to_string(v), "", "s9-t");
+                    editController_.setNodeAttr(path, "Scale9OriginY", std::to_string(v), "", "s9-t");
                     emit propertyEdited();
                 }
             });
             connect(spB, &QSpinBox::valueChanged, this, [this, path](int v) {
-                if (doc_ && doc_->session().setNodeAttr(path, "BottomEage", std::to_string(v), "", "s9-b")) emit propertyEdited();
+                if (doc_ && editController_.setNodeAttr(path, "BottomEage", std::to_string(v), "", "s9-b")) emit propertyEdited();
             });
             eh->addWidget(spL, 1);
             eh->addWidget(spR, 1);
@@ -2048,14 +2049,14 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             csdstudio::core::ResourceSpec next;
             next.type = relPath.isEmpty() ? "Default" : "Normal";
             next.path = relPath.toStdString();
-            const bool changed = doc_->session().setNodeResource(path, "FileData", next);
+            const bool changed = editController_.setNodeResource(path, "FileData", next);
             // Adopt the skeleton size only for a real path change; focus-out on an
             // unchanged field must not reset a deliberately scaled node.
             bool resized = false;
             if (!relPath.isEmpty() && relPath != originalPath && assetCache_) {
                 if (const auto* loaded = assetCache_->getSpineSkeleton(next.path)) {
                     if (loaded->width > 1.0 && loaded->height > 1.0) {
-                        doc_->session().setNodeSize(path, static_cast<float>(loaded->width),
+                        editController_.setNodeSize(path, static_cast<float>(loaded->width),
                                                     static_cast<float>(loaded->height));
                         resized = true;
                     }
@@ -2179,7 +2180,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     [this, path, animCombo](int index) {
                         const QString name = animCombo->itemData(index).toString();
                         if (doc_ && !name.isEmpty() &&
-                            doc_->session().setNodeAttr(path, "SpineAnimation",
+                            editController_.setNodeAttr(path, "SpineAnimation",
                                                         name.toStdString(),
                                                         "Change Spine Animation")) {
                             emit propertyEdited();
@@ -2206,7 +2207,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             connect(skinCombo, &QComboBox::currentTextChanged, this,
                     [this, path](const QString& name) {
                         if (doc_ && !name.isEmpty() &&
-                            doc_->session().setNodeAttr(path, "SpineSkin", name.toStdString(),
+                            editController_.setNodeAttr(path, "SpineSkin", name.toStdString(),
                                                         "Change Spine Skin")) {
                             emit propertyEdited();
                             scheduleInspectorRebuild();
@@ -2226,7 +2227,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             loopLayout->addWidget(replayButton);
             loopLayout->addStretch(1);
             connect(loopCheck, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "SpineLoop",
                                csdstudio::core::CsdEditorSession::formatBool(checked),
                                "Toggle SpineLoop")) {
@@ -2339,7 +2340,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                     }
                                     frames.emplace_back(frame, value.toStdString());
                                 }
-                                if (!doc_->session().setAnimationEventFrames(
+                                if (!editController_.setAnimationEventFrames(
                                         actionTag, frames, "Bake Spine Events")) {
                                     QMessageBox::warning(
                                         this, QStringLiteral("Spine 事件"),
@@ -2419,7 +2420,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.buttonText), btnBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "ButtonText", txtEdit->text().toStdString())) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "ButtonText", txtEdit->text().toStdString())) emit propertyEdited();
         });
         btnForm->addRow(QStringLiteral("按钮文字"), txtEdit);
 
@@ -2428,11 +2429,11 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         fsh->setContentsMargins(0, 0, 0, 0);
         auto* spFs = makeIntSpin(4, 200, node.fontSize, fsRow);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "FontSize", std::to_string(v), "", "btn-fs")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "FontSize", std::to_string(v), "", "btn-fs")) emit propertyEdited();
         });
         auto* txtColorEdit = new ColorEditWidget(node.textColor, fsRow);
         txtColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-            if (doc_ && doc_->session().setNodeColor(path, "TextColor", next, false)) {
+            if (doc_ && editController_.setNodeColor(path, "TextColor", next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -2449,7 +2450,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* textEdit = new QPlainTextEdit(QString::fromStdString(node.labelText), txBox);
         textEdit->setFixedHeight(58);
         connect(textEdit, &QPlainTextEdit::textChanged, this, [this, path, textEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "LabelText", textEdit->toPlainText().toStdString(), "Edit LabelText", "txt-body")) {
+            if (doc_ && editController_.setNodeAttr(path, "LabelText", textEdit->toPlainText().toStdString(), "Edit LabelText", "txt-body")) {
                 emit propertyEdited();
             }
         });
@@ -2459,7 +2460,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         auto* spFs = makeIntSpin(4, 250, node.fontSize, txBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "FontSize", std::to_string(v), "", "txt-fs")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "FontSize", std::to_string(v), "", "txt-fs")) emit propertyEdited();
         });
         txForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
 
@@ -2472,7 +2473,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         cbH->addItem(QStringLiteral("右对齐"), QStringLiteral("HT_Right"));
         cbH->setCurrentIndex(std::max(0, cbH->findData(QString::fromStdString(node.hAlign))));
         connect(cbH, &QComboBox::currentIndexChanged, this, [this, path, cbH](int) {
-            if (doc_ && doc_->session().setNodeAttr(path, "HorizontalAlignmentType", cbH->currentData().toString().toStdString())) {
+            if (doc_ && editController_.setNodeAttr(path, "HorizontalAlignmentType", cbH->currentData().toString().toStdString())) {
                 emit propertyEdited();
             }
         });
@@ -2483,7 +2484,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         cbV->addItem(QStringLiteral("底对齐"), QStringLiteral("VT_Bottom"));
         cbV->setCurrentIndex(std::max(0, cbV->findData(QString::fromStdString(node.vAlign))));
         connect(cbV, &QComboBox::currentIndexChanged, this, [this, path, cbV](int) {
-            if (doc_ && doc_->session().setNodeAttr(path, "VerticalAlignmentType", cbV->currentData().toString().toStdString())) {
+            if (doc_ && editController_.setNodeAttr(path, "VerticalAlignmentType", cbV->currentData().toString().toStdString())) {
                 emit propertyEdited();
             }
         });
@@ -2494,7 +2495,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkCustomSz = new QCheckBox(QStringLiteral("自定义宽高自动换行 (IsCustomSize)"), txBox);
         chkCustomSz->setChecked(node.isCustomSize);
         connect(chkCustomSz, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && doc_->session().setNodeAttr(path, "IsCustomSize", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "IsCustomSize", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
         txForm->addRow(chkCustomSz);
 
@@ -2505,17 +2506,17 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkOut = new QCheckBox(QStringLiteral("描边"), outRow);
         chkOut->setChecked(node.outlineEnabled);
         connect(chkOut, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && doc_->session().setNodeAttr(path, "OutlineEnabled", csdstudio::core::CsdEditorSession::formatBool(c))) {
+            if (doc_ && editController_.setNodeAttr(path, "OutlineEnabled", csdstudio::core::CsdEditorSession::formatBool(c))) {
                 emit propertyEdited();
             }
         });
         auto* spOutSz = makeIntSpin(1, 32, node.outlineSize, outRow);
         connect(spOutSz, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "OutlineSize", std::to_string(v), "", "out-sz")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "OutlineSize", std::to_string(v), "", "out-sz")) emit propertyEdited();
         });
         auto* outColorEdit = new ColorEditWidget(node.outlineColor, outRow);
         outColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-            if (doc_ && doc_->session().setNodeColor(path, "OutlineColor", next, false)) {
+            if (doc_ && editController_.setNodeColor(path, "OutlineColor", next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -2531,11 +2532,11 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkSh = new QCheckBox(QStringLiteral("阴影"), shRow);
         chkSh->setChecked(node.shadowEnabled);
         connect(chkSh, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && doc_->session().setNodeAttr(path, "ShadowEnabled", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "ShadowEnabled", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
         auto* shadowColorEdit = new ColorEditWidget(node.shadowColor, shRow);
         shadowColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-            if (doc_ && doc_->session().setNodeColor(path, "ShadowColor", next, false)) {
+            if (doc_ && editController_.setNodeColor(path, "ShadowColor", next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -2555,7 +2556,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         spShOffY->setObjectName(QStringLiteral("spin_shadow_offset_y"));
         spShOffY->setToolTip(QStringLiteral("阴影垂直偏移（像素，向上为正）"));
         connect(spShOffX, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "ShadowOffsetX",
                            csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)),
                            "Change ShadowOffsetX", "shadow-off-x")) {
@@ -2563,7 +2564,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         });
         connect(spShOffY, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "ShadowOffsetY",
                            csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)),
                            "Change ShadowOffsetY", "shadow-off-y")) {
@@ -2582,7 +2583,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* bmBox = makeSectionBox(QStringLiteral("位图字体特性 (TextBMFont)"), bmForm, container);
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), bmBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
         });
         bmForm->addRow(QStringLiteral("文本内容"), txtEdit);
         addResourcePickerRow(bmForm, QStringLiteral("FNT 文件"), "LabelBMFontFile_CNB",
@@ -2593,17 +2594,17 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* tfBox = makeSectionBox(QStringLiteral("输入框特性 (TextField)"), tfForm, container);
         auto* phEdit = new QLineEdit(QString::fromStdString(node.placeHolderText), tfBox);
         connect(phEdit, &QLineEdit::editingFinished, this, [this, path, phEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "PlaceHolderText", phEdit->text().toStdString())) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "PlaceHolderText", phEdit->text().toStdString())) emit propertyEdited();
         });
         tfForm->addRow(QStringLiteral("占位文本"), phEdit);
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), tfBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
         });
         tfForm->addRow(QStringLiteral("初始内容"), txtEdit);
         auto* spFs = makeIntSpin(4, 200, node.fontSize, tfBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "FontSize", std::to_string(v), "", "tf-fs")) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "FontSize", std::to_string(v), "", "tf-fs")) emit propertyEdited();
         });
         tfForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
         addResourcePickerRow(tfForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, tfBox, false, true);
@@ -2621,7 +2622,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         pwdCharEdit->setEnabled(node.passwordEnable);
         connect(chkPwd, &QCheckBox::toggled, this, [this, path, pwdCharEdit](bool checked) {
             pwdCharEdit->setEnabled(checked);
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "PasswordEnable",
                            csdstudio::core::CsdEditorSession::formatBool(checked),
                            "Toggle PasswordEnable")) {
@@ -2630,7 +2631,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         connect(pwdCharEdit, &QLineEdit::editingFinished, this, [this, path, pwdCharEdit]() {
             const std::string mask = pwdCharEdit->text().isEmpty() ? "*" : pwdCharEdit->text().toStdString();
-            if (doc_ && doc_->session().setNodeAttr(path, "PasswordStyleText", mask, "Change PasswordStyleText")) {
+            if (doc_ && editController_.setNodeAttr(path, "PasswordStyleText", mask, "Change PasswordStyleText")) {
                 emit propertyEdited();
             }
         });
@@ -2650,7 +2651,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         spMaxLen->setEnabled(node.maxLengthEnable);
         connect(chkLen, &QCheckBox::toggled, this, [this, path, spMaxLen](bool checked) {
             spMaxLen->setEnabled(checked);
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "MaxLengthEnable",
                            csdstudio::core::CsdEditorSession::formatBool(checked),
                            "Toggle MaxLengthEnable")) {
@@ -2658,7 +2659,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         });
         connect(spMaxLen, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "MaxLengthText", std::to_string(v),
+            if (doc_ && editController_.setNodeAttr(path, "MaxLengthText", std::to_string(v),
                                                     "Change MaxLengthText", "tf-maxlen")) {
                 emit propertyEdited();
             }
@@ -2684,7 +2685,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         spProg->setSuffix(QStringLiteral(" %"));
         spProg->setFixedWidth(64);
         auto applyProg = [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "ProgressInfo", std::to_string(v), "", "lb-prog")) {
+            if (doc_ && editController_.setNodeAttr(path, "ProgressInfo", std::to_string(v), "", "lb-prog")) {
                 emit propertyEdited();
             }
         };
@@ -2707,7 +2708,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         const int dirIdx = cbProgDir->findData(QString::fromStdString(node.loadingBarDirection));
         cbProgDir->setCurrentIndex(std::max(0, dirIdx));
         connect(cbProgDir, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, path, cbProgDir](int) {
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "ProgressType",
                            cbProgDir->currentData().toString().toStdString(),
                            "Change ProgressType")) {
@@ -2735,7 +2736,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkChecked = new QCheckBox(QStringLiteral("默认选中 (CheckedState)"), cbBox);
         chkChecked->setChecked(node.checkedState);
         connect(chkChecked, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(
+            if (doc_ && editController_.setNodeAttr(
                            path, "CheckedState",
                            csdstudio::core::CsdEditorSession::formatBool(checked),
                            "Toggle CheckedState")) {
@@ -2770,7 +2771,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         spPercent->setSuffix(QStringLiteral(" %"));
         spPercent->setFixedWidth(64);
         auto applyPct = [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "PercentInfo", std::to_string(v),
+            if (doc_ && editController_.setNodeAttr(path, "PercentInfo", std::to_string(v),
                                                     "Change PercentInfo", "sl-percent")) {
                 emit propertyEdited();
             }
@@ -2800,7 +2801,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* chkClip = new QCheckBox(QStringLiteral("裁剪超出边界内容 (ClipAble)"), pnBox);
         chkClip->setChecked(node.clipAble);
         connect(chkClip, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && doc_->session().setNodeAttr(path, "ClipAble", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
+            if (doc_ && editController_.setNodeAttr(path, "ClipAble", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
         pnForm->addRow(chkClip);
 
@@ -2810,7 +2811,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         cbBgType->addItem(QStringLiteral("线性渐变"), 2);
         cbBgType->setCurrentIndex(std::clamp(node.comboBoxIndex, 0, 2));
         connect(cbBgType, &QComboBox::currentIndexChanged, this, [this, path, cbBgType](int) {
-            if (doc_ && doc_->session().setNodeAttr(path, "ComboBoxIndex", std::to_string(cbBgType->currentData().toInt()))) {
+            if (doc_ && editController_.setNodeAttr(path, "ComboBoxIndex", std::to_string(cbBgType->currentData().toInt()))) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
@@ -2820,7 +2821,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         if (node.comboBoxIndex == 1) {
             auto* bgColorEdit = new ColorEditWidget(node.singleColor, pnBox);
             bgColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-                if (doc_ && doc_->session().setNodeColor(path, "SingleColor", next, false)) {
+                if (doc_ && editController_.setNodeColor(path, "SingleColor", next, false)) {
                     emit propertyEdited();
                     scheduleInspectorRebuild();
                 }
@@ -2829,7 +2830,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         } else if (node.comboBoxIndex == 2) {
             auto* firstColorEdit = new ColorEditWidget(node.firstColor, pnBox);
             firstColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-                if (doc_ && doc_->session().setNodeColor(path, "FirstColor", next, false)) {
+                if (doc_ && editController_.setNodeColor(path, "FirstColor", next, false)) {
                     emit propertyEdited();
                     scheduleInspectorRebuild();
                 }
@@ -2838,7 +2839,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
             auto* endColorEdit = new ColorEditWidget(node.endColor, pnBox);
             endColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-                if (doc_ && doc_->session().setNodeColor(path, "EndColor", next, false)) {
+                if (doc_ && editController_.setNodeColor(path, "EndColor", next, false)) {
                     emit propertyEdited();
                     scheduleInspectorRebuild();
                 }
@@ -2848,7 +2849,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             auto* spAngle = makeFloatSpin(-360.0, 360.0, 5.0, 1, node.colorAngle, pnBox);
             spAngle->setSuffix(QStringLiteral(" °"));
             connect(spAngle, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "ColorAngle", QString::number(v, 'f', 4).toStdString(),
                                "Change ColorAngle", "bg-angle")) {
                     emit propertyEdited();
@@ -2868,7 +2869,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             spBgAlpha->setObjectName(QStringLiteral("spin_bg_opacity"));
             spBgAlpha->setFixedWidth(58);
             auto applyBgAlpha = [this, path](int v) {
-                if (doc_ && doc_->session().setNodeAttr(path, "BackColorAlpha", std::to_string(v), "", "bg-alpha")) {
+                if (doc_ && editController_.setNodeAttr(path, "BackColorAlpha", std::to_string(v), "", "bg-alpha")) {
                     emit propertyEdited();
                 }
             };
@@ -2895,10 +2896,10 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             auto* spIW = makeIntSpin(0, 99999, static_cast<int>(std::round(node.innerNodeSize.x)), innerRow);
             auto* spIH = makeIntSpin(0, 99999, static_cast<int>(std::round(node.innerNodeSize.y)), innerRow);
             connect(spIW, &QSpinBox::valueChanged, this, [this, path](int v) {
-                if (doc_ && doc_->session().setNodeChildAttr(path, "InnerNodeSize", "Width", std::to_string(v), "", "in-w")) emit propertyEdited();
+                if (doc_ && editController_.setNodeChildAttr(path, "InnerNodeSize", "Width", std::to_string(v), "", "in-w")) emit propertyEdited();
             });
             connect(spIH, &QSpinBox::valueChanged, this, [this, path](int v) {
-                if (doc_ && doc_->session().setNodeChildAttr(path, "InnerNodeSize", "Height", std::to_string(v), "", "in-h")) emit propertyEdited();
+                if (doc_ && editController_.setNodeChildAttr(path, "InnerNodeSize", "Height", std::to_string(v), "", "in-h")) emit propertyEdited();
             });
             ih->addWidget(new QLabel(QStringLiteral("W"), innerRow));
             ih->addWidget(spIW, 1);
@@ -2921,7 +2922,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
             cbDir->setCurrentIndex(std::max(0, dirIndex));
             connect(cbDir, &QComboBox::currentIndexChanged, this, [this, path, cbDir](int) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "ScrollDirectionType",
                                cbDir->currentData().toString().toStdString(),
                                "Change ScrollDirectionType")) {
@@ -2933,7 +2934,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
             chkBounce->setChecked(node.isBounceEnabled);
             connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "IsBounceEnabled",
                                csdstudio::core::CsdEditorSession::formatBool(checked),
                                "Toggle IsBounceEnabled")) {
@@ -2953,7 +2954,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             barLayout->addWidget(chkAutoHide);
             barLayout->addStretch(1);
             connect(chkBar, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "BarEnabled",
                                csdstudio::core::CsdEditorSession::formatBool(checked),
                                "Toggle BarEnabled")) {
@@ -2961,7 +2962,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 }
             });
             connect(chkAutoHide, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "BarAutoHide",
                                csdstudio::core::CsdEditorSession::formatBool(checked),
                                "Toggle BarAutoHide")) {
@@ -2977,7 +2978,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             spHideTime->setValue(node.barAutoHideTime);
             connect(spHideTime, &QDoubleSpinBox::valueChanged, this,
                     [this, path](double v) {
-                        if (doc_ && doc_->session().setNodeAttr(
+                        if (doc_ && editController_.setNodeAttr(
                                        path, "BarAutoHideTime",
                                        QString::number(v, 'f', 2).toStdString(),
                                        "Change BarAutoHideTime", "bar-hide-time")) {
@@ -2997,7 +2998,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
             cbDir->setCurrentIndex(std::max(0, dirIndex));
             connect(cbDir, &QComboBox::currentIndexChanged, this, [this, path, cbDir](int) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "DirectionType",
                                cbDir->currentData().toString().toStdString(),
                                "Change ListView Direction")) {
@@ -3009,7 +3010,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
             chkBounce->setChecked(node.isBounceEnabled);
             connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "IsBounceEnabled",
                                csdstudio::core::CsdEditorSession::formatBool(checked),
                                "Toggle IsBounceEnabled")) {
@@ -3020,7 +3021,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
             auto* spMargin = makeIntSpin(0, 9999, node.itemMargin, pnBox);
             connect(spMargin, &QSpinBox::valueChanged, this, [this, path](int v) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "ItemMargin", std::to_string(v),
                                "Change ItemMargin", "list-margin")) {
                     emit propertyEdited();
@@ -3049,10 +3050,10 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                             const QString value = combo->currentData().toString();
                             const bool changed =
                                 value.isEmpty()
-                                    ? doc_->session().removeNodeAttr(
+                                    ? editController_.removeNodeAttr(
                                           path, attr.toStdString(),
                                           (QStringLiteral("Clear ") + attr).toStdString())
-                                    : doc_->session().setNodeAttr(
+                                    : editController_.setNodeAttr(
                                           path, attr.toStdString(), value.toStdString(),
                                           (QStringLiteral("Change ") + attr).toStdString());
                             if (changed) emit propertyEdited();
@@ -3083,7 +3084,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
             cbDir->setCurrentIndex(dirIndex);
             connect(cbDir, &QComboBox::currentIndexChanged, this, [this, path, cbDir](int) {
-                if (doc_ && doc_->session().setNodeAttr(
+                if (doc_ && editController_.setNodeAttr(
                                path, "ScrollDirectionType",
                                cbDir->currentData().toString().toStdString(),
                                "Change PageView Direction")) {
@@ -3146,7 +3147,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), taBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "LabelText",
+            if (doc_ && editController_.setNodeAttr(path, "LabelText",
                                                     txtEdit->text().toStdString(), "Edit LabelText")) {
                 emit propertyEdited();
             }
@@ -3163,13 +3164,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* spCw = makeIntSpin(1, 4096, node.charWidth, gridRow);
         auto* spCh = makeIntSpin(1, 4096, node.charHeight, gridRow);
         connect(spCw, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "CharWidth", std::to_string(v),
+            if (doc_ && editController_.setNodeAttr(path, "CharWidth", std::to_string(v),
                                                     "Change CharWidth", "ta-cw")) {
                 emit propertyEdited();
             }
         });
         connect(spCh, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "CharHeight", std::to_string(v),
+            if (doc_ && editController_.setNodeAttr(path, "CharHeight", std::to_string(v),
                                                     "Change CharHeight", "ta-ch")) {
                 emit propertyEdited();
             }
@@ -3184,7 +3185,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         startEdit->setMaxLength(1);
         startEdit->setToolTip(QStringLiteral("图集第一个字符（StartChar），后续字符按 Unicode 顺延"));
         connect(startEdit, &QLineEdit::editingFinished, this, [this, path, startEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "StartChar",
+            if (doc_ && editController_.setNodeAttr(path, "StartChar",
                                                     startEdit->text().toStdString(),
                                                     "Change StartChar")) {
                 emit propertyEdited();

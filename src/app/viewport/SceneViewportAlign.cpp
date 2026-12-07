@@ -111,14 +111,14 @@ bool SceneViewport::alignSelection(AlignMode mode) {
         }
         const QPointF local = localDelta(box.parentWorldInv, deltaX, deltaY);
         if (std::fabs(local.x()) < 1e-6 && std::fabs(local.y()) < 1e-6) continue;
-        changed = doc_->session().setNodePosition(
+        changed = editController_.setNodePosition(
                       box.scenePath,
                       box.startPosition.x + static_cast<float>(local.x()),
                       box.startPosition.y + static_cast<float>(local.y()),
                       "align-selection") ||
                   changed;
     }
-    doc_->session().sealMergeGroup();
+    editController_.sealMergeGroup();
     if (changed) {
         emit documentMutated();
         update();
@@ -176,7 +176,7 @@ bool SceneViewport::distributeSelection(DistributeMode mode) {
         const QPointF local = box.parentWorldInv.map(worldDelta) -
                               box.parentWorldInv.map(QPointF(0, 0));
         if (std::fabs(local.x()) >= 1e-6 || std::fabs(local.y()) >= 1e-6) {
-            changed = doc_->session().setNodePosition(
+            changed = editController_.setNodePosition(
                           box.scenePath,
                           box.startPosition.x + static_cast<float>(local.x()),
                           box.startPosition.y + static_cast<float>(local.y()),
@@ -185,7 +185,7 @@ bool SceneViewport::distributeSelection(DistributeMode mode) {
         }
         cursor += axisSize(box.worldRect) + gap;
     }
-    doc_->session().sealMergeGroup();
+    editController_.sealMergeGroup();
     if (changed) {
         emit documentMutated();
         update();

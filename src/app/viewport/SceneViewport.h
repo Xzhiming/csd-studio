@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "app/EditorDocument.h"
+#include "app/controllers/DocumentEditController.h"
 #include "renderer/AssetCache.h"
 
 namespace csdstudio::app {
@@ -254,6 +255,7 @@ private:
 
     std::shared_ptr<csdstudio::renderer::AssetCache> assetCache_;
     EditorDocument* doc_ = nullptr;
+    DocumentEditController editController_;
     ViewportTool activeTool_ = ViewportTool::SelectMove;
     QSize designRes_{1334, 750};
     QSize previewRes_; // invalid => multi-resolution preview off

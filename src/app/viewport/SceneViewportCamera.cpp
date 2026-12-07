@@ -35,6 +35,7 @@ using namespace detail;
 
 void SceneViewport::setDocument(EditorDocument* doc) {
     doc_ = doc;
+    editController_.setDocument(doc);
     dragMode_ = DragMode::None;
     spinePlayback_.clear();
     ensureCameraInitialized();

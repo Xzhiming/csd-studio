@@ -387,7 +387,7 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
 
                 if (column == 1 && !node->isSceneRoot) {
                     const bool nextVis = !node->visibleForFrame;
-                    if (doc_->session().setNodeAttr(path,
+                    if (editController_.setNodeAttr(path,
                                                     "VisibleForFrame",
                                                     csdstudio::core::CsdEditorSession::formatBool(nextVis),
                                                     "Toggle Visibility")) {
@@ -654,6 +654,7 @@ QIcon HierarchyPanel::makeTypeBadgeIcon(const std::string& ctype) {
 void HierarchyPanel::setDocument(EditorDocument* doc) {
     if (doc != doc_) hasBuiltTree_ = false;
     doc_ = doc;
+    editController_.setDocument(doc);
     refreshTree();
 }
 

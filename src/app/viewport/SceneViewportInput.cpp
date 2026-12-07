@@ -489,7 +489,7 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
                 }
             }
 
-            changed = doc_->session().setNodePosition(entry.scenePath,
+            changed = editController_.setNodePosition(entry.scenePath,
                                                       static_cast<float>(nx),
                                                       static_cast<float>(ny),
                                                       "viewport-move");
@@ -499,7 +499,7 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
             for (const DragNodeState& entry : dragNodes_) {
                 const QPointF localDelta =
                     entry.parentWorldInv.map(worldDelta) - entry.parentWorldInv.map(QPointF(0, 0));
-                changed = doc_->session().setNodePosition(
+                changed = editController_.setNodePosition(
                               entry.scenePath,
                               entry.startPosition.x + static_cast<float>(localDelta.x()),
                               entry.startPosition.y + static_cast<float>(localDelta.y()),
@@ -526,7 +526,7 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
             skewX = std::round(skewX / 15.0) * 15.0;
             skewY = std::round(skewY / 15.0) * 15.0;
         }
-        const bool changed = doc_->session().setNodeRotationSkew(
+        const bool changed = editController_.setNodeRotationSkew(
             doc_->selectedPath(), static_cast<float>(skewX), static_cast<float>(skewY),
             "viewport-rotate");
         if (changed) emit documentMutated();
@@ -580,12 +580,12 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
             }
         }
 
-        bool changed = doc_->session().setNodeSize(doc_->selectedPath(),
+        bool changed = editController_.setNodeSize(doc_->selectedPath(),
                                                    static_cast<float>(newW),
                                                    static_cast<float>(newH),
                                                    "viewport-resize");
         if (adjustedX != newX || adjustedY != newY) {
-            changed = doc_->session().setNodePosition(doc_->selectedPath(),
+            changed = editController_.setNodePosition(doc_->selectedPath(),
                                                       static_cast<float>(adjustedX),
                                                       static_cast<float>(adjustedY),
                                                       "viewport-resize") ||
@@ -625,7 +625,7 @@ void SceneViewport::mouseReleaseEvent(QMouseEvent* event) {
         marqueeActive_ = false;
     }
     if (dragMode_ != DragMode::None) {
-        if (doc_) doc_->session().sealMergeGroup();
+        if (doc_) editController_.sealMergeGroup();
         dragMode_ = DragMode::None;
         activeResizeHandle_ = -1;
         hasSnapGuideX_ = false;
@@ -688,7 +688,7 @@ void SceneViewport::keyPressEvent(QKeyEvent* event) {
             for (const auto& path : topLevelScenePaths(doc_->selectionPaths())) {
                 const auto* selNode = doc_->session().nodeAt(path);
                 if (!selNode || selNode->isSceneRoot || doc_->isNodeLocked(path)) continue;
-                changed = doc_->session().setNodePosition(path,
+                changed = editController_.setNodePosition(path,
                                                           selNode->position.x + dx,
                                                           selNode->position.y + dy,
                                                           "key-nudge") ||

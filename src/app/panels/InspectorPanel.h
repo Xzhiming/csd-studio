@@ -6,6 +6,7 @@
 #include <string>
 
 #include "app/EditorDocument.h"
+#include "app/controllers/DocumentEditController.h"
 #include "core/workspace/WorkspacePaths.h"
 
 namespace csdstudio::renderer {
@@ -61,6 +62,7 @@ private:
     csdstudio::core::WorkspacePaths paths_;
     csdstudio::renderer::AssetCache* assetCache_ = nullptr;
     EditorDocument* doc_ = nullptr;
+    DocumentEditController editController_;
     QScrollArea* scrollArea_ = nullptr;
     QWidget* formContainer_ = nullptr;
     bool hasBuiltPath_ = false;

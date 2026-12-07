@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "app/controllers/DocumentEditController.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 
@@ -111,6 +112,7 @@ private:
     void afterEdit(const QString& message);
 
     EditorDocument* doc_ = nullptr;
+    DocumentEditController editController_;
     csdstudio::core::WorkspacePaths paths_;
 
     QComboBox* clipCombo_ = nullptr;

@@ -86,6 +86,7 @@ add_executable(CSDStudio
     src/app/MainWindowProject.cpp
     src/app/MainWindowExport.cpp
     src/app/workspace/WorkspaceController.h
+    src/app/controllers/DocumentEditController.cpp
     src/app/workspace/WorkspaceController.cpp
     src/app/viewport/SceneViewport.h
     src/app/viewport/SceneViewport.cpp
@@ -413,6 +414,7 @@ add_executable(test_inspector_panel
     src/app/EditorDocument.cpp
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
+    src/app/controllers/DocumentEditController.cpp
     src/app/panels/InspectorPanel.cpp
     src/app/Scale9EditorDialog.cpp
     src/app/atlas/AtlasSourceIndex.cpp
@@ -432,6 +434,7 @@ add_executable(test_scene_viewport
     src/app/EditorDocument.cpp
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
+    src/app/controllers/DocumentEditController.cpp
     src/app/viewport/SceneViewport.cpp
     src/app/viewport/SceneViewportSupport.h
     src/app/viewport/SceneViewportSupport.cpp
@@ -454,6 +457,7 @@ add_executable(test_hierarchy_panel
     src/app/EditorDocument.cpp
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
+    src/app/controllers/DocumentEditController.cpp
     src/app/panels/HierarchyPanel.cpp
 )
 target_include_directories(test_hierarchy_panel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

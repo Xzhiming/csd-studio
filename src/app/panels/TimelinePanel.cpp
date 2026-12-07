@@ -402,7 +402,7 @@ TimelinePanel::TimelinePanel(QWidget* parent)
         } else if (seqAction && chosen == seqAction) {
             generateSequenceFrames(actionTag, frame);
         } else if (chosen == deleteTrackAction) {
-            if (doc_->session().removeAnimationTrack(actionTag, property)) {
+            if (editController_.removeAnimationTrack(actionTag, property)) {
                 clearSelectedKeys();
                 afterEdit(QStringLiteral("已删除轨道"));
             }
@@ -454,14 +454,14 @@ TimelinePanel::TimelinePanel(QWidget* parent)
 
     connect(durationSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
         if (updating_ || !doc_) return;
-        if (doc_->session().setAnimationDuration(value)) {
+        if (editController_.setAnimationDuration(value)) {
             afterEdit(QStringLiteral("动画时长已设为 %1 帧").arg(value));
         }
     });
     connect(speedSpin_, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
             [this](double value) {
                 if (updating_ || !doc_) return;
-                if (doc_->session().setAnimationSpeed(static_cast<float>(value))) {
+                if (editController_.setAnimationSpeed(static_cast<float>(value))) {
                     afterEdit(QStringLiteral("动画速度已设为 %1").arg(value));
                 }
             });
@@ -499,6 +499,7 @@ void TimelinePanel::setDocument(EditorDocument* doc) {
     previewActive_ = false;
     playFrame_ = 0.0;
     doc_ = doc;
+    editController_.setDocument(doc);
     if (trackView_) trackView_->resetCollapsedGroups();
     clearSelectedKeys();
     clipboard_.clear();
@@ -1015,7 +1016,7 @@ void TimelinePanel::keySelectedNodes() {
         }
     }
 
-    if (specs.empty() || !doc_->session().setAnimationKeyFrames(specs, "Key Keyframes")) {
+    if (specs.empty() || !editController_.setAnimationKeyFrames(specs, "Key Keyframes")) {
         infoLabel_->setText(QStringLiteral("当前帧已是最新值，无需写入关键帧。"));
         return;
     }
@@ -1061,7 +1062,7 @@ void TimelinePanel::addPropertyTrack(const std::vector<const core::SceneNode*>& 
         infoLabel_->setText(QStringLiteral("所选节点已有「%1」轨道。").arg(propertyLabel(property)));
         return;
     }
-    if (!doc_->session().setAnimationKeyFrames(specs, "Add Track")) {
+    if (!editController_.setAnimationKeyFrames(specs, "Add Track")) {
         infoLabel_->setText(QStringLiteral("添加「%1」轨道失败。").arg(propertyLabel(property)));
         return;
     }
@@ -1080,7 +1081,7 @@ void TimelinePanel::removePropertyTrack(const std::vector<long>& actionTags,
     for (long tag : actionTags) {
         if (hasTrack(tag, property)) tracks.emplace_back(tag, property);
     }
-    if (tracks.empty() || !doc_->session().removeAnimationTracks(tracks)) return;
+    if (tracks.empty() || !editController_.removeAnimationTracks(tracks)) return;
     clearSelectedKeys();
     afterEdit(QStringLiteral("已删除「%1」轨道（%2 个节点）")
                   .arg(propertyLabel(property))
@@ -1158,7 +1159,7 @@ void TimelinePanel::addKeyAt(long actionTag, const std::string& property, int fr
     const KeyValues values = captureKeyValues(*node);
     std::vector<core::AnimKeyFrameEdit> specs;
     appendKeySpecs(*node, property, values, frame, specs);
-    if (specs.empty() || !doc_->session().setAnimationKeyFrames(specs, "Insert Keyframe")) {
+    if (specs.empty() || !editController_.setAnimationKeyFrames(specs, "Insert Keyframe")) {
         infoLabel_->setText(QStringLiteral("当前帧已是最新值，无需写入关键帧。"));
         return;
     }
@@ -1169,7 +1170,7 @@ void TimelinePanel::addKeyAt(long actionTag, const std::string& property, int fr
 void TimelinePanel::deleteSelectedKeys() {
     if (!doc_ || selectedKeys_.empty()) return;
     const std::vector<core::AnimKeyRef> keys = selectedKeys_;
-    if (doc_->session().removeAnimationKeyFrames(keys)) {
+    if (editController_.removeAnimationKeyFrames(keys)) {
         selectedKeys_.clear();
         afterEdit(keys.size() > 1
                       ? QStringLiteral("已删除 %1 个关键帧").arg(static_cast<int>(keys.size()))
@@ -1182,7 +1183,7 @@ void TimelinePanel::deleteSelectedKeys() {
 
 void TimelinePanel::moveSelectedKeys(const std::vector<core::AnimKeyRef>& keys, int delta) {
     if (!doc_ || keys.empty() || delta == 0) return;
-    if (doc_->session().moveAnimationKeyFrames(keys, delta, true)) {
+    if (editController_.moveAnimationKeyFrames(keys, delta, true)) {
         std::vector<core::AnimKeyRef> moved = keys;
         for (core::AnimKeyRef& ref : moved) ref.frame += delta;
         selectedKeys_ = std::move(moved);
@@ -1238,7 +1239,7 @@ void TimelinePanel::pasteKeys() {
     }
     if (specs.empty()) return;
 
-    if (!doc_->session().setAnimationKeyFrames(specs)) {
+    if (!editController_.setAnimationKeyFrames(specs)) {
         infoLabel_->setText(QStringLiteral("粘贴失败：没有可写入的关键帧。"));
         return;
     }
@@ -1296,12 +1297,12 @@ void TimelinePanel::editSelectedEasing() {
     const std::vector<core::AnimKeyRef> refs = selectedKeys_;
     bool changed = false;
     if (dialog.tween() != oldTween) {
-        changed = doc_->session().setAnimationKeyFramesTween(refs, dialog.tween()) || changed;
+        changed = editController_.setAnimationKeyFramesTween(refs, dialog.tween()) || changed;
     }
     const bool pointsChanged =
         dialog.easingType() == -1 && !samePoints(dialog.points(), oldPoints);
     if (dialog.easingType() != oldType || pointsChanged) {
-        changed = doc_->session().setAnimationKeyFramesEasing(
+        changed = editController_.setAnimationKeyFramesEasing(
                       refs, dialog.easingType(), dialog.points()) ||
                   changed;
     }
@@ -1393,7 +1394,7 @@ void TimelinePanel::editSelectedKeyValue() {
         next.plist = plistEdit->text().trimmed().toStdString();
         next.type = typeCombo->currentData().toString().toStdString();
         if (next.path.empty()) next.type = "Default";
-        if (doc_->session().setAnimationKeyFrameResource(ref.actionTag, property, ref.frame,
+        if (editController_.setAnimationKeyFrameResource(ref.actionTag, property, ref.frame,
                                                          next)) {
             afterEdit(QStringLiteral("已替换第 %1 帧图片").arg(ref.frame));
             showFrame(ref.frame, true);
@@ -1459,16 +1460,15 @@ void TimelinePanel::editSelectedKeyValue() {
     if (dialog.exec() != QDialog::Accepted) return;
 
     bool changed = false;
-    auto& session = doc_->session();
     if (isVec) {
-        changed = session.setAnimationKeyFrame(
+        changed = editController_.setAnimationKeyFrame(
             ref.actionTag, property, ref.frame,
             {static_cast<float>(spinX->value()), static_cast<float>(spinY->value())}, tween);
     } else if (isInt) {
-        changed = session.setAnimationKeyFrameInt(ref.actionTag, property, ref.frame,
+        changed = editController_.setAnimationKeyFrameInt(ref.actionTag, property, ref.frame,
                                                   spinInt->value(), tween);
     } else if (isBool) {
-        changed = session.setAnimationKeyFrameBool(ref.actionTag, property, ref.frame,
+        changed = editController_.setAnimationKeyFrameBool(ref.actionTag, property, ref.frame,
                                                    check->isChecked(), tween);
     } else if (isColor) {
         const core::ColorRGBA color{
@@ -1476,7 +1476,7 @@ void TimelinePanel::editSelectedKeyValue() {
             static_cast<uint8_t>(colorSpins[1]->value()),
             static_cast<uint8_t>(colorSpins[2]->value()),
             static_cast<uint8_t>(colorSpins[3]->value())};
-        changed = session.setAnimationKeyFrameColor(ref.actionTag, property, ref.frame, color,
+        changed = editController_.setAnimationKeyFrameColor(ref.actionTag, property, ref.frame, color,
                                                     tween);
     }
 
@@ -1653,7 +1653,7 @@ void TimelinePanel::generateSequenceFrames(long actionTag, int startFrame) {
     if (dialog.exec() != QDialog::Accepted || items.empty()) return;
 
     if (replaceCheck->isChecked() && hasTrack(actionTag, "FileData")) {
-        doc_->session().removeAnimationTrack(actionTag, "FileData");
+        editController_.removeAnimationTrack(actionTag, "FileData");
     }
 
     const int begin = startSpin->value();
@@ -1670,7 +1670,7 @@ void TimelinePanel::generateSequenceFrames(long actionTag, int startFrame) {
         specs.push_back(std::move(edit));
     }
 
-    if (!doc_->session().setAnimationKeyFrames(specs, "Generate Sequence Frames")) {
+    if (!editController_.setAnimationKeyFrames(specs, "Generate Sequence Frames")) {
         infoLabel_->setText(QStringLiteral("写入序列帧关键帧失败。"));
         return;
     }
@@ -1735,7 +1735,7 @@ void TimelinePanel::showKeyMenu(const QPoint& globalPos) {
     } else if (chosen == curveAction) {
         editSelectedEasing();
     } else if (chosen == tweenAction && key) {
-        if (doc_->session().setAnimationKeyFramesTween(selectedKeys_, !key->tween)) {
+        if (editController_.setAnimationKeyFramesTween(selectedKeys_, !key->tween)) {
             afterEdit(QStringLiteral("已切换补间"));
         }
     } else if (chosen == copyAction) {
@@ -1745,7 +1745,7 @@ void TimelinePanel::showKeyMenu(const QPoint& globalPos) {
     } else if (chosen == deleteAction) {
         deleteSelectedKeys();
     } else if (chosen == deleteTrackAction) {
-        if (doc_->session().removeAnimationTrack(primary->actionTag, primary->property)) {
+        if (editController_.removeAnimationTrack(primary->actionTag, primary->property)) {
             selectedKeys_.clear();
             afterEdit(QStringLiteral("已删除轨道"));
         }
@@ -1761,7 +1761,7 @@ void TimelinePanel::renameClip() {
     if (!ok || name.trimmed().isEmpty()) return;
     const std::string newName = name.trimmed().toStdString();
     if (newName == selectedClipName_) return;
-    if (doc_->session().renameAnimationClip(selectedClipName_, newName)) {
+    if (editController_.renameAnimationClip(selectedClipName_, newName)) {
         selectedClipName_ = newName;
         afterEdit(QStringLiteral("动画已重命名为 %1").arg(name.trimmed()));
     }
@@ -1776,7 +1776,7 @@ void TimelinePanel::newClip() {
     if (!ok || name.trimmed().isEmpty()) return;
     const auto& anim = animation();
     const int end = std::max(anim.duration, 30);
-    if (doc_->session().addAnimationClip(name.trimmed().toStdString(), 0, end)) {
+    if (editController_.addAnimationClip(name.trimmed().toStdString(), 0, end)) {
         selectedClipName_ = name.trimmed().toStdString();
         afterEdit(QStringLiteral("已新建动画 %1 (0 - %2)").arg(name.trimmed()).arg(end));
     }
@@ -1790,7 +1790,7 @@ void TimelinePanel::deleteClip() {
             .arg(QString::fromStdString(selectedClipName_)),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (answer != QMessageBox::Yes) return;
-    if (doc_->session().removeAnimationClip(selectedClipName_)) {
+    if (editController_.removeAnimationClip(selectedClipName_)) {
         selectedClipName_.clear();
         afterEdit(QStringLiteral("已删除动画区间"));
     }

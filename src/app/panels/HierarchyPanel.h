@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "app/EditorDocument.h"
+#include "app/controllers/DocumentEditController.h"
 
 namespace csdstudio::app {
 
@@ -70,6 +71,7 @@ private:
     static QIcon makeLockIcon(bool locked);
 
     EditorDocument* doc_ = nullptr;
+    DocumentEditController editController_;
     QLineEdit* searchEdit_ = nullptr;
     QTreeWidget* tree_ = nullptr;
     bool updatingUi_ = false;
