@@ -45,6 +45,19 @@ protected:
 
 private:
     void rebuildForm(const csdstudio::core::SceneNode& node);
+    // rebuildForm is assembled from these section builders (InspectorPanelSections.cpp).
+    void buildBatchSection(QWidget* container, QVBoxLayout* mainLayout,
+                           const csdstudio::core::SceneNode& node);
+    void buildGeneralSection(QWidget* container, QVBoxLayout* mainLayout,
+                             const csdstudio::core::SceneNode& node);
+    void buildTransformSection(QWidget* container, QVBoxLayout* mainLayout,
+                               const csdstudio::core::SceneNode& node);
+    void buildColorSection(QWidget* container, QVBoxLayout* mainLayout,
+                           const csdstudio::core::SceneNode& node);
+    void buildScale9Section(QWidget* container, QVBoxLayout* mainLayout,
+                            const csdstudio::core::SceneNode& node);
+    void buildWidgetSpecificSection(QWidget* container, QVBoxLayout* mainLayout,
+                                    const csdstudio::core::SceneNode& node);
     // Adopts the assigned texture's natural size for Sprite / ImageView nodes.
     // Handles both loose images and plist sub-frames (uses the final displayed
     // image, so trimmed/rotated atlas frames resolve to their sourceSize).
