@@ -89,6 +89,12 @@ add_executable(CSDStudio
     src/app/workspace/WorkspaceController.cpp
     src/app/viewport/SceneViewport.h
     src/app/viewport/SceneViewport.cpp
+    src/app/viewport/SceneViewportSupport.h
+    src/app/viewport/SceneViewportSupport.cpp
+    src/app/viewport/SceneViewportCamera.cpp
+    src/app/viewport/SceneViewportRender.cpp
+    src/app/viewport/SceneViewportInput.cpp
+    src/app/viewport/SceneViewportAlign.cpp
     src/app/panels/HierarchyPanel.h
     src/app/panels/HierarchyPanel.cpp
     src/app/panels/WidgetBoxPanel.h
@@ -427,6 +433,12 @@ add_executable(test_scene_viewport
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
     src/app/viewport/SceneViewport.cpp
+    src/app/viewport/SceneViewportSupport.h
+    src/app/viewport/SceneViewportSupport.cpp
+    src/app/viewport/SceneViewportCamera.cpp
+    src/app/viewport/SceneViewportRender.cpp
+    src/app/viewport/SceneViewportInput.cpp
+    src/app/viewport/SceneViewportAlign.cpp
     src/renderer/AssetCache.cpp
     src/renderer/PlistAtlas.cpp
     src/renderer/ParticleSystem.cpp
