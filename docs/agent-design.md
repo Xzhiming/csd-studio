@@ -473,7 +473,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 
 ### 6.5 工具清单（首批）
 
-> 范围说明：下表是目标工具集，按阶段逐步启用。P0/P1 覆盖 `.csd` 文档的读写；`.csi` 与图集在 P1 仅只读（`get_resources` / `get_atlas_frames`），`.csi` 编辑、Spine/Particle 的运行时数据不在首期范围。Spine/Particle 节点的序列化属性可以读写，但其内部动画/粒子数据只读。P2 已补齐 `get_layout_bounds`、`duplicate_nodes` 目标位置、`align_nodes`/`distribute_nodes` 的 `relativeTo` 以及 `set_layout` 的 `percent`/`edge`/`stretch`；时间轴、导出等依赖较深的工具仍按阶段推进。
+> 范围说明：下表是目标工具集，按阶段逐步启用。P0/P1 覆盖 `.csd` 文档的读写；`.csi` 与图集在 P1 仅只读（`get_resources` / `get_atlas_frames`），`.csi` 编辑、Spine/Particle 的运行时数据不在首期范围。Spine/Particle 节点的序列化属性可以读写，但其内部动画/粒子数据只读。P2 已补齐 `get_layout_bounds`、`duplicate_nodes` 目标位置、`align_nodes`/`distribute_nodes` 的 `relativeTo`、`set_layout` 的 `percent`/`edge`/`stretch`，以及时间轴写入/预览、导出、Skill、Activity、分页、九宫格与可见性工具；下表全部工具均已注册。
 
 #### 只读
 
