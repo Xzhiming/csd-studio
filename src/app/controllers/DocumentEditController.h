@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "core/scene/SceneModel.h"
+#include "app/services/AnimationEditService.h"
+#include "app/services/NodeEditService.h"
 
 namespace csdstudio::app {
 
@@ -17,9 +19,17 @@ class DocumentEditController {
 public:
     explicit DocumentEditController(EditorDocument* document = nullptr);
 
-    void setDocument(EditorDocument* document) { document_ = document; }
+    void setDocument(EditorDocument* document) {
+        document_ = document;
+        nodeEdit_.setDocument(document);
+        animationEdit_.setDocument(document);
+    }
     EditorDocument* document() const { return document_; }
     bool hasDocument() const { return document_ != nullptr; }
+
+    // Direct access for callers that need a specific domain seam.
+    NodeEditService& nodeEdit() { return nodeEdit_; }
+    AnimationEditService& animationEdit() { return animationEdit_; }
 
     // --- Node attributes ---------------------------------------------------
     bool setNodeAttr(const std::vector<int>& scenePath, const std::string& attrName,
@@ -97,9 +107,9 @@ public:
     bool removeAnimationClip(const std::string& name);
 
 private:
-    core::CsdEditorSession* session() const;
-
     EditorDocument* document_ = nullptr;
+    NodeEditService nodeEdit_;
+    AnimationEditService animationEdit_;
 };
 
 } // namespace csdstudio::app

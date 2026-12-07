@@ -26,6 +26,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
+#include "core/scene/NodePropertySchema.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/PlistAtlas.h"
@@ -272,14 +273,13 @@ bool requireExpectedRevision(const QJsonObject& arguments,
 
 // ctype whitelist for create_node (design doc 6.5): full CSD ctype names only.
 const QStringList& createNodeCtypes() {
-    static const QStringList ctypes = {
-        QStringLiteral("SpriteObjectData"),    QStringLiteral("ImageViewObjectData"),
-        QStringLiteral("TextObjectData"),      QStringLiteral("ButtonObjectData"),
-        QStringLiteral("PanelObjectData"),     QStringLiteral("ScrollViewObjectData"),
-        QStringLiteral("ListViewObjectData"),  QStringLiteral("PageViewObjectData"),
-        QStringLiteral("LoadingBarObjectData"), QStringLiteral("SliderObjectData"),
-        QStringLiteral("CheckBoxObjectData"),  QStringLiteral("TextFieldObjectData"),
-        QStringLiteral("SingleNodeObjectData")};
+    static const QStringList ctypes = [] {
+        QStringList list;
+        for (const auto& ctype : core::schema::creatableCtypes()) {
+            list.append(QString::fromStdString(ctype));
+        }
+        return list;
+    }();
     return ctypes;
 }
 
@@ -342,9 +342,13 @@ bool pathLess(const std::vector<int>& a, const std::vector<int>& b) {
 }
 
 const QStringList& textCtypes() {
-    static const QStringList ctypes = {
-        QStringLiteral("TextObjectData"), QStringLiteral("TextBMFontObjectData"),
-        QStringLiteral("TextFieldObjectData"), QStringLiteral("TextAtlasObjectData")};
+    static const QStringList ctypes = [] {
+        QStringList list;
+        for (const auto& ctype : core::schema::textCtypes()) {
+            list.append(QString::fromStdString(ctype));
+        }
+        return list;
+    }();
     return ctypes;
 }
 
@@ -458,84 +462,22 @@ bool applyAttrOps(const std::vector<std::pair<std::string, std::string>>& ops,
     return true;
 }
 
-// Legal resource slots per ctype, mirroring the new-node templates and the
-// InspectorPanel binding UI (design doc 6.5, set_node_resource note).
-const QHash<QString, QStringList>& resourceSlots() {
-    static const QHash<QString, QStringList> slotMap = [] {
-        QHash<QString, QStringList> map;
-        map.insert(QStringLiteral("SpriteObjectData"),
-                   QStringList{QStringLiteral("FileData")});
-        map.insert(QStringLiteral("ImageViewObjectData"),
-                   QStringList{QStringLiteral("FileData")});
-        map.insert(QStringLiteral("ProjectNodeObjectData"),
-                   QStringList{QStringLiteral("FileData")});
-        map.insert(QStringLiteral("ParticleObjectData"),
-                   QStringList{QStringLiteral("FileData")});
-        // Panel-like containers expose an optional background image in the inspector.
-        const QStringList panelLike{QStringLiteral("FileData")};
-        map.insert(QStringLiteral("PanelObjectData"), panelLike);
-        map.insert(QStringLiteral("ScrollViewObjectData"), panelLike);
-        map.insert(QStringLiteral("ListViewObjectData"), panelLike);
-        map.insert(QStringLiteral("PageViewObjectData"), panelLike);
-        map.insert(QStringLiteral("ButtonObjectData"),
-                   QStringList{QStringLiteral("FontResource"), QStringLiteral("NormalFileData"),
-                               QStringLiteral("PressedFileData"),
-                               QStringLiteral("DisabledFileData")});
-        map.insert(QStringLiteral("TextObjectData"),
-                   QStringList{QStringLiteral("FontResource")});
-        map.insert(QStringLiteral("TextFieldObjectData"),
-                   QStringList{QStringLiteral("FontResource")});
-        map.insert(QStringLiteral("TextBMFontObjectData"),
-                   QStringList{QStringLiteral("LabelBMFontFile_CNB")});
-        map.insert(QStringLiteral("TextAtlasObjectData"),
-                   QStringList{QStringLiteral("LabelAtlasFileImage_CNB")});
-        map.insert(QStringLiteral("LoadingBarObjectData"),
-                   QStringList{QStringLiteral("ImageFileData")});
-        map.insert(QStringLiteral("SliderObjectData"),
-                   QStringList{QStringLiteral("BackGroundData"),
-                               QStringLiteral("ProgressBarData"),
-                               QStringLiteral("BallNormalData"),
-                               QStringLiteral("BallPressedData"),
-                               QStringLiteral("BallDisabledData")});
-        map.insert(QStringLiteral("CheckBoxObjectData"),
-                   QStringList{QStringLiteral("NormalBackFileData"),
-                               QStringLiteral("PressedBackFileData"),
-                               QStringLiteral("DisableBackFileData"),
-                               QStringLiteral("NodeNormalFileData"),
-                               QStringLiteral("NodeDisableFileData")});
-        return map;
-    }();
-    return slotMap;
+// Legal resource slots for a ctype, in Inspector picker order.
+QStringList resourceSlotsFor(const QString& ctype) {
+    QStringList slotNames;
+    for (const auto& slot : core::schema::resourceSlotsForCtype(ctype.toStdString())) {
+        slotNames.append(QString::fromLatin1(slot.name));
+    }
+    return slotNames;
 }
 
 const core::ResourceSpec& currentResourceForSlot(const core::SceneNode& node,
                                                  const QString& slot) {
-    static const core::ResourceSpec kEmpty;
-    if (slot == QLatin1String("FileData")) return node.fileData;
-    if (slot == QLatin1String("ImageFileData")) return node.imageFileData;
-    if (slot == QLatin1String("NormalFileData")) return node.normalFileData;
-    if (slot == QLatin1String("PressedFileData")) return node.pressedFileData;
-    if (slot == QLatin1String("DisabledFileData")) return node.disabledFileData;
-    if (slot == QLatin1String("FontResource")) return node.fontResource;
-    if (slot == QLatin1String("LabelBMFontFile_CNB")) return node.bmFontFileData;
-    if (slot == QLatin1String("LabelAtlasFileImage_CNB")) return node.labelAtlasFileData;
-    if (slot == QLatin1String("NormalBackFileData")) return node.normalBackFileData;
-    if (slot == QLatin1String("PressedBackFileData")) return node.pressedBackFileData;
-    if (slot == QLatin1String("DisableBackFileData")) return node.disableBackFileData;
-    if (slot == QLatin1String("NodeNormalFileData")) return node.nodeNormalFileData;
-    if (slot == QLatin1String("NodeDisableFileData")) return node.nodeDisableFileData;
-    if (slot == QLatin1String("BackGroundData")) return node.barFileData;
-    if (slot == QLatin1String("ProgressBarData")) return node.progressBarData;
-    if (slot == QLatin1String("BallNormalData")) return node.ballNormalData;
-    if (slot == QLatin1String("BallPressedData")) return node.ballPressedData;
-    if (slot == QLatin1String("BallDisabledData")) return node.ballDisabledData;
-    return kEmpty;
+    return core::schema::resourceForSlot(node, slot.toStdString());
 }
 
 bool isFontSlot(const QString& slot) {
-    return slot == QLatin1String("FontResource") ||
-           slot == QLatin1String("LabelBMFontFile_CNB") ||
-           slot == QLatin1String("LabelAtlasFileImage_CNB");
+    return core::schema::isFontResourceSlot(slot.toStdString());
 }
 
 QJsonObject resourceJson(const core::ResourceSpec& spec) {

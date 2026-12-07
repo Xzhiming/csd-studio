@@ -43,6 +43,7 @@ add_library(csdstudio_core STATIC
     src/core/command/UndoStack.cpp
     src/core/command/TurnManager.cpp
     src/core/scene/SceneModel.cpp
+    src/core/scene/NodePropertySchema.cpp
     src/core/scene/CsdTemplates.cpp
     src/core/workspace/WorkspacePaths.cpp
     src/core/workspace/PathUtils.h
@@ -87,6 +88,10 @@ add_executable(CSDStudio
     src/app/MainWindowExport.cpp
     src/app/workspace/WorkspaceController.h
     src/app/controllers/DocumentEditController.cpp
+    src/app/services/NodeEditService.h
+    src/app/services/NodeEditService.cpp
+    src/app/services/AnimationEditService.h
+    src/app/services/AnimationEditService.cpp
     src/app/workspace/WorkspaceController.cpp
     src/app/viewport/SceneViewport.h
     src/app/viewport/SceneViewport.cpp
@@ -242,6 +247,24 @@ add_executable(test_csdstudio_core
 )
 target_link_libraries(test_csdstudio_core PRIVATE csdstudio_core csd2csb_lib)
 add_test(NAME test_csdstudio_core COMMAND test_csdstudio_core)
+
+add_executable(test_node_property_schema
+    tests/test_node_property_schema.cpp
+)
+target_link_libraries(test_node_property_schema PRIVATE csdstudio_core)
+add_test(NAME test_node_property_schema COMMAND test_node_property_schema)
+
+add_executable(test_node_edit_service
+    tests/test_node_edit_service.cpp
+    src/app/EditorDocument.cpp
+    src/app/document/DocumentViewState.cpp
+    src/app/controllers/DocumentEditController.cpp
+    src/app/services/NodeEditService.cpp
+    src/app/services/AnimationEditService.cpp
+)
+target_include_directories(test_node_edit_service PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_node_edit_service PRIVATE csdstudio_core csd2csb_lib Qt6::Widgets)
+add_test(NAME test_node_edit_service COMMAND test_node_edit_service)
 
 add_executable(test_sprite_sheet_document
     tests/test_sprite_sheet_document.cpp
@@ -423,6 +446,8 @@ add_executable(test_inspector_panel
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
     src/app/controllers/DocumentEditController.cpp
+    src/app/services/NodeEditService.cpp
+    src/app/services/AnimationEditService.cpp
     src/app/panels/InspectorPanel.cpp
     src/app/panels/InspectorPanelSections.cpp
     src/app/panels/InspectorPanelWidgetSections.cpp
@@ -445,6 +470,8 @@ add_executable(test_scene_viewport
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
     src/app/controllers/DocumentEditController.cpp
+    src/app/services/NodeEditService.cpp
+    src/app/services/AnimationEditService.cpp
     src/app/viewport/SceneViewport.cpp
     src/app/viewport/SceneViewportSupport.h
     src/app/viewport/SceneViewportSupport.cpp
@@ -468,6 +495,8 @@ add_executable(test_hierarchy_panel
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
     src/app/controllers/DocumentEditController.cpp
+    src/app/services/NodeEditService.cpp
+    src/app/services/AnimationEditService.cpp
     src/app/panels/HierarchyPanel.cpp
 )
 target_include_directories(test_hierarchy_panel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

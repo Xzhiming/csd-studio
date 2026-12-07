@@ -52,6 +52,7 @@
 #include "app/atlas/AtlasSourceIndex.h"
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "core/scene/BlendFactors.h"
+#include "core/scene/NodePropertySchema.h"
 #include "renderer/AssetCache.h"
 #include "renderer/SpineSystem.h"
 
@@ -503,11 +504,10 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         const bool isSprite = (ct == "SpriteObjectData");
         const bool isTextBMFont = (ct == "TextBMFontObjectData");
         const bool isTextAtlas = (ct == "TextAtlasObjectData");
-        const bool isReadOnlySize = isSprite || isTextBMFont || isTextAtlas;
+        const bool isReadOnlySize = csdstudio::core::schema::hasTextureDrivenSize(ct);
         const bool isTextLikeReset = (ct == "TextObjectData" || ct == "TextFieldObjectData");
-        const bool isTextureReset = (ct == "ImageViewObjectData" || ct == "ButtonObjectData" ||
-                                     ct == "CheckBoxObjectData" || ct == "SliderObjectData" ||
-                                     ct == "LoadingBarObjectData");
+        const bool isTextureReset =
+            csdstudio::core::schema::resetsSizeOnTextureChange(ct);
         const bool sizePercent = !isReadOnlySize && sizeUnitMode_ == 1;
         double sizeWValue = node.size.x;
         double sizeHValue = node.size.y;
@@ -1144,9 +1144,7 @@ void InspectorPanel::buildScale9Section(QWidget* container, QVBoxLayout* mainLay
     const std::vector<int> path = node.scenePath;
     const std::string ct = node.ctype;
     // ==================== 4. 九宫格 (Scale9) ====================
-    const bool supportsScale9 = (ct == "ImageViewObjectData" || ct == "ButtonObjectData" ||
-                                 ct == "PanelObjectData" || ct == "ScrollViewObjectData" ||
-                                 ct == "ListViewObjectData" || ct == "PageViewObjectData");
+    const bool supportsScale9 = csdstudio::core::schema::supportsScale9(ct);
     if (supportsScale9) {
         QFormLayout* s9Form = nullptr;
         auto* s9Box = makeSectionBox(QStringLiteral("九宫格 (Scale9)"), s9Form, container);

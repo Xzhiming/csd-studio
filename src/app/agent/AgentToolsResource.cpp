@@ -143,9 +143,8 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
             const QString nodeName = QString::fromStdString(node->name);
             const QString ctype = QString::fromStdString(node->ctype);
-            const auto allowedSlots = resourceSlots();
-            if (!allowedSlots.contains(ctype) ||
-                !allowedSlots.value(ctype).contains(slot)) {
+            const QStringList allowedSlots = resourceSlotsFor(ctype);
+            if (!allowedSlots.contains(slot)) {
                 return ToolResult::failure(
                     QStringLiteral("UNSUPPORTED"),
                     QStringLiteral("ctype %1 不支持资源槽 %2。").arg(ctype, slot),

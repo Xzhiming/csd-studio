@@ -28,6 +28,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
+#include "core/scene/NodePropertySchema.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/PlistAtlas.h"
@@ -35,6 +36,20 @@
 namespace csdstudio::app::agent {
 
 using namespace tools;
+
+namespace {
+
+// Current value of a whitelisted boolean property (names come from
+// NodePropertySchema; this is the node-field mapping the schema cannot carry).
+bool currentBoolProp(const core::SceneNode& node, const QString& key) {
+    if (key == QLatin1String("VisibleForFrame")) return node.visibleForFrame;
+    if (key == QLatin1String("IconVisible")) return node.iconVisible;
+    if (key == QLatin1String("TouchEnable")) return node.touchEnabled;
+    if (key == QLatin1String("CascadeColorEnabled")) return node.cascadeColor;
+    return node.cascadeOpacity; // CascadeOpacityEnabled
+}
+
+} // namespace
 
 void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
     {
@@ -340,49 +355,57 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             for (auto it = props.constBegin(); it != props.constEnd(); ++it) {
                 const QString key = it.key();
                 const QJsonValue value = it.value();
-                if (key == QLatin1String("ZOrder")) {
-                    int zOrder = 0;
-                    if (!readInteger(value, -100000, 100000, &zOrder, &error, key)) {
+                const core::schema::NodePropRule* rule =
+                    core::schema::findNodePropRule(key.toStdString());
+                if (!rule) {
+                    return ToolResult::failure(
+                        QStringLiteral("UNSUPPORTED"),
+                        QStringLiteral("不支持的属性：%1").arg(key),
+                        QStringLiteral("先用 get_node 查看节点属性。"));
+                }
+                switch (rule->kind) {
+                case core::schema::NodePropKind::Integer: {
+                    int number = 0;
+                    if (!readInteger(value, rule->minValue, rule->maxValue, &number, &error,
+                                     key)) {
                         return error;
                     }
-                    if (zOrder == node->zOrder) continue;
-                    pending.push_back({std::string("ZOrder"), std::to_string(zOrder), key,
-                                       node->zOrder, zOrder});
-                } else if (key == QLatin1String("VisibleForFrame") ||
-                           key == QLatin1String("IconVisible") ||
-                           key == QLatin1String("TouchEnable") ||
-                           key == QLatin1String("CascadeColorEnabled") ||
-                           key == QLatin1String("CascadeOpacityEnabled")) {
+                    if (key == QLatin1String("ZOrder")) {
+                        if (number == node->zOrder) continue;
+                        pending.push_back({std::string("ZOrder"), std::to_string(number), key,
+                                           node->zOrder, number});
+                    }
+                    break;
+                }
+                case core::schema::NodePropKind::Boolean: {
                     if (!value.isBool()) {
                         return ToolResult::failure(
                             QStringLiteral("INVALID_ARGS"),
                             QStringLiteral("%1 应为布尔值。").arg(key));
                     }
-                    bool current = false;
-                    if (key == QLatin1String("VisibleForFrame")) current = node->visibleForFrame;
-                    else if (key == QLatin1String("IconVisible")) current = node->iconVisible;
-                    else if (key == QLatin1String("TouchEnable")) current = node->touchEnabled;
-                    else if (key == QLatin1String("CascadeColorEnabled")) current = node->cascadeColor;
-                    else current = node->cascadeOpacity;
-                    if (value.toBool() == current) continue;
+                    const bool next = value.toBool();
+                    const bool current = currentBoolProp(*node, key);
+                    if (next == current) continue;
                     pending.push_back({key.toStdString(),
-                                       core::CsdEditorSession::formatBool(value.toBool()), key,
-                                       current, value.toBool()});
-                } else if (key == QLatin1String("UserData")) {
-                    if (!value.isString() || value.toString().size() > 1000) {
+                                       core::CsdEditorSession::formatBool(next), key, current,
+                                       next});
+                    break;
+                }
+                case core::schema::NodePropKind::String: {
+                    if (!value.isString() ||
+                        static_cast<std::size_t>(value.toString().size()) > rule->maxLength) {
                         return ToolResult::failure(
                             QStringLiteral("INVALID_ARGS"),
-                            QStringLiteral("UserData 应为不超过 1000 字符的字符串。"));
+                            QStringLiteral("%1 应为不超过 %2 字符的字符串。")
+                                .arg(key)
+                                .arg(rule->maxLength));
                     }
                     const QString current = QString::fromStdString(node->userData);
                     if (value.toString() == current) continue;
                     pending.push_back({std::string("UserData"), value.toString().toStdString(),
                                        key, current, value.toString()});
-                } else {
-                    return ToolResult::failure(
-                        QStringLiteral("UNSUPPORTED"),
-                        QStringLiteral("不支持的属性：%1").arg(key),
-                        QStringLiteral("先用 get_node 查看节点属性。"));
+                    break;
+                }
                 }
             }
 

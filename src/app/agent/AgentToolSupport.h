@@ -76,7 +76,7 @@ bool readVec2FromObject(const QJsonValue& value, const QString& keyX, const QStr
 bool applyAttrOps(const std::vector<std::pair<std::string, std::string>>& ops,
                   core::CsdEditorSession& session, const std::vector<int>& path,
                   const QString& label, bool* anyApplied);
-const QHash<QString, QStringList>& resourceSlots();
+QStringList resourceSlotsFor(const QString& ctype);
 const core::ResourceSpec& currentResourceForSlot(const core::SceneNode& node,
                                                  const QString& slot);
 bool isFontSlot(const QString& slot);

@@ -5,19 +5,16 @@
 namespace csdstudio::app {
 
 DocumentEditController::DocumentEditController(EditorDocument* document)
-    : document_(document) {}
+    : document_(document), nodeEdit_(document), animationEdit_(document) {}
 
-core::CsdEditorSession* DocumentEditController::session() const {
-    return document_ ? &document_->session() : nullptr;
-}
+// --- Node attributes -------------------------------------------------------
 
 bool DocumentEditController::setNodeAttr(const std::vector<int>& scenePath,
                                          const std::string& attrName,
                                          const std::string& decodedValue,
                                          const std::string& label,
                                          const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeAttr(scenePath, attrName, decodedValue, label, mergeKey);
+    return nodeEdit_.setAttr(scenePath, attrName, decodedValue, label, mergeKey);
 }
 
 bool DocumentEditController::setNodeChildAttr(const std::vector<int>& scenePath,
@@ -26,9 +23,8 @@ bool DocumentEditController::setNodeChildAttr(const std::vector<int>& scenePath,
                                               const std::string& decodedValue,
                                               const std::string& label,
                                               const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeChildAttr(scenePath, childTagName, attrName, decodedValue, label,
-                                    mergeKey);
+    return nodeEdit_.setChildAttr(scenePath, childTagName, attrName, decodedValue, label,
+                                  mergeKey);
 }
 
 bool DocumentEditController::setNodesAttr(const std::vector<std::vector<int>>& scenePaths,
@@ -36,213 +32,185 @@ bool DocumentEditController::setNodesAttr(const std::vector<std::vector<int>>& s
                                           const std::string& decodedValue,
                                           const std::string& label,
                                           const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodesAttr(scenePaths, attrName, decodedValue, label, mergeKey);
+    return nodeEdit_.setAttrOnMany(scenePaths, attrName, decodedValue, label, mergeKey);
 }
 
 bool DocumentEditController::removeNodeAttr(const std::vector<int>& scenePath,
                                             const std::string& attrName,
                                             const std::string& label) {
-    auto* s = session();
-    return s && s->removeNodeAttr(scenePath, attrName, label);
+    return nodeEdit_.removeAttr(scenePath, attrName, label);
 }
 
-void DocumentEditController::sealMergeGroup() {
-    if (auto* s = session()) s->sealMergeGroup();
-}
+void DocumentEditController::sealMergeGroup() { nodeEdit_.sealMergeGroup(); }
+
+// --- Transform -------------------------------------------------------------
 
 bool DocumentEditController::setNodePosition(const std::vector<int>& scenePath, float x,
                                              float y, const std::string& mergeKey,
                                              const std::string& label) {
-    auto* s = session();
-    return s && s->setNodePosition(scenePath, x, y, mergeKey, label);
+    return nodeEdit_.setPosition(scenePath, x, y, mergeKey, label);
 }
 
 bool DocumentEditController::setNodesPosition(
     const std::vector<std::vector<int>>& scenePaths, float x, float y,
     const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodesPosition(scenePaths, x, y, mergeKey);
+    return nodeEdit_.setManyPosition(scenePaths, x, y, mergeKey);
 }
 
 bool DocumentEditController::setNodeSize(const std::vector<int>& scenePath, float w,
                                          float h, const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeSize(scenePath, w, h, mergeKey);
+    return nodeEdit_.setSize(scenePath, w, h, mergeKey);
 }
 
 bool DocumentEditController::setNodesSize(const std::vector<std::vector<int>>& scenePaths,
                                           float w, float h, const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodesSize(scenePaths, w, h, mergeKey);
+    return nodeEdit_.setManySize(scenePaths, w, h, mergeKey);
 }
 
 bool DocumentEditController::setNodeAnchor(const std::vector<int>& scenePath, float ax,
                                            float ay, const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeAnchor(scenePath, ax, ay, mergeKey);
+    return nodeEdit_.setAnchor(scenePath, ax, ay, mergeKey);
 }
 
 bool DocumentEditController::setNodeScale(const std::vector<int>& scenePath, float sx,
                                           float sy, const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeScale(scenePath, sx, sy, mergeKey);
+    return nodeEdit_.setScale(scenePath, sx, sy, mergeKey);
 }
 
 bool DocumentEditController::setNodesScale(const std::vector<std::vector<int>>& scenePaths,
                                            float sx, float sy, const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodesScale(scenePaths, sx, sy, mergeKey);
+    return nodeEdit_.setManyScale(scenePaths, sx, sy, mergeKey);
 }
 
 bool DocumentEditController::setNodeRotationSkew(const std::vector<int>& scenePath,
                                                  float rx, float ry,
                                                  const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeRotationSkew(scenePath, rx, ry, mergeKey);
+    return nodeEdit_.setRotationSkew(scenePath, rx, ry, mergeKey);
 }
 
 bool DocumentEditController::setNodesRotationSkew(
     const std::vector<std::vector<int>>& scenePaths, float rx, float ry,
     const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodesRotationSkew(scenePaths, rx, ry, mergeKey);
+    return nodeEdit_.setManyRotationSkew(scenePaths, rx, ry, mergeKey);
 }
 
 bool DocumentEditController::setNodeMargin(const std::vector<int>& scenePath,
                                            const std::string& edge, float value,
                                            const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeMargin(scenePath, edge, value, mergeKey);
+    return nodeEdit_.setMargin(scenePath, edge, value, mergeKey);
 }
+
+// --- Appearance / resources ------------------------------------------------
 
 bool DocumentEditController::setNodeColor(const std::vector<int>& scenePath,
                                           const std::string& colorChildTag,
                                           core::ColorRGBA rgba, bool writeAlphaAttr,
                                           const std::string& mergeKey) {
-    auto* s = session();
-    return s && s->setNodeColor(scenePath, colorChildTag, rgba, writeAlphaAttr, mergeKey);
+    return nodeEdit_.setColor(scenePath, colorChildTag, rgba, writeAlphaAttr, mergeKey);
 }
 
 bool DocumentEditController::setNodeResource(const std::vector<int>& scenePath,
                                              const std::string& resourceChildTag,
                                              const core::ResourceSpec& spec) {
-    auto* s = session();
-    return s && s->setNodeResource(scenePath, resourceChildTag, spec);
+    return nodeEdit_.setResource(scenePath, resourceChildTag, spec);
 }
 
+// --- Animation -------------------------------------------------------------
+
 bool DocumentEditController::setAnimationDuration(int duration) {
-    auto* s = session();
-    return s && s->setAnimationDuration(duration);
+    return animationEdit_.setDuration(duration);
 }
 
 bool DocumentEditController::setAnimationSpeed(float speed) {
-    auto* s = session();
-    return s && s->setAnimationSpeed(speed);
+    return animationEdit_.setSpeed(speed);
 }
 
 bool DocumentEditController::setAnimationKeyFrames(
     const std::vector<core::AnimKeyFrameEdit>& keys, const std::string& label) {
-    auto* s = session();
-    return s && s->setAnimationKeyFrames(keys, label);
+    return animationEdit_.setKeyFrames(keys, label);
 }
 
 bool DocumentEditController::setAnimationKeyFramesTween(
     const std::vector<core::AnimKeyRef>& keys, bool tween) {
-    auto* s = session();
-    return s && s->setAnimationKeyFramesTween(keys, tween);
+    return animationEdit_.setKeyFramesTween(keys, tween);
 }
 
 bool DocumentEditController::setAnimationKeyFramesEasing(
     const std::vector<core::AnimKeyRef>& keys, int easingType,
     const std::vector<core::Vec2f>& points) {
-    auto* s = session();
-    return s && s->setAnimationKeyFramesEasing(keys, easingType, points);
+    return animationEdit_.setKeyFramesEasing(keys, easingType, points);
 }
 
 bool DocumentEditController::setAnimationKeyFrame(long actionTag,
-                                                 const std::string& property,
-                                                 int frameIndex, core::Vec2f value,
-                                                 bool tween) {
-    auto* s = session();
-    return s && s->setAnimationKeyFrame(actionTag, property, frameIndex, value, tween);
+                                                  const std::string& property,
+                                                  int frameIndex, core::Vec2f value,
+                                                  bool tween) {
+    return animationEdit_.setKeyFrame(actionTag, property, frameIndex, value, tween);
 }
 
 bool DocumentEditController::setAnimationKeyFrameInt(long actionTag,
                                                      const std::string& property,
                                                      int frameIndex, int value, bool tween) {
-    auto* s = session();
-    return s && s->setAnimationKeyFrameInt(actionTag, property, frameIndex, value, tween);
+    return animationEdit_.setKeyFrameInt(actionTag, property, frameIndex, value, tween);
 }
 
 bool DocumentEditController::setAnimationKeyFrameBool(long actionTag,
                                                       const std::string& property,
                                                       int frameIndex, bool value, bool tween) {
-    auto* s = session();
-    return s && s->setAnimationKeyFrameBool(actionTag, property, frameIndex, value, tween);
+    return animationEdit_.setKeyFrameBool(actionTag, property, frameIndex, value, tween);
 }
 
 bool DocumentEditController::setAnimationKeyFrameColor(long actionTag,
                                                        const std::string& property,
                                                        int frameIndex, core::ColorRGBA color,
                                                        bool tween) {
-    auto* s = session();
-    return s && s->setAnimationKeyFrameColor(actionTag, property, frameIndex, color, tween);
+    return animationEdit_.setKeyFrameColor(actionTag, property, frameIndex, color, tween);
 }
 
 bool DocumentEditController::setAnimationKeyFrameResource(
     long actionTag, const std::string& property, int frameIndex,
     const core::ResourceSpec& resource) {
-    auto* s = session();
-    return s && s->setAnimationKeyFrameResource(actionTag, property, frameIndex, resource);
+    return animationEdit_.setKeyFrameResource(actionTag, property, frameIndex, resource);
 }
 
 bool DocumentEditController::setAnimationEventFrames(
     long actionTag, const std::vector<std::pair<int, std::string>>& events,
     const std::string& label) {
-    auto* s = session();
-    return s && s->setAnimationEventFrames(actionTag, events, label);
+    return animationEdit_.setEventFrames(actionTag, events, label);
 }
 
 bool DocumentEditController::removeAnimationTrack(long actionTag,
                                                   const std::string& property) {
-    auto* s = session();
-    return s && s->removeAnimationTrack(actionTag, property);
+    return animationEdit_.removeTrack(actionTag, property);
 }
 
 bool DocumentEditController::removeAnimationTracks(
     const std::vector<std::pair<long, std::string>>& tracks) {
-    auto* s = session();
-    return s && s->removeAnimationTracks(tracks);
+    return animationEdit_.removeTracks(tracks);
 }
 
 bool DocumentEditController::moveAnimationKeyFrames(const std::vector<core::AnimKeyRef>& keys,
                                                     int frameDelta, bool overwrite) {
-    auto* s = session();
-    return s && s->moveAnimationKeyFrames(keys, frameDelta, overwrite);
+    return animationEdit_.moveKeyFrames(keys, frameDelta, overwrite);
 }
 
 bool DocumentEditController::removeAnimationKeyFrames(
     const std::vector<core::AnimKeyRef>& keys) {
-    auto* s = session();
-    return s && s->removeAnimationKeyFrames(keys);
+    return animationEdit_.removeKeyFrames(keys);
 }
 
 bool DocumentEditController::renameAnimationClip(const std::string& oldName,
                                                  const std::string& newName) {
-    auto* s = session();
-    return s && s->renameAnimationClip(oldName, newName);
+    return animationEdit_.renameClip(oldName, newName);
 }
 
 bool DocumentEditController::addAnimationClip(const std::string& name, int startIndex,
                                               int endIndex) {
-    auto* s = session();
-    return s && s->addAnimationClip(name, startIndex, endIndex);
+    return animationEdit_.addClip(name, startIndex, endIndex);
 }
 
 bool DocumentEditController::removeAnimationClip(const std::string& name) {
-    auto* s = session();
-    return s && s->removeAnimationClip(name);
+    return animationEdit_.removeClip(name);
 }
 
 } // namespace csdstudio::app
