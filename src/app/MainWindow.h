@@ -57,7 +57,7 @@ public:
     QString exportFormatName() const;
     QSize designResolution() const { return projectDesignResolution_; }
     QJsonObject previewState() const;
-    QImage captureViewport(QString* errorOut = nullptr);
+    QImage captureViewport(bool includeOverlay = false, QString* errorOut = nullptr);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.

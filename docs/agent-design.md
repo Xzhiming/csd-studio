@@ -1115,8 +1115,8 @@ AgentEvent {
 > `AgentStreamParser` 解析 stream-json，会话页以流式文本 + 工具调用卡片（工具名、OK/FAIL、
 > 耗时）展示，支持取消与重新开始；「复制兜底命令」降级为自动启动失败时的备用路径。
 > `test_agent_launcher`（假 CLI）覆盖正常流、认证失败、工具调用生命周期与取消；
-> `test_agent_conversation_view` 覆盖卡片状态流转与清空。已知限制：`capture_viewport`
-> 当前包含选中框/网格叠加层。
+> `test_agent_conversation_view` 覆盖卡片状态流转与清空。`capture_viewport` 在 P1 支持
+> `includeOverlay=false`（默认）隐藏选中框、网格、参考线与标尺。
 >
 > P0 加固（2026-12-10）：审计改为按会话目录
 > `sessions/<sessionId>/events.jsonl`，会话绑定 projectRoot，记录 turn/tool/callId/
@@ -1179,6 +1179,10 @@ AgentEvent {
 > 工具调用逐条列出 OK/失败与错误码，底部 `撤销本轮`（冲突时禁用并显示原因）与
 > `强制回滚到轮前快照`（二次确认，提示丢弃本轮之后的用户编辑）。权限档位可在会话页切换
 > （只读 / 可编辑），切换后下一轮按新档位启动。
+>
+> `capture_viewport`（12-07）：`includeOverlay=false`（默认）时，`SceneViewport::grabViewport`
+> 在该次渲染中跳过选中框、网格、参考线、标尺、预览与拖拽叠加层，不改变文档或视图状态；
+> `AgentHost::captureViewport` 增加 `includeOverlay` 参数，返回结果附带 `includeOverlay`。
 
 验收：
 

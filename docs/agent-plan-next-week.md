@@ -88,3 +88,5 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   （文本/字号/对齐/描边/阴影，仅文本控件，颜色支持部分通道）已完成并补测试。
 - 12-07 续三：`set_node_resource`（按 ctype 校验 slot、散图/图集自动识别、显式帧校验、
   清除槽位、同值 no-op；子 CSD 仅限 ProjectNode）已完成并补测试。
+- 12-07 续四：`capture_viewport` 默认隐藏叠加层（选中框/网格/参考线/标尺），
+  `includeOverlay=true` 时保留；`SceneViewport::grabViewport` 测试覆盖叠加层开关。

@@ -98,6 +98,38 @@ void testNonImageDropIgnored(const QString& textPath) {
     assert(!emitted);
 }
 
+// grabViewport(false) skips editor decorations (grid/rulers/selection) for that
+// render only; the next normal grab must be back to the full overlay state.
+void testGrabViewportOverlayToggle(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kSceneXml));
+
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(600, 400);
+    viewport.setShowGrid(true);
+    viewport.setShowRulers(true);
+
+    const QImage withOverlay = viewport.grabViewport(true);
+    const QImage withoutOverlay = viewport.grabViewport(false);
+    assert(!withOverlay.isNull());
+    assert(withOverlay.size() == withoutOverlay.size());
+
+    int differingPixels = 0;
+    for (int y = 0; y < withOverlay.height(); ++y) {
+        for (int x = 0; x < withOverlay.width(); ++x) {
+            if (withOverlay.pixel(x, y) != withoutOverlay.pixel(x, y)) ++differingPixels;
+        }
+    }
+    assert(differingPixels > 0);
+
+    // The flag is scoped to the capture call: overlays come back afterwards.
+    const QImage withOverlayAgain = viewport.grabViewport(true);
+    assert(withOverlayAgain == withOverlay);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -118,5 +150,6 @@ int main(int argc, char** argv) {
 
     testImageDropRequestsSprite(imagePath);
     testNonImageDropIgnored(textPath);
+    testGrabViewportOverlayToggle(dir.path());
     return 0;
 }

@@ -792,12 +792,12 @@ QJsonObject MainWindow::previewState() const {
     return state;
 }
 
-QImage MainWindow::captureViewport(QString* errorOut) {
+QImage MainWindow::captureViewport(bool includeOverlay, QString* errorOut) {
     if (!viewport_) {
         if (errorOut) *errorOut = QStringLiteral("画布不可用。");
         return QImage();
     }
-    return viewport_->grab().toImage();
+    return viewport_->grabViewport(includeOverlay);
 }
 
 void MainWindow::showAgentBridgeDialog() {

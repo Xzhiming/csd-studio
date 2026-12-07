@@ -812,7 +812,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
         QJsonObject properties;
         properties.insert(QStringLiteral("includeOverlay"),
                           boolProp(false,
-                                   QStringLiteral("Hide selection/grid overlays when supported.")));
+                                   QStringLiteral("Keep selection/grid/guide overlays. "
+                                                  "Default false (clean capture).")));
         registry.add(
             makeMeta(
                 QStringLiteral("capture_viewport"), QStringLiteral("截取画布"),
@@ -820,8 +821,10 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 {ToolEffect::ViewCapture}, QStringLiteral("preview"),
                 objectSchema(properties, QStringList()), false),
             [](const QJsonObject& arguments, const ToolContext& context) {
+                const bool includeOverlay =
+                    arguments.value(QStringLiteral("includeOverlay")).toBool(false);
                 QString error;
-                const QImage image = context.host->captureViewport(&error);
+                const QImage image = context.host->captureViewport(includeOverlay, &error);
                 if (image.isNull()) {
                     return ToolResult::failure(
                         QStringLiteral("UNSUPPORTED"),
@@ -844,10 +847,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 result.data.insert(QStringLiteral("height"), image.height());
                 result.data.insert(QStringLiteral("devicePixelRatio"),
                                    image.devicePixelRatio());
-                if (!arguments.value(QStringLiteral("includeOverlay")).toBool(false)) {
-                    result.warnings.append(
-                        QStringLiteral("P0 截图包含当前叠加层（选中框/网格）；隐藏叠加层在 P1 提供。"));
-                }
+                result.data.insert(QStringLiteral("includeOverlay"), includeOverlay);
                 result.images.push_back({png, QStringLiteral("image/png")});
                 return result;
             });

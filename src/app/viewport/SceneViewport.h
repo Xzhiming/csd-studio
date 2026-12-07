@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QImage>
 #include <QPointF>
 #include <QPixmap>
 #include <QSize>
@@ -85,6 +86,11 @@ public:
     void setZoomLevel(double z);
     void zoomToFit();
     void zoomReset100();
+
+    // Renders the widget to an image. With includeOverlay=false the editor-only
+    // decorations (selection gizmo, grid, guides, rulers, preview/drop overlays) are
+    // skipped for that render; document content and the stage backdrop stay.
+    QImage grabViewport(bool includeOverlay = true);
 
     // Debug/automation helper: performs the same widget drop as a real drag at `screenPt`.
     // With commit=false it only shows the dashed drop preview (as dragMoveEvent would).
@@ -256,6 +262,8 @@ private:
     bool showRulers_ = true;
     bool snapToEdges_ = true;
     bool spacePressed_ = false;
+    // Set only for the synchronous render inside grabViewport(false).
+    bool hideOverlaysForCapture_ = false;
 
     // Timeline preview state (sampled values keyed by node ActionTag).
     std::unordered_map<long, csdstudio::core::NodeAnimSample> animSamples_;

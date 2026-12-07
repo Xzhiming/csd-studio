@@ -727,6 +727,18 @@ void SceneViewport::clearAnimationPreview() {
     update();
 }
 
+QImage SceneViewport::grabViewport(bool includeOverlay) {
+    if (includeOverlay) return grab().toImage();
+    // grab() renders synchronously through paintEvent, so the flag only needs to be
+    // set for this one call; restore it and repaint the live widget afterwards.
+    const bool previous = hideOverlaysForCapture_;
+    hideOverlaysForCapture_ = true;
+    const QImage image = grab().toImage();
+    hideOverlaysForCapture_ = previous;
+    update();
+    return image;
+}
+
 void SceneViewport::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     ensureCameraInitialized();
@@ -752,11 +764,13 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
                           1.0f,
                           true,
                           0);
-        drawPreviewOverlay(painter);
-        drawGuides(painter);
-        drawSelectionGizmo(painter);
-        drawDropPreview(painter);
-        drawMarquee(painter);
+        if (!hideOverlaysForCapture_) {
+            drawPreviewOverlay(painter);
+            drawGuides(painter);
+            drawSelectionGizmo(painter);
+            drawDropPreview(painter);
+            drawMarquee(painter);
+        }
     } else {
         painter.setPen(QColor(135, 140, 150));
         QFont f = painter.font();
@@ -775,7 +789,7 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
         }
     }
 
-    if (showRulers_) {
+    if (showRulers_ && !hideOverlaysForCapture_) {
         drawRulers(painter);
     }
 }
@@ -785,7 +799,7 @@ void SceneViewport::drawStageBackdrop(QPainter& p) {
     if (!doc_) return;
 
     const double z = doc_->zoom();
-    if (showGrid_) {
+    if (showGrid_ && !hideOverlaysForCapture_) {
         // Adaptive grid step in Cocos world pixels
         double step = 50.0;
         if (z < 0.35) step = 200.0;

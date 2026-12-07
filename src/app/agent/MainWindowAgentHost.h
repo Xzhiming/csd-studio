@@ -29,7 +29,7 @@ public:
     int activeDocumentIndex() const override;
 
     QJsonObject previewState() const override;
-    QImage captureViewport(QString* errorOut) override;
+    QImage captureViewport(bool includeOverlay, QString* errorOut) override;
 
 private:
     MainWindow* window_ = nullptr;

@@ -76,13 +76,15 @@ public:
         state.insert(QStringLiteral("zoom"), 1.0);
         return state;
     }
-    QImage captureViewport(QString*) override {
+    QImage captureViewport(bool includeOverlay, QString*) override {
+        lastCaptureIncludeOverlay = includeOverlay;
         QImage image(64, 32, QImage::Format_ARGB32);
         image.fill(Qt::red);
         return image;
     }
 
     EditorDocument document;
+    bool lastCaptureIncludeOverlay = true;
 
 private:
     QString projectRoot_;
@@ -610,6 +612,19 @@ int main(int argc, char** argv) {
                                      .toObject();
         assert(data.value(QStringLiteral("width")).toInt() == 64);
         assert(data.value(QStringLiteral("height")).toInt() == 32);
+        assert(!data.value(QStringLiteral("includeOverlay")).toBool());
+        // The tool defaults to a clean capture and only keeps overlays on request.
+        assert(!host.lastCaptureIncludeOverlay);
+
+        const QJsonObject overlayResult =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("capture_viewport"),
+                     QJsonObject{{QStringLiteral("includeOverlay"), true}});
+        assert(overlayResult.value(QStringLiteral("structuredContent"))
+                   .toObject()
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+        assert(host.lastCaptureIncludeOverlay);
     }
 
     // Live context mirrors the active document.

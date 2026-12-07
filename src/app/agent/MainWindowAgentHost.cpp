@@ -45,8 +45,8 @@ QJsonObject MainWindowAgentHost::previewState() const {
     return window_->previewState();
 }
 
-QImage MainWindowAgentHost::captureViewport(QString* errorOut) {
-    return window_->captureViewport(errorOut);
+QImage MainWindowAgentHost::captureViewport(bool includeOverlay, QString* errorOut) {
+    return window_->captureViewport(includeOverlay, errorOut);
 }
 
 } // namespace csdstudio::app::agent

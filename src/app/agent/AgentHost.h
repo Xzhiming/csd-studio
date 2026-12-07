@@ -30,7 +30,10 @@ public:
 
     // Optional editor state. Default implementations keep test hosts simple.
     virtual QJsonObject previewState() const { return QJsonObject(); }
-    virtual QImage captureViewport(QString* errorOut) {
+    // includeOverlay=false asks the host to hide editor decorations (selection
+    // gizmo, grid, guides, rulers) for this capture; document pixels are unchanged.
+    virtual QImage captureViewport(bool includeOverlay, QString* errorOut) {
+        Q_UNUSED(includeOverlay);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持截图。");
         return QImage();
     }
