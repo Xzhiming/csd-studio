@@ -161,3 +161,10 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `AgentBridge::undoDocument` 支持按文档撤销一次多文档轮次中的单份变更，其余
   文档不变；已撤销文档从整轮撤销中剔除，全部撤销后状态明确。Review 面板新增
   「撤销选中文档」，沿用轮次撤销的安全检查。已补核心与桥接测试。
+- 12-07 续二十七（P3 内置 Agent）：新增 `BuiltinAgent`（Messages API + SSE，
+  可注入传输层便于离线测试）与会话面板「运行方式」切换。内置模式复用
+  `ToolRegistry` 工具面、`AgentBridge::callToolForTurn` 的权限/审计/Review、
+  MCP initialize 的说明与 Skill 索引；默认模型 `claude-opus-5-5`，启用
+  `fallbacks: default`。API Key 取自 `ANTHROPIC_API_KEY` 或面板输入且不落盘。
+  `test_builtin_agent` 覆盖请求形状、分块 SSE、工具循环、轮次上限、取消、
+  HTTP 错误与缓冲式响应。

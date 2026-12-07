@@ -4,6 +4,8 @@
 #include <QJsonObject>
 #include <QString>
 
+#include "app/agent/AgentTypes.h"
+
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -20,6 +22,7 @@ namespace csdstudio::app::agent {
 class AgentBridge;
 class AgentLauncher;
 class AgentConversationView;
+class BuiltinAgent;
 
 // P0b/P1 session panel: starts the loopback MCP server, creates one turn per CLI
 // process, launches Claude Code through AgentLauncher, streams its events, and
@@ -49,9 +52,24 @@ private:
     void cancelAgent();
     void restartAgent();
     void updateUi();
+    void updateRunModeUi();
     void refreshContext();
     void copyFallbackCommand();
     void appendLog(const QString& text);
+
+    // Both runtimes (Claude Code CLI and the in-process Messages API runner) feed
+    // the transcript and Review through these shared handlers.
+    bool builtinMode() const;
+    bool agentRunning() const;
+    Profile selectedProfile() const;
+    void handleAssistantText(const QString& text);
+    void handleToolCallStarted(const QString& toolName, const QString& callId,
+                               const QJsonObject& input);
+    void handleToolCallFinished(const QString& toolName, const QString& callId,
+                                bool ok, const QString& summary, qint64 durationMs);
+    void handleTurnFinished(bool ok, const QString& resultText, qint64 durationMs);
+    void reportAgentError(const QString& message);
+    void reportCanceled(const QString& message);
 
     // Review (design doc 7.4). The review shows the last ended turn: the tool
     // calls it made, the node changes its handlers reported, and the live undo
@@ -74,6 +92,7 @@ private:
 
     AgentBridge* bridge_ = nullptr;
     AgentLauncher* launcher_ = nullptr;
+    BuiltinAgent* builtin_ = nullptr;
     QString turnId_;
     QString token_;
     QString configPath_;
@@ -88,6 +107,10 @@ private:
 
     QLabel* statusLabel_ = nullptr;
     QComboBox* profileCombo_ = nullptr;
+    QComboBox* runModeCombo_ = nullptr;
+    QWidget* builtinBox_ = nullptr;
+    QLineEdit* apiKeyEdit_ = nullptr;
+    QLineEdit* modelEdit_ = nullptr;
     QLineEdit* endpointEdit_ = nullptr;
     QLineEdit* tokenEdit_ = nullptr;
     QLineEdit* configEdit_ = nullptr;

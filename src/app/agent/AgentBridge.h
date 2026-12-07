@@ -103,6 +103,17 @@ public:
     // the ToolContext so the panel does not have to parse the tool's summary.
     void recordNodeChange(const QString& turnId, const QJsonObject& change);
 
+    // Instructions injected into the MCP initialize result (role + skill index).
+    // The built-in agent reuses the same text as its system prompt, so both
+    // runtimes expose exactly the same tools and guidance.
+    QString initializeInstructions() const;
+    // Executes one tool call for the built-in agent runtime, with the same profile
+    // check, audit entry and Review recording as an MCP tools/call. Returns
+    // TURN_INACTIVE when the turn already ended.
+    ToolResult callToolForTurn(const QString& turnId, const QString& name,
+                               const QJsonObject& arguments,
+                               QString* callIdOut = nullptr);
+
     QString mcpConfigJson(const Turn& turn) const;
     // Writes the config to a 0600 temp file and returns its path.
     QString mcpConfigPath(const Turn& turn);

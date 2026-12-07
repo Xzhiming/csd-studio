@@ -291,15 +291,7 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
         result.insert(QStringLiteral("protocolVersion"), chosen);
         result.insert(QStringLiteral("capabilities"), capabilities);
         result.insert(QStringLiteral("serverInfo"), serverInfo);
-        QString instructions =
-            QStringLiteral(
-                "CSD Studio MCP server. Use tools/list to discover the tools available "
-                "in the current profile. All scene coordinates are Cocos Studio "
-                "coordinates (Y up). There is no shell or file access; only registered "
-                "tools may be used.");
-        const QString skills = skillIndexText();
-        if (!skills.isEmpty()) instructions += QStringLiteral("\n\n") + skills;
-        result.insert(QStringLiteral("instructions"), instructions);
+        result.insert(QStringLiteral("instructions"), initializeInstructions());
         return sendRpc(200, rpcResult(id, result),
                        {{QStringLiteral("Mcp-Session-Id"), turn->sessionId}});
     }
@@ -467,6 +459,38 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
                                      QStringLiteral("工具执行时发生未知错误。"));
     }
     return finish(result);
+}
+
+QString AgentBridge::initializeInstructions() const {
+    // Shared by the MCP initialize result and the built-in agent's system prompt,
+    // so both runtimes see the same tool contract and skill index.
+    QString instructions =
+        QStringLiteral(
+            "CSD Studio agent tools. Use the available tool list to discover what is "
+            "available in the current profile. All scene coordinates are Cocos Studio "
+            "coordinates (Y up). There is no shell or file access; only registered "
+            "tools may be used.");
+    const QString skills = skillIndexText();
+    if (!skills.isEmpty()) instructions += QStringLiteral("\n\n") + skills;
+    return instructions;
+}
+
+ToolResult AgentBridge::callToolForTurn(const QString& turnId, const QString& name,
+                                        const QJsonObject& arguments,
+                                        QString* callIdOut) {
+    const auto it = tokenByTurn_.find(turnId);
+    if (it == tokenByTurn_.end()) {
+        if (callIdOut) callIdOut->clear();
+        return ToolResult::failure(QStringLiteral("TURN_INACTIVE"),
+                                   QStringLiteral("本轮已结束，无法继续调用工具。"));
+    }
+    Turn* turn = turnForToken(it.value());
+    if (!turn) {
+        if (callIdOut) callIdOut->clear();
+        return ToolResult::failure(QStringLiteral("TURN_INACTIVE"),
+                                   QStringLiteral("本轮已结束，无法继续调用工具。"));
+    }
+    return dispatchTool(name, arguments, *turn, callIdOut);
 }
 
 } // namespace csdstudio::app::agent

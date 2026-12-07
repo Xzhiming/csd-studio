@@ -1349,6 +1349,17 @@ P3 进度（12-07）续：Review 细粒度撤销——多文档轮次可按文�
 「撤销选中文档」。仍沿用轮次撤销的安全规则：该文档在本轮之后又有用户编辑、
 已关闭或已重新加载时拒绝并给出原因。
 
+P3 进度（12-07）续二：内置 Agent 可选运行方式——会话面板新增「运行方式」，
+可在 Claude Code CLI（默认，MCP 回环）与内置 Agent 之间切换。内置运行时
+（`BuiltinAgent`）直接调用 Anthropic Messages API（默认 `claude-opus-5-5`，
+流式 SSE，`fallbacks: default`），在 App 内执行同一条工具循环：工具定义由
+`ToolRegistry` 按档位生成，调用经 `AgentBridge::callToolForTurn` 复用权限检查、
+审计与 Review，系统提示复用 MCP initialize 的角色说明与 Skill 索引。API Key
+只从环境变量 `ANTHROPIC_API_KEY` 或面板输入读取，不写入磁盘。内置模式会把
+本轮请求与工具结果（含截图）发送到 Anthropic API；CLI 模式行为不变。协议解析、
+分块 SSE、工具循环上限、取消、HTTP 错误与缓冲式非流式响应均由
+`test_builtin_agent` 覆盖。
+
 ---
 
 ## 16. 风险与开放问题

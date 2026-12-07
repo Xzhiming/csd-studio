@@ -28,6 +28,7 @@
 #include "app/agent/AgentConversationView.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
+#include "app/agent/BuiltinAgent.h"
 #include "app/agent/LiveContext.h"
 #include "core/command/TurnManager.h"
 
@@ -100,7 +101,7 @@ constexpr int kRoleNodeId = Qt::UserRole + 1;
 
 AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     : QDialog(parent), bridge_(bridge) {
-    setWindowTitle(QStringLiteral("Agent 会话（只读）"));
+    setWindowTitle(QStringLiteral("Agent 会话"));
     setWindowModality(Qt::NonModal);
     resize(900, 640);
 
@@ -108,9 +109,10 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
 
     auto* intro = new QLabel(
         QStringLiteral(
-            "仅本机回环可访问的只读 MCP 服务。Agent 通过当轮 token 读取当前文档、"
-            "层级、选中节点、属性与截图，不能写入，也不能使用 Shell 或文件工具。"
-            "关闭本窗口即结束会话并清理进程与临时配置。"),
+            "Agent 只能通过注册的工具操作编辑器：CLI 模式经本机回环 MCP 服务，"
+            "内置模式由 App 直接调用 Anthropic Messages API。两种模式共用权限档位、"
+            "审计与 Review；都没有 Shell 或文件读写工具。关闭窗口即结束会话并清理"
+            "进程与临时配置。"),
         this);
     intro->setWordWrap(true);
     layout->addWidget(intro);
@@ -136,10 +138,41 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     profileCombo_->setToolTip(QStringLiteral(
         "只读档位只暴露读取工具；可编辑档位额外开放 set_node_transform 与 "
         "undo_turn，写入全部进入撤销栈，可在 Review 页整轮撤销。"));
+    runModeCombo_ = new QComboBox(this);
+    runModeCombo_->addItem(QStringLiteral("Claude Code CLI（默认）"),
+                           QStringLiteral("cli"));
+    runModeCombo_->addItem(QStringLiteral("内置 Agent（Anthropic API）"),
+                           QStringLiteral("builtin"));
+    runModeCombo_->setToolTip(
+        QStringLiteral("CLI 模式复用本机已登录的 Claude Code（MCP 回环）；"
+                       "内置模式由 App 直接调用 Anthropic Messages API。"));
+
+    builtinBox_ = new QWidget(this);
+    auto* builtinForm = new QFormLayout(builtinBox_);
+    builtinForm->setContentsMargins(0, 0, 0, 0);
+    apiKeyEdit_ = new QLineEdit(builtinBox_);
+    apiKeyEdit_->setEchoMode(QLineEdit::Password);
+    apiKeyEdit_->setPlaceholderText(
+        QStringLiteral("留空则读取环境变量 ANTHROPIC_API_KEY（不写入磁盘）"));
+    apiKeyEdit_->setText(BuiltinAgent::apiKeyFromEnvironment());
+    modelEdit_ = new QLineEdit(BuiltinAgent::defaultModel(), builtinBox_);
+    modelEdit_->setToolTip(QStringLiteral("Anthropic 模型 ID，默认 claude-opus-5-5。"));
+    builtinForm->addRow(QStringLiteral("API Key"), apiKeyEdit_);
+    builtinForm->addRow(QStringLiteral("模型"), modelEdit_);
+    auto* builtinHint = new QLabel(
+        QStringLiteral("内置模式直接请求 api.anthropic.com，工具、权限、审计与 Review "
+                       "和 CLI 模式共用同一套实现。"),
+        builtinBox_);
+    builtinHint->setWordWrap(true);
+    builtinForm->addRow(builtinHint);
+
+    form->addRow(QStringLiteral("运行方式"), runModeCombo_);
     form->addRow(QStringLiteral("MCP 端点"), endpointEdit_);
     form->addRow(QStringLiteral("本轮 token"), tokenEdit_);
     form->addRow(QStringLiteral("MCP 配置"), configEdit_);
     form->addRow(QStringLiteral("权限档位"), profileCombo_);
+    // Spanning row: hiding builtinBox_ in CLI mode must not leave a stray label.
+    form->addRow(builtinBox_);
     layout->addLayout(form);
 
     promptEdit_ = new QLineEdit(this);
@@ -260,8 +293,13 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     connect(profileCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
                 if (!bridge_ || !bridge_->isRunning() || turnId_.isEmpty()) return;
-                if (launcher_ && launcher_->isRunning()) return;
+                if (agentRunning()) return;
                 prepareTurn();
+                updateUi();
+            });
+    connect(runModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                updateRunModeUi();
                 updateUi();
             });
 
@@ -269,6 +307,9 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             [this](const QString& turnId, const QString& tool, bool ok,
                    const QString& errorCode) {
                 if (!turnId_.isEmpty() && turnId != turnId_) return;
+                // The built-in runner logs its own tool start/finish lines; this
+                // hook exists for CLI calls that only surface through the bridge.
+                if (builtinMode()) return;
                 const QString status =
                     ok ? QStringLiteral("OK")
                        : QStringLiteral("FAIL %1").arg(errorCode);
@@ -310,68 +351,20 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 updateUi();
             });
     connect(launcher_, &AgentLauncher::assistantText, this,
-            [this](const QString& text) {
-                appendLog(QStringLiteral("[%1] Agent: %2").arg(timestamp(), text));
-                if (conversationView_) conversationView_->addAssistantText(text);
-            });
+            [this](const QString& text) { handleAssistantText(text); });
     connect(launcher_, &AgentLauncher::toolCallStarted, this,
             [this](const QString& toolName, const QString& callId,
                    const QJsonObject& input) {
-                appendLog(QStringLiteral("[%1] → %2 (%3)")
-                              .arg(timestamp(), shortToolName(toolName), callId));
-                if (conversationView_) {
-                    conversationView_->addToolCall(callId, toolName, input);
-                }
+                handleToolCallStarted(toolName, callId, input);
             });
     connect(launcher_, &AgentLauncher::toolCallFinished, this,
             [this](const QString& toolName, const QString& callId, bool ok,
                    const QString& summary, qint64 durationMs) {
-                QString line =
-                    QStringLiteral("[%1] ← %2 %3")
-                        .arg(timestamp(), shortToolName(toolName),
-                             ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
-                if (durationMs >= 0) {
-                    line += QStringLiteral(" · %1 ms").arg(durationMs);
-                }
-                if (!callId.isEmpty()) {
-                    line += QStringLiteral(" · %1").arg(callId);
-                }
-                const QString compact = summary.simplified().left(200);
-                if (!compact.isEmpty()) line += QStringLiteral(" · %1").arg(compact);
-                appendLog(line);
-                if (conversationView_) {
-                    conversationView_->finishToolCall(callId, ok, summary,
-                                                      durationMs);
-                }
+                handleToolCallFinished(toolName, callId, ok, summary, durationMs);
             });
     connect(launcher_, &AgentLauncher::turnFinished, this,
             [this](bool ok, const QString& resultText, qint64 durationMs) {
-                QString line = QStringLiteral("[%1] 本轮结束 · %2")
-                                   .arg(timestamp(),
-                                        ok ? QStringLiteral("成功")
-                                           : QStringLiteral("失败"));
-                if (durationMs >= 0) {
-                    line += QStringLiteral(" · %1 ms").arg(durationMs);
-                }
-                appendLog(line);
-                if (!ok && !resultText.trimmed().isEmpty()) {
-                    appendLog(resultText.trimmed());
-                }
-                lastTurnStatus_ = ok ? QStringLiteral("成功") : QStringLiteral("失败");
-                lastTurnDurationMs_ = durationMs;
-                if (conversationView_) {
-                    conversationView_->addSystemLine(
-                        QStringLiteral("本轮结束 · %1%2")
-                            .arg(ok ? QStringLiteral("成功")
-                                    : QStringLiteral("失败"))
-                            .arg(durationMs >= 0
-                                     ? QStringLiteral(" · %1 ms").arg(durationMs)
-                                     : QString()));
-                }
-                // Build the authoritative ChangeSet now that the CLI is done, so the
-                // Review tab shows the turn's writes without waiting for a restart.
-                finishTurnForReview();
-                updateUi();
+                handleTurnFinished(ok, resultText, durationMs);
             });
     connect(launcher_, &AgentLauncher::stderrText, this,
             [this](const QString& text) {
@@ -379,21 +372,11 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             });
     connect(launcher_, &AgentLauncher::errorOccurred, this,
             [this](AgentLauncher::Error error, const QString& message) {
-                lastError_ = QStringLiteral("%1: %2")
-                                 .arg(AgentLauncher::errorName(error), message);
-                appendLog(QStringLiteral("[%1] 错误 %2").arg(timestamp(), lastError_));
-                if (conversationView_) {
-                    conversationView_->addSystemLine(
-                        QStringLiteral("错误 · %1").arg(message));
-                }
-                updateUi();
+                reportAgentError(QStringLiteral("%1: %2")
+                                     .arg(AgentLauncher::errorName(error), message));
             });
     connect(launcher_, &AgentLauncher::canceled, this, [this]() {
-        appendLog(QStringLiteral("[%1] 已取消本轮 Agent 进程。").arg(timestamp()));
-        if (conversationView_) {
-            conversationView_->addSystemLine(QStringLiteral("已取消本轮 Agent 进程。"));
-        }
-        updateUi();
+        reportCanceled(QStringLiteral("已取消本轮 Agent 进程。"));
     });
     connect(launcher_, &AgentLauncher::finished, this,
             [this](int exitCode, QProcess::ExitStatus status) {
@@ -410,6 +393,41 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 }
                 updateUi();
             });
+
+    // Built-in runtime: same tools, profile checks, audit trail and Review as the
+    // MCP path, but the loop and the Messages API calls live in-process.
+    builtin_ = new BuiltinAgent(this);
+    builtin_->setToolDefinitions([this](Profile profile) {
+        return bridge_ ? bridge_->tools().toolsJson(profile) : QJsonArray();
+    });
+    builtin_->setInstructions([this]() {
+        return bridge_ ? bridge_->initializeInstructions() : QString();
+    });
+    builtin_->setToolInvoker([this](const QString& turnId, const QString& name,
+                                    const QJsonObject& arguments,
+                                    QString* callIdOut) {
+        if (!bridge_) {
+            return ToolResult::failure(QStringLiteral("TURN_INACTIVE"),
+                                       QStringLiteral("Agent 桥接尚未就绪。"));
+        }
+        return bridge_->callToolForTurn(turnId, name, arguments, callIdOut);
+    });
+    connect(builtin_, &BuiltinAgent::assistantText, this,
+            &AgentSessionDialog::handleAssistantText);
+    connect(builtin_, &BuiltinAgent::toolCallStarted, this,
+            &AgentSessionDialog::handleToolCallStarted);
+    connect(builtin_, &BuiltinAgent::toolCallFinished, this,
+            &AgentSessionDialog::handleToolCallFinished);
+    connect(builtin_, &BuiltinAgent::turnFinished, this,
+            &AgentSessionDialog::handleTurnFinished);
+    connect(builtin_, &BuiltinAgent::errorOccurred, this,
+            [this](BuiltinAgent::Error error, const QString& message) {
+                reportAgentError(QStringLiteral("%1: %2")
+                                     .arg(BuiltinAgent::errorName(error), message));
+            });
+    connect(builtin_, &BuiltinAgent::canceled, this, [this]() {
+        reportCanceled(QStringLiteral("已取消内置 Agent 本轮请求。"));
+    });
 
     // The panel stays open while the user edits, so refresh its context instead
     // of snapshotting it once. Only rewrite the text when the JSON actually
@@ -492,9 +510,7 @@ void AgentSessionDialog::prepareTurn() {
 }
 
 void AgentSessionDialog::startAgent() {
-    if (!launcher_) return;
-
-    if (launcher_->isRunning()) {
+    if (agentRunning()) {
         appendLog(QStringLiteral("[%1] Agent 已在运行。").arg(timestamp()));
         return;
     }
@@ -503,8 +519,8 @@ void AgentSessionDialog::startAgent() {
     startSession();
     if (!bridge_ || !bridge_->isRunning() || turnId_.isEmpty()) return;
 
-    // A new CLI process is a new turn: rotate the token so old tool calls can no
-    // longer be attributed to this session.
+    // A new run is a new turn: rotate the token so old tool calls can no longer
+    // be attributed to this session (CLI), and the Review starts clean.
     if (turnConsumed_) prepareTurn();
     if (turnId_.isEmpty()) return;
 
@@ -514,16 +530,35 @@ void AgentSessionDialog::startAgent() {
                       .arg(timestamp()));
         return;
     }
-    if (configPath_.isEmpty()) {
-        appendLog(QStringLiteral("[%1] MCP 配置尚未就绪，无法启动 Agent。")
-                      .arg(timestamp()));
-        return;
-    }
 
     if (conversationView_) {
         conversationView_->addUserMessage(prompt);
     }
 
+    if (builtinMode()) {
+        if (!builtin_) return;
+        if (apiKeyEdit_) builtin_->setApiKey(apiKeyEdit_->text().trimmed());
+        if (modelEdit_) builtin_->setModel(modelEdit_->text().trimmed());
+        appendLog(QStringLiteral("[%1] 正在调用内置 Agent（%2）…")
+                      .arg(timestamp(), builtin_->model()));
+        QString error;
+        const bool started =
+            builtin_->start(turnId_, selectedProfile(), prompt, &error);
+        turnConsumed_ = true;
+        if (!started) {
+            reportAgentError(error.isEmpty() ? QStringLiteral("内置 Agent 启动失败。")
+                                             : error);
+        }
+        updateUi();
+        return;
+    }
+
+    if (!launcher_) return;
+    if (configPath_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] MCP 配置尚未就绪，无法启动 Agent。")
+                      .arg(timestamp()));
+        return;
+    }
     appendLog(QStringLiteral("[%1] 正在启动 Claude Code…").arg(timestamp()));
     QString error;
     const bool started = launcher_->start(configPath_, prompt, &error);
@@ -531,8 +566,7 @@ void AgentSessionDialog::startAgent() {
     if (!started) {
         // Launcher-emitted failures already populated lastError_ and the log.
         if (lastError_.isEmpty() && !error.isEmpty()) {
-            lastError_ = error;
-            appendLog(QStringLiteral("[%1] 启动失败：%2").arg(timestamp(), error));
+            reportAgentError(error);
         }
     }
     updateUi();
@@ -549,6 +583,7 @@ void AgentSessionDialog::restartAgent() {
     // cancel() blocks until the process is gone, so the cancel/exit notices are
     // delivered first; clearing afterwards keeps the new transcript clean.
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
+    if (builtin_ && builtin_->isRunning()) builtin_->cancel();
     if (conversationView_) conversationView_->clearConversation();
     lastError_.clear();
     turnConsumed_ = true; // force a fresh turn/token even if the bridge stays up
@@ -556,6 +591,11 @@ void AgentSessionDialog::restartAgent() {
 }
 
 void AgentSessionDialog::cancelAgent() {
+    if (builtin_ && builtin_->isRunning()) {
+        builtin_->cancel();
+        updateUi();
+        return;
+    }
     if (!launcher_ || !launcher_->isRunning()) return;
     launcher_->cancel();
     updateUi();
@@ -563,10 +603,8 @@ void AgentSessionDialog::cancelAgent() {
 
 void AgentSessionDialog::refreshContext() {
     if (!contextView_ || !bridge_ || !bridge_->host() || turnId_.isEmpty()) return;
-    const Profile profile = profileCombo_
-                                ? static_cast<Profile>(profileCombo_->currentData().toInt())
-                                : Profile::Read;
-    const QJsonObject context = buildLiveContext(*bridge_->host(), *bridge_, profile);
+    const QJsonObject context =
+        buildLiveContext(*bridge_->host(), *bridge_, selectedProfile());
     const QString text = QString::fromUtf8(
         QJsonDocument(context).toJson(QJsonDocument::Indented));
     if (contextView_->toPlainText() == text) return;
@@ -577,6 +615,7 @@ void AgentSessionDialog::refreshContext() {
 
 void AgentSessionDialog::stopSession() {
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
+    if (builtin_ && builtin_->isRunning()) builtin_->cancel();
     if (!bridge_) return;
 
     if (contextTimer_) contextTimer_->stop();
@@ -594,18 +633,23 @@ void AgentSessionDialog::stopSession() {
 }
 
 void AgentSessionDialog::updateUi() {
+    updateRunModeUi();
     const bool bridgeRunning = bridge_ && bridge_->isRunning();
     const bool sessionReady = bridgeRunning && !turnId_.isEmpty();
-    const bool agentRunning = launcher_ && launcher_->isRunning();
+    const bool running = agentRunning();
 
     QString status;
-    if (agentRunning) {
-        const bool editProfile = profileCombo_ &&
-                                 profileCombo_->currentData().toInt() ==
-                                     static_cast<int>(Profile::Edit);
-        status = editProfile
-                     ? QStringLiteral("Agent 运行中 · 可编辑档位（写入可整轮撤销）")
-                     : QStringLiteral("Agent 运行中 · 只读档位（token 仅本轮有效）");
+    if (running) {
+        const bool editProfile = selectedProfile() != Profile::Read;
+        if (builtinMode()) {
+            status = QStringLiteral("内置 Agent 运行中 · %1")
+                         .arg(editProfile ? QStringLiteral("可编辑档位（写入可整轮撤销）")
+                                          : QStringLiteral("只读档位"));
+        } else {
+            status = editProfile
+                         ? QStringLiteral("Agent 运行中 · 可编辑档位（写入可整轮撤销）")
+                         : QStringLiteral("Agent 运行中 · 只读档位（token 仅本轮有效）");
+        }
     } else if (!lastError_.isEmpty()) {
         status = QStringLiteral("Agent 异常 · %1").arg(lastError_.left(120));
     } else if (sessionReady) {
@@ -627,20 +671,25 @@ void AgentSessionDialog::updateUi() {
     tokenEdit_->setText(token_);
     configEdit_->setText(configPath_);
 
-    promptEdit_->setEnabled(!agentRunning);
+    promptEdit_->setEnabled(!running);
     // A profile is fixed for the life of a turn (and its token), so it can only be
-    // changed while no CLI process runs; changing it rotates the turn below.
-    if (profileCombo_) profileCombo_->setEnabled(!agentRunning);
+    // changed while no run is active; changing it rotates the turn below.
+    if (profileCombo_) profileCombo_->setEnabled(!running);
+    if (runModeCombo_) runModeCombo_->setEnabled(!running);
     // Starting also restarts a stopped bridge, so the launch button must stay
     // usable after 结束会话; otherwise the open panel has no way forward.
-    launchButton_->setEnabled(!agentRunning);
-    cancelButton_->setEnabled(agentRunning);
+    launchButton_->setEnabled(!running);
+    cancelButton_->setEnabled(running);
     // Restart stays available while a turn runs: it cancels the current process
     // and relaunches with the prompt in the edit box.
     restartButton_->setEnabled(sessionReady);
-    stopButton_->setEnabled(sessionReady || agentRunning);
+    stopButton_->setEnabled(sessionReady || running);
 
-    if (sessionReady && !configPath_.isEmpty()) {
+    if (builtinMode()) {
+        fallbackCommand_.clear();
+        commandLabel_->setText(
+            QStringLiteral("内置模式直接调用 Anthropic API，不使用 MCP 回环或兜底命令。"));
+    } else if (sessionReady && !configPath_.isEmpty()) {
         // Fallback only: the primary path is the launch button. The token is in
         // the config file, not in this command line.
         fallbackCommand_ =
@@ -662,6 +711,95 @@ void AgentSessionDialog::updateUi() {
 void AgentSessionDialog::copyFallbackCommand() {
     if (fallbackCommand_.isEmpty()) return;
     QGuiApplication::clipboard()->setText(fallbackCommand_);
+}
+
+bool AgentSessionDialog::builtinMode() const {
+    return runModeCombo_ &&
+           runModeCombo_->currentData().toString() == QLatin1String("builtin");
+}
+
+bool AgentSessionDialog::agentRunning() const {
+    return (launcher_ && launcher_->isRunning()) ||
+           (builtin_ && builtin_->isRunning());
+}
+
+Profile AgentSessionDialog::selectedProfile() const {
+    return profileCombo_ ? static_cast<Profile>(profileCombo_->currentData().toInt())
+                         : Profile::Read;
+}
+
+void AgentSessionDialog::updateRunModeUi() {
+    if (builtinBox_) builtinBox_->setVisible(builtinMode());
+}
+
+void AgentSessionDialog::handleAssistantText(const QString& text) {
+    appendLog(QStringLiteral("[%1] Agent: %2").arg(timestamp(), text));
+    if (conversationView_) conversationView_->addAssistantText(text);
+}
+
+void AgentSessionDialog::handleToolCallStarted(const QString& toolName,
+                                               const QString& callId,
+                                               const QJsonObject& input) {
+    appendLog(QStringLiteral("[%1] → %2 (%3)")
+                  .arg(timestamp(), shortToolName(toolName), callId));
+    if (conversationView_) conversationView_->addToolCall(callId, toolName, input);
+}
+
+void AgentSessionDialog::handleToolCallFinished(const QString& toolName,
+                                                const QString& callId, bool ok,
+                                                const QString& summary,
+                                                qint64 durationMs) {
+    QString line = QStringLiteral("[%1] ← %2 %3")
+                       .arg(timestamp(), shortToolName(toolName),
+                            ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+    if (durationMs >= 0) line += QStringLiteral(" · %1 ms").arg(durationMs);
+    if (!callId.isEmpty()) line += QStringLiteral(" · %1").arg(callId);
+    const QString compact = summary.simplified().left(200);
+    if (!compact.isEmpty()) line += QStringLiteral(" · %1").arg(compact);
+    appendLog(line);
+    if (conversationView_) {
+        conversationView_->finishToolCall(callId, ok, summary, durationMs);
+    }
+}
+
+void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
+                                            qint64 durationMs) {
+    QString line = QStringLiteral("[%1] 本轮结束 · %2")
+                       .arg(timestamp(), ok ? QStringLiteral("成功")
+                                            : QStringLiteral("失败"));
+    if (durationMs >= 0) line += QStringLiteral(" · %1 ms").arg(durationMs);
+    appendLog(line);
+    if (!ok && !resultText.trimmed().isEmpty()) {
+        appendLog(resultText.trimmed());
+    }
+    lastTurnStatus_ = ok ? QStringLiteral("成功") : QStringLiteral("失败");
+    lastTurnDurationMs_ = durationMs;
+    if (conversationView_) {
+        conversationView_->addSystemLine(
+            QStringLiteral("本轮结束 · %1%2")
+                .arg(ok ? QStringLiteral("成功") : QStringLiteral("失败"))
+                .arg(durationMs >= 0 ? QStringLiteral(" · %1 ms").arg(durationMs)
+                                     : QString()));
+    }
+    // Build the authoritative ChangeSet now that the runtime is done, so the
+    // Review tab shows the turn's writes without waiting for a restart.
+    finishTurnForReview();
+    updateUi();
+}
+
+void AgentSessionDialog::reportAgentError(const QString& message) {
+    lastError_ = message;
+    appendLog(QStringLiteral("[%1] 错误 %2").arg(timestamp(), lastError_));
+    if (conversationView_) {
+        conversationView_->addSystemLine(QStringLiteral("错误 · %1").arg(message));
+    }
+    updateUi();
+}
+
+void AgentSessionDialog::reportCanceled(const QString& message) {
+    appendLog(QStringLiteral("[%1] %2").arg(timestamp(), message));
+    if (conversationView_) conversationView_->addSystemLine(message);
+    updateUi();
 }
 
 void AgentSessionDialog::finishTurnForReview() {
