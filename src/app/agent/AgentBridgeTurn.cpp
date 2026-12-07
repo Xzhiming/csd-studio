@@ -134,6 +134,32 @@ bool AgentBridge::undoTurn(const QString& turnId, QString* errorOut) {
     return ok;
 }
 
+bool AgentBridge::canUndoDocument(const QString& turnId, const QString& docId,
+                                  QString* reasonOut) {
+    std::string reason;
+    const bool ok = turnManager_.undoDocumentAvailable(
+        turnId.toStdString(), docId.toStdString(), turnDocuments(), &reason);
+    if (!ok && reasonOut) *reasonOut = QString::fromStdString(reason);
+    return ok;
+}
+
+bool AgentBridge::undoDocument(const QString& turnId, const QString& docId,
+                               QString* errorOut) {
+    if (isTurnActive(turnId)) {
+        if (errorOut) *errorOut = QStringLiteral("本轮仍在进行中，无法撤销。");
+        return false;
+    }
+    std::string error;
+    const bool ok = turnManager_.undoDocument(turnId.toStdString(),
+                                              docId.toStdString(), turnDocuments(),
+                                              &error);
+    if (!ok && errorOut) *errorOut = QString::fromStdString(error);
+    logTurnRevert(turnId, QStringLiteral("turn.undo_document"), ok,
+                  ok ? QString() : QString::fromStdString(error), docId);
+    if (ok) emit documentsEdited();
+    return ok;
+}
+
 bool AgentBridge::forceRollbackTurn(const QString& turnId, QString* errorOut,
                                     QString* warningOut) {
     auto fail = [&](const QString& reason) {
@@ -260,7 +286,7 @@ void AgentBridge::logTurnEnd(const Turn& turn,
 }
 
 void AgentBridge::logTurnRevert(const QString& turnId, const QString& event, bool ok,
-                                const QString& detail) {
+                                const QString& detail, const QString& docId) {
     const QString sessionId = ensureAuditSession();
     if (sessionId.isEmpty()) return;
     if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
@@ -271,6 +297,7 @@ void AgentBridge::logTurnRevert(const QString& turnId, const QString& event, boo
     entry.insert(QStringLiteral("event"), event);
     entry.insert(QStringLiteral("sessionId"), sessionId);
     entry.insert(QStringLiteral("turnId"), turnId);
+    if (!docId.isEmpty()) entry.insert(QStringLiteral("docId"), docId);
     entry.insert(QStringLiteral("ok"), ok);
     if (!detail.isEmpty()) {
         // Failure reason on error; on success it records what was skipped (for a

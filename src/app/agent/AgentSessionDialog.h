@@ -59,6 +59,11 @@ private:
     void finishTurnForReview();
     void refreshReview();
     void onReviewItemActivated(QTreeWidgetItem* item);
+    // Reverts only the document under the current Review selection, leaving the
+    // rest of the turn in place (design doc 7.3 fine-grained undo).
+    void undoReviewedDocument();
+    void updateUndoDocumentButton();
+    QString selectedReviewDocId() const;
     void undoReviewedTurn();
     void rollbackReviewedTurn();
 
@@ -96,6 +101,7 @@ private:
     QLabel* reviewSummary_ = nullptr;
     QTreeWidget* reviewTree_ = nullptr;
     QLabel* reviewStatus_ = nullptr;
+    QPushButton* undoDocButton_ = nullptr;
     QPushButton* undoButton_ = nullptr;
     QPushButton* rollbackButton_ = nullptr;
     QWidget* activityPage_ = nullptr;

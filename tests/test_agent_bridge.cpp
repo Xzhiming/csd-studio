@@ -2031,6 +2031,42 @@ int main(int argc, char** argv) {
         assert(host.document.session().xmlDocument().source() == sourceBeforeVisible);
     }
 
+    // Fine-grained undo: the bridge reverts one document's turn steps, and refuses
+    // to revert the same document twice (the whole turn then has nothing pending).
+    {
+        const std::string sourceBeforeDocUndo =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn docUndoTurn = bridge.beginTurn(Profile::Edit);
+        const QString docUndoSession = initSession(port, docUndoTurn.token.toLatin1());
+        QJsonObject hide;
+        hide.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1002"));
+        hide.insert(QStringLiteral("visible"), false);
+        hide.insert(QStringLiteral("expectedRevision"),
+                    static_cast<qint64>(host.document.session().revision()));
+        {
+            const QJsonObject structured =
+                callTool(port, docUndoTurn.token.toLatin1(), docUndoSession,
+                         QStringLiteral("set_node_visible"), hide)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("ok")).toBool());
+        }
+        assert(bridge.endTurn(docUndoTurn.turnId));
+
+        QString reason;
+        assert(bridge.canUndoDocument(docUndoTurn.turnId, docId, &reason));
+        QString error;
+        assert(bridge.undoDocument(docUndoTurn.turnId, docId, &error));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeDocUndo);
+
+        reason.clear();
+        assert(!bridge.canUndoDocument(docUndoTurn.turnId, docId, &reason));
+        assert(!reason.isEmpty());
+        error.clear();
+        assert(!bridge.undoDocument(docUndoTurn.turnId, docId, &error));
+        assert(!error.isEmpty());
+    }
+
     // A user edit after the turn blocks the range undo; force rollback restores the
     // pre-turn snapshot anyway (design doc 7.2 item 10).
     {

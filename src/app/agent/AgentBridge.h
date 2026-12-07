@@ -81,6 +81,11 @@ public:
     // Live check for the panel: re-evaluates the current undo stacks, so an edit
     // made after the turn disables "撤销本轮" without waiting for a new endTurn.
     bool canUndoTurn(const QString& turnId, QString* reasonOut = nullptr);
+    // Fine-grained revert of one document's changes from the turn, leaving the
+    // other documents alone. `docId` may be any document the turn changed.
+    bool undoDocument(const QString& turnId, const QString& docId, QString* errorOut);
+    bool canUndoDocument(const QString& turnId, const QString& docId,
+                         QString* reasonOut = nullptr);
     // Restores every changed document from its pre-turn snapshot, discarding any
     // user edits made after the turn. Intended for the panel's double-confirm path.
     // Documents that were closed before the turn ended cannot be restored; when
@@ -179,10 +184,12 @@ private:
     // Seals merge groups and collects the turn's steps; returns the ChangeSet.
     core::TurnManager::TurnChangeSet collectTurn(const QString& turnId);
     void logTurnEnd(const Turn& turn, const core::TurnManager::TurnChangeSet& changeSet);
-    // Audits panel-driven reversion ("turn.undo" / "turn.force_rollback").
-    // `detail` is the failure reason, or on success a warning about what was skipped.
+    // Audits panel-driven reversion ("turn.undo" / "turn.undo_document" /
+    // "turn.force_rollback"). `detail` is the failure reason, or on success a
+    // warning about what was skipped; `docId` is recorded when a single document
+    // was targeted.
     void logTurnRevert(const QString& turnId, const QString& event, bool ok,
-                       const QString& detail);
+                       const QString& detail, const QString& docId = QString());
 
     void refreshDocIds();
 

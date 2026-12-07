@@ -51,6 +51,7 @@ QString activityEventLabel(const QString& event) {
     if (event == QLatin1String("turn.end")) return QStringLiteral("轮次结束");
     if (event == QLatin1String("tool.call")) return QStringLiteral("工具调用");
     if (event == QLatin1String("turn.undo")) return QStringLiteral("撤销本轮");
+    if (event == QLatin1String("turn.undo_document")) return QStringLiteral("撤销文档变更");
     if (event == QLatin1String("turn.force_rollback")) return QStringLiteral("强制回滚");
     return event;
 }
@@ -183,9 +184,13 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     auto* reviewButtons = new QHBoxLayout();
     reviewStatus_ = new QLabel(reviewPage_);
     reviewStatus_->setWordWrap(true);
+    undoDocButton_ = new QPushButton(QStringLiteral("撤销选中文档"), reviewPage_);
+    undoDocButton_->setToolTip(
+        QStringLiteral("只回退当前选中节点所属文档在本轮的改动，其他文档保持不变。"));
     undoButton_ = new QPushButton(QStringLiteral("撤销本轮"), reviewPage_);
     rollbackButton_ = new QPushButton(QStringLiteral("强制回滚到轮前快照"), reviewPage_);
     reviewButtons->addWidget(reviewStatus_, 1);
+    reviewButtons->addWidget(undoDocButton_);
     reviewButtons->addWidget(undoButton_);
     reviewButtons->addWidget(rollbackButton_);
     reviewLayout->addLayout(reviewButtons);
@@ -242,11 +247,15 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             &AgentSessionDialog::restartAgent);
     connect(stopButton_, &QPushButton::clicked, this, &AgentSessionDialog::stopSession);
     connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
+    connect(undoDocButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::undoReviewedDocument);
     connect(undoButton_, &QPushButton::clicked, this, &AgentSessionDialog::undoReviewedTurn);
     connect(rollbackButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::rollbackReviewedTurn);
     connect(reviewTree_, &QTreeWidget::itemActivated, this,
             &AgentSessionDialog::onReviewItemActivated);
+    connect(reviewTree_, &QTreeWidget::itemSelectionChanged, this,
+            &AgentSessionDialog::updateUndoDocumentButton);
     // The profile is baked into the turn token, so switching it starts a fresh turn.
     connect(profileCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
@@ -720,8 +729,18 @@ void AgentSessionDialog::refreshReview() {
         }
         QTreeWidgetItem*& docItem = docItems[docId];
         if (!docItem) {
-            docItem = new QTreeWidgetItem(changesRoot, {docId});
+            QString docLabel = docId;
+            for (const auto& change : set.documents) {
+                if (change.key == docId.toStdString()) {
+                    if (change.undone) {
+                        docLabel += QStringLiteral("（本轮变更已撤销）");
+                    }
+                    break;
+                }
+            }
+            docItem = new QTreeWidgetItem(changesRoot, {docLabel});
             docItem->setFirstColumnSpanned(true);
+            docItem->setData(0, kRoleDocId, docId);
             docItem->setExpanded(true);
         }
         auto* nodeItem = new QTreeWidgetItem(docItem, {QStringLiteral("%1 · %2")
@@ -771,6 +790,11 @@ void AgentSessionDialog::refreshReview() {
     const bool anyChanged = std::any_of(
         set.documents.begin(), set.documents.end(),
         [](const core::TurnManager::DocumentChange& change) { return change.changed(); });
+    // Documents already reverted through "撤销选中文档" no longer count as pending;
+    // the turn-level button then either reverts the rest or reports all reverted.
+    const bool anyPending = std::any_of(
+        set.documents.begin(), set.documents.end(),
+        [](const core::TurnManager::DocumentChange& change) { return change.pending(); });
 
     // The live turn has no sealed ChangeSet yet, so neither button may act on it.
     const bool live = !turnId.isEmpty() && turnId == turnId_;
@@ -797,6 +821,8 @@ void AgentSessionDialog::refreshReview() {
         statusText = QStringLiteral("本轮进行中，结束后可整轮撤销。");
     } else if (!anyChanged) {
         statusText = QStringLiteral("本轮没有修改文档，无可撤销内容。");
+    } else if (!anyPending) {
+        statusText = QStringLiteral("本轮变更已全部撤销。");
     } else if (canUndo) {
         statusText = QStringLiteral("本轮改动可整轮撤销。");
     } else {
@@ -804,6 +830,47 @@ void AgentSessionDialog::refreshReview() {
                                           : undoReason;
     }
     if (reviewStatus_) reviewStatus_->setText(statusText);
+    updateUndoDocumentButton();
+}
+
+QString AgentSessionDialog::selectedReviewDocId() const {
+    if (!reviewTree_) return QString();
+    QTreeWidgetItem* item = reviewTree_->currentItem();
+    while (item) {
+        const QString docId = item->data(0, kRoleDocId).toString();
+        if (!docId.isEmpty()) return docId;
+        item = item->parent();
+    }
+    return QString();
+}
+
+void AgentSessionDialog::updateUndoDocumentButton() {
+    if (!undoDocButton_) return;
+    bool enabled = false;
+    const QString turnId = !turnId_.isEmpty() ? turnId_ : reviewTurnId_;
+    const QString docId = selectedReviewDocId();
+    // A live turn has no sealed ChangeSet yet; undoReviewedDocument also refuses it.
+    if (bridge_ && !turnId.isEmpty() && turnId != turnId_ && !docId.isEmpty()) {
+        enabled = bridge_->canUndoDocument(turnId, docId);
+    }
+    undoDocButton_->setEnabled(enabled);
+}
+
+void AgentSessionDialog::undoReviewedDocument() {
+    if (!bridge_) return;
+    const QString turnId = !turnId_.isEmpty() ? turnId_ : reviewTurnId_;
+    const QString docId = selectedReviewDocId();
+    if (turnId.isEmpty() || docId.isEmpty() || turnId == turnId_) return;
+    QString error;
+    if (!bridge_->undoDocument(turnId, docId, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法撤销该文档的变更"),
+                             error.isEmpty() ? QStringLiteral("撤销失败。") : error);
+        refreshReview();
+        return;
+    }
+    appendLog(QStringLiteral("[%1] 已撤销文档 %2 在轮次 %3 的改动。")
+                  .arg(timestamp(), docId, turnId.left(18)));
+    refreshReview();
 }
 
 void AgentSessionDialog::onReviewItemActivated(QTreeWidgetItem* item) {
@@ -904,10 +971,13 @@ void AgentSessionDialog::appendActivity(const QJsonObject& entry, bool scroll) {
         result = changed > 0 ? QStringLiteral("%1 个文档有改动").arg(changed)
                              : QStringLiteral("无改动");
     } else if (event == QLatin1String("turn.undo") ||
-               event == QLatin1String("turn.force_rollback")) {
+               event == QLatin1String("turn.force_rollback") ||
+               event == QLatin1String("turn.undo_document")) {
         result = entry.value(QStringLiteral("ok")).toBool()
                      ? QStringLiteral("成功")
                      : entry.value(QStringLiteral("reason")).toString();
+        const QString docId = entry.value(QStringLiteral("docId")).toString();
+        if (!docId.isEmpty()) result = docId + QStringLiteral("：") + result;
     } else if (event == QLatin1String("turn.begin")) {
         result = entry.value(QStringLiteral("profile")).toString();
     }

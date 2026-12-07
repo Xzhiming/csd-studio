@@ -44,9 +44,14 @@ public:
         // Closed before endTurn(): its undo stack is gone, so neither the change
         // set nor a rollback can promise anything about this document.
         bool closed = false;
+        // Reverted by undoDocument() while the turn's other documents stay as-is.
+        bool undone = false;
         // "This turn wrote here", derived from the agent-tagged steps, not from the
         // revision: undo/redo performed during the turn must not look like a write.
         bool changed() const { return !stepIds.empty(); }
+        // Changed and not reverted yet: only pending documents take part in a
+        // whole-turn undo or block "撤销本轮" as still-revertible.
+        bool pending() const { return changed() && !undone; }
     };
 
     struct TurnChangeSet {
@@ -56,7 +61,7 @@ public:
         std::string undoBlockedReason;
         bool empty() const {
             for (const auto& doc : documents) {
-                if (doc.changed()) return false;
+                if (doc.pending()) return false;
             }
             return true;
         }
@@ -76,6 +81,17 @@ public:
     bool undoTurn(const std::string& turnId,
                   const std::vector<Document>& currentDocuments,
                   std::string* errorOut);
+
+    // Fine-grained revert: reverts only `key`'s steps from this turn, leaving the
+    // other documents' changes in place. Same safety rules as undoTurn() for that
+    // one document; if a document was already reverted it is skipped by undoTurn().
+    bool undoDocument(const std::string& turnId, const std::string& key,
+                      const std::vector<Document>& currentDocuments,
+                      std::string* errorOut);
+    // Live check for the Review panel (does not modify anything).
+    bool undoDocumentAvailable(const std::string& turnId, const std::string& key,
+                               const std::vector<Document>& documents,
+                               std::string* reasonOut = nullptr) const;
 
     const TurnChangeSet& changeSet(const std::string& turnId) const;
     const Snapshot* snapshot(const std::string& turnId, const std::string& key) const;

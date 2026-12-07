@@ -201,6 +201,76 @@ void testRevisionAndTurnManager() {
         assert(b.revision() == 3);
     }
 
+    // Fine-grained: reverting one document from a multi-document turn leaves the
+    // other documents' changes in place; a later whole-turn undo reverts only the
+    // documents that are still pending.
+    {
+        CsdEditorSession a;
+        CsdEditorSession b;
+        assert(a.loadFromString(kFixtureCsd));
+        assert(b.loadFromString(kFixtureCsd));
+        const std::string aOriginal = a.xmlDocument().source();
+        const std::string bOriginal = b.xmlDocument().source();
+
+        TurnManager manager;
+        const std::vector<TurnManager::Document> docs = {
+            {"doc_a", "a.csd", &a}, {"doc_b", "b.csd", &b}};
+        manager.beginTurn("turn_doc", docs);
+        a.setEditContext("agent", "turn_doc");
+        b.setEditContext("agent", "turn_doc");
+        assert(a.setNodePosition({0}, 11.0f, 12.0f));
+        assert(b.setNodePosition({0}, 21.0f, 22.0f));
+        assert(manager.endTurn("turn_doc", docs).undoAvailable);
+
+        std::string err;
+        assert(manager.undoDocumentAvailable("turn_doc", "doc_a", docs, &err));
+        assert(!manager.undoDocumentAvailable("turn_doc", "doc_missing", docs, &err));
+        assert(!err.empty());
+
+        assert(manager.undoDocument("turn_doc", "doc_a", docs, &err));
+        assert(a.xmlDocument().source() == aOriginal);
+        assert(b.xmlDocument().source() != bOriginal);
+        assert(b.nodeAt({0})->position.x == 21.0f);
+        assert(manager.changeSet("turn_doc").documents[0].undone);
+
+        // The same document cannot be reverted twice.
+        err.clear();
+        assert(!manager.undoDocument("turn_doc", "doc_a", docs, &err));
+        assert(!err.empty());
+
+        // doc_b keeps the turn revertible as a whole.
+        err.clear();
+        assert(manager.changeSet("turn_doc").undoAvailable);
+        assert(manager.undoAvailable("turn_doc", docs, &err));
+
+        // The remaining document is reverted; nothing is pending afterwards.
+        assert(manager.undoTurn("turn_doc", docs, &err));
+        assert(b.xmlDocument().source() == bOriginal);
+        assert(a.xmlDocument().source() == aOriginal);
+        err.clear();
+        assert(!manager.undoAvailable("turn_doc", docs, &err));
+    }
+
+    // A user edit on top of this turn's steps blocks reverting that document too.
+    {
+        CsdEditorSession session;
+        assert(session.loadFromString(kFixtureCsd));
+        TurnManager manager;
+        const std::vector<TurnManager::Document> docs = {{"doc_a", "a.csd", &session}};
+        manager.beginTurn("turn_doc_block", docs);
+        session.setEditContext("agent", "turn_doc_block");
+        assert(session.setNodePosition({0}, 5.0f, 6.0f));
+        session.clearEditContext();
+        assert(session.setNodePosition({0}, 8.0f, 9.0f)); // user edit on top
+        manager.endTurn("turn_doc_block", docs);
+
+        std::string err;
+        assert(!manager.undoDocumentAvailable("turn_doc_block", "doc_a", docs, &err));
+        assert(!err.empty());
+        assert(!manager.undoDocument("turn_doc_block", "doc_a", docs, &err));
+        assert(session.nodeAt({0})->position.x == 8.0f);
+    }
+
     // A user edit after the turn blocks "undo this turn" (CONFLICT), no partial revert.
     {
         CsdEditorSession session;

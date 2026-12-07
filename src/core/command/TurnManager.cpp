@@ -88,7 +88,7 @@ bool TurnManager::undoAvailable(const std::string& turnId,
             if (reasonOut) *reasonOut = "文档已关闭，无法撤销本轮。";
             return false;
         }
-        if (!change.changed()) continue;
+        if (!change.pending()) continue;
         anyChange = true;
         const Snapshot* snap = snapshot(turnId, change.key);
         CsdEditorSession* session = findSession(documents, change.key);
@@ -223,7 +223,9 @@ bool TurnManager::undoTurn(const std::string& turnId,
             if (errorOut) *errorOut = "文档已关闭，无法撤销本轮。";
             return false;
         }
-        if (!change.changed()) continue;
+        // A document reverted through undoDocument() no longer takes part in the
+        // whole-turn revert; the remaining documents are still reverted atomically.
+        if (!change.pending()) continue;
         const Snapshot* snap = snapshot(turnId, change.key);
         CsdEditorSession* session = findSession(documents, change.key);
         if (!snap || !session) {
@@ -252,6 +254,111 @@ bool TurnManager::undoTurn(const std::string& turnId,
             return false;
         }
     }
+    return true;
+}
+
+bool TurnManager::undoDocumentAvailable(const std::string& turnId,
+                                        const std::string& key,
+                                        const std::vector<Document>& documents,
+                                        std::string* reasonOut) const {
+    const auto it = turns_.find(turnId);
+    if (it == turns_.end()) {
+        if (reasonOut) *reasonOut = "未知的 Turn。";
+        return false;
+    }
+    const TurnRecord& record = it->second;
+    if (!record.ended) {
+        if (reasonOut) *reasonOut = "本轮仍在进行中，无法撤销。";
+        return false;
+    }
+    const DocumentChange* change = nullptr;
+    for (const auto& candidate : record.changeSet.documents) {
+        if (candidate.key == key) {
+            change = &candidate;
+            break;
+        }
+    }
+    if (!change) {
+        if (reasonOut) *reasonOut = "该文档不是本轮修改的文档。";
+        return false;
+    }
+    if (!change->changed()) {
+        if (reasonOut) *reasonOut = "该文档本轮没有修改。";
+        return false;
+    }
+    if (change->undone) {
+        if (reasonOut) *reasonOut = "该文档本轮变更已撤销。";
+        return false;
+    }
+    if (change->closed) {
+        if (reasonOut) *reasonOut = "文档已关闭，无法撤销。";
+        return false;
+    }
+    const Snapshot* snap = snapshot(turnId, key);
+    CsdEditorSession* session = findSession(documents, key);
+    if (!snap || !session) {
+        if (reasonOut) *reasonOut = "文档已关闭，无法撤销。";
+        return false;
+    }
+    if (session->undoStackEpoch() != snap->undoEpoch) {
+        if (reasonOut) *reasonOut = "文档已重新加载，无法撤销。";
+        return false;
+    }
+    std::string reason;
+    if (!session->canUndoTurn(turnId, snap->undoBegin, session->undoStepCount(),
+                              &reason)) {
+        if (reasonOut) {
+            *reasonOut = reason.empty() ? "本轮之后文档又有修改，无法撤销。"
+                                        : localizedUndoReason(reason);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool TurnManager::undoDocument(const std::string& turnId, const std::string& key,
+                               const std::vector<Document>& documents,
+                               std::string* errorOut) {
+    // endTurn() is idempotent once the turn has ended (it returns the sealed
+    // ChangeSet), so callers that have not collected it yet get the same path.
+    endTurn(turnId, documents);
+
+    std::string reason;
+    if (!undoDocumentAvailable(turnId, key, documents, &reason)) {
+        if (errorOut) *errorOut = reason.empty() ? "无法撤销该文档的变更。" : reason;
+        return false;
+    }
+
+    auto it = turns_.find(turnId);
+    if (it == turns_.end()) {
+        if (errorOut) *errorOut = "未知的 Turn。";
+        return false;
+    }
+    TurnRecord& record = it->second;
+    const Snapshot* snap = snapshot(turnId, key);
+    CsdEditorSession* session = findSession(documents, key);
+    if (!snap || !session) {
+        if (errorOut) *errorOut = "文档已关闭，无法撤销。";
+        return false;
+    }
+
+    std::string undoReason;
+    if (!session->undoRangeTo(snap->undoBegin, session->undoStepCount(), &undoReason)) {
+        if (errorOut) *errorOut = localizedUndoReason(undoReason);
+        return false;
+    }
+
+    for (auto& change : record.changeSet.documents) {
+        if (change.key == key) {
+            change.undone = true;
+            break;
+        }
+    }
+    // Keep the sealed ChangeSet's summary in sync with the live undo stacks.
+    std::string availabilityReason;
+    record.changeSet.undoAvailable = undoAvailable(turnId, documents, &availabilityReason);
+    record.changeSet.undoBlockedReason =
+        record.changeSet.undoAvailable ? std::string() : availabilityReason;
     return true;
 }
 
