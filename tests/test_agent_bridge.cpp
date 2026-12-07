@@ -1351,6 +1351,180 @@ int main(int argc, char** argv) {
         assert(host.document.session().sceneNodeCount() == baseCount);
     }
 
+    // set_node_props / set_node_text: whitelisted attribute writes, no-op detection,
+    // text-control restriction and per-turn undo.
+    {
+        const std::string sourceBeforeText = host.document.session().xmlDocument().source();
+        const AgentBridge::Turn textTurn = bridge.beginTurn(Profile::Edit);
+        const QString textSession = initSession(port, textTurn.token.toLatin1());
+
+        auto callText = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, textTurn.token.toLatin1(), textSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        QJsonObject props;
+
+        {
+            props.insert(QStringLiteral("ZOrder"), 5);
+            props.insert(QStringLiteral("TouchEnable"), true);
+            props.insert(QStringLiteral("UserData"), QStringLiteral("hello"));
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("props"), props);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callText(QStringLiteral("set_node_props"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("changed"))
+                       .toBool());
+            const csdstudio::core::SceneNode* node =
+                host.document.session().nodeAt({0});
+            assert(node != nullptr);
+            assert(node->zOrder == 5);
+            assert(node->touchEnabled);
+            assert(node->userData == "hello");
+        }
+
+        // Unknown keys are rejected whole; nothing is silently dropped.
+        {
+            QJsonObject unknown;
+            unknown.insert(QStringLiteral("Nope"), 1);
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("props"), unknown);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callText(QStringLiteral("set_node_props"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("UNSUPPORTED"));
+        }
+
+        // Repeating the same values is a no-op and does not bump the revision.
+        {
+            const qint64 before = currentRevision();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("props"), props);
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject structured = callText(QStringLiteral("set_node_props"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(!structured.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+        }
+
+        // Text tools reject non-text controls instead of writing generic attributes.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("text"), QStringLiteral("nope"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callText(QStringLiteral("set_node_text"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("UNSUPPORTED"));
+        }
+
+        QString titleId;
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("TextObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("Title"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callText(QStringLiteral("create_node"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            titleId = structured.value(QStringLiteral("data"))
+                          .toObject()
+                          .value(QStringLiteral("nodeId"))
+                          .toString();
+            assert(!titleId.isEmpty());
+        }
+
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), titleId);
+            arguments.insert(QStringLiteral("text"), QStringLiteral("Hello"));
+            arguments.insert(QStringLiteral("fontSize"), 36);
+            arguments.insert(QStringLiteral("align"), QStringLiteral("center"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callText(QStringLiteral("set_node_text"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* title =
+                host.document.session().findByName("Title");
+            assert(title != nullptr);
+            assert(title->labelText == "Hello");
+            assert(title->fontSize == 36);
+            assert(title->hAlign == "HT_Center");
+        }
+
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), titleId);
+            QJsonObject outline;
+            outline.insert(QStringLiteral("enabled"), true);
+            outline.insert(QStringLiteral("size"), 2);
+            outline.insert(QStringLiteral("color"),
+                           QJsonObject{{QStringLiteral("r"), 255}});
+            arguments.insert(QStringLiteral("outline"), outline);
+            QJsonObject shadow;
+            shadow.insert(QStringLiteral("enabled"), true);
+            shadow.insert(QStringLiteral("offset"),
+                          QJsonObject{{QStringLiteral("x"), 3}, {QStringLiteral("y"), -4}});
+            arguments.insert(QStringLiteral("shadow"), shadow);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callText(QStringLiteral("set_node_text"),
+                                                    arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* title =
+                host.document.session().findByName("Title");
+            assert(title != nullptr);
+            assert(title->outlineEnabled);
+            assert(title->outlineSize == 2);
+            assert(title->outlineColor.r == 255);
+            assert(title->shadowEnabled);
+            assert(title->shadowOffset.x == 3.0f);
+            assert(title->shadowOffset.y == -4.0f);
+        }
+
+        // Review keeps the four successful writes in order; rejected/no-op calls
+        // leave no record.
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(textTurn.turnId);
+            const QStringList expectedActions = {
+                QStringLiteral("set_node_props"), QStringLiteral("create_node"),
+                QStringLiteral("set_node_text"), QStringLiteral("set_node_text")};
+            assert(review.nodeChanges.size() == expectedActions.size());
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        assert(bridge.endTurn(textTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(textTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeText);
+        assert(host.document.session().findByName("Title") == nullptr);
+    }
+
     bridge.stop();
     assert(!bridge.isRunning());
 
