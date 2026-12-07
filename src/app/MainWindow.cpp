@@ -799,10 +799,20 @@ QImage MainWindow::captureViewport(bool includeOverlay, QString* errorOut) {
 
 bool MainWindow::alignAgentNodes(const QString& docId,
                                  const std::vector<std::vector<int>>& paths,
-                                 const QString& mode, QString* errorOut) {
+                                 const QString& mode, const QString& relativeTo,
+                                 QString* errorOut) {
     EditorDocument* doc = activeDocument();
     if (!doc || !agentBridge_ || agentBridge_->document(docId) != doc) {
         if (errorOut) *errorOut = QStringLiteral("目标文档不是当前活动标签。");
+        return false;
+    }
+    LayoutReference reference = LayoutReference::Selection;
+    if (relativeTo == QLatin1String("parent")) {
+        reference = LayoutReference::Parent;
+    } else if (relativeTo == QLatin1String("canvas")) {
+        reference = LayoutReference::Canvas;
+    } else if (relativeTo != QLatin1String("selection")) {
+        if (errorOut) *errorOut = QStringLiteral("未知对齐参照：%1").arg(relativeTo);
         return false;
     }
     AlignMode alignMode;
@@ -833,7 +843,7 @@ bool MainWindow::alignAgentNodes(const QString& docId,
     // the current document before aligning; updates from earlier tool calls may
     // still be queued.
     (void)viewport_->grab();
-    const bool changed = viewport_->alignSelection(alignMode);
+    const bool changed = viewport_->alignSelection(alignMode, reference);
     doc->setSelectionPaths(previous);
     hierarchyPanel_->syncSelectionFromDocument();
     inspectorPanel_->refreshInspector(true);
@@ -843,10 +853,20 @@ bool MainWindow::alignAgentNodes(const QString& docId,
 
 bool MainWindow::distributeAgentNodes(const QString& docId,
                                       const std::vector<std::vector<int>>& paths,
-                                      const QString& axis, QString* errorOut) {
+                                      const QString& axis, const QString& relativeTo,
+                                      QString* errorOut) {
     EditorDocument* doc = activeDocument();
     if (!doc || !agentBridge_ || agentBridge_->document(docId) != doc) {
         if (errorOut) *errorOut = QStringLiteral("目标文档不是当前活动标签。");
+        return false;
+    }
+    LayoutReference reference = LayoutReference::Selection;
+    if (relativeTo == QLatin1String("parent")) {
+        reference = LayoutReference::Parent;
+    } else if (relativeTo == QLatin1String("canvas")) {
+        reference = LayoutReference::Canvas;
+    } else if (relativeTo != QLatin1String("selection")) {
+        if (errorOut) *errorOut = QStringLiteral("未知分布参照：%1").arg(relativeTo);
         return false;
     }
     DistributeMode distributeMode;
@@ -866,12 +886,47 @@ bool MainWindow::distributeAgentNodes(const QString& docId,
     const std::vector<std::vector<int>> previous = doc->selectionPaths();
     doc->setSelectionPaths(paths);
     (void)viewport_->grab(); // same reason as alignAgentNodes
-    const bool changed = viewport_->distributeSelection(distributeMode);
+    const bool changed = viewport_->distributeSelection(distributeMode, reference);
     doc->setSelectionPaths(previous);
     hierarchyPanel_->syncSelectionFromDocument();
     inspectorPanel_->refreshInspector(true);
     viewport_->update();
     return changed;
+}
+
+bool MainWindow::layoutAgentBounds(const QString& docId, const QString& deviceId,
+                                   const std::vector<std::vector<int>>& paths,
+                                   std::vector<QRectF>* boundsOut, QString* errorOut) {
+    EditorDocument* doc = activeDocument();
+    if (!doc || !agentBridge_ || agentBridge_->document(docId) != doc) {
+        if (errorOut) *errorOut = QStringLiteral("目标文档不是当前活动标签。");
+        return false;
+    }
+    if (!viewport_) {
+        if (errorOut) *errorOut = QStringLiteral("画布不可用。");
+        return false;
+    }
+    QSize deviceSize;
+    if (!deviceId.isEmpty()) {
+        auto* combo = findChild<QComboBox*>(QStringLiteral("comboPreviewResolution"));
+        if (!combo) {
+            if (errorOut) *errorOut = QStringLiteral("适配预览设备列表不可用。");
+            return false;
+        }
+        for (int i = 0; i < combo->count(); ++i) {
+            if (combo->itemData(i, Qt::UserRole + 1).toString() != deviceId) continue;
+            deviceSize = combo->itemData(i).toSize();
+            break;
+        }
+        if (!deviceSize.isValid()) {
+            if (errorOut) {
+                *errorOut = QStringLiteral("未知适配预览设备：%1").arg(deviceId);
+            }
+            return false;
+        }
+    }
+    if (boundsOut) *boundsOut = viewport_->layoutBounds(deviceSize, paths);
+    return true;
 }
 
 void MainWindow::showAgentBridgeDialog() {

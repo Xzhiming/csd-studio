@@ -31,10 +31,15 @@ public:
     QJsonObject previewState() const override;
     QImage captureViewport(bool includeOverlay, QString* errorOut) override;
     bool alignNodes(const QString& docId, const std::vector<std::vector<int>>& paths,
-                    const QString& mode, QString* errorOut) override;
+                    const QString& mode, const QString& relativeTo,
+                    QString* errorOut) override;
     bool distributeNodes(const QString& docId,
                          const std::vector<std::vector<int>>& paths,
-                         const QString& axis, QString* errorOut) override;
+                         const QString& axis, const QString& relativeTo,
+                         QString* errorOut) override;
+    bool layoutBounds(const QString& docId, const QString& deviceId,
+                      const std::vector<std::vector<int>>& paths,
+                      std::vector<QRectF>* boundsOut, QString* errorOut) override;
 
 private:
     MainWindow* window_ = nullptr;

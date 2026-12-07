@@ -51,14 +51,23 @@ QImage MainWindowAgentHost::captureViewport(bool includeOverlay, QString* errorO
 
 bool MainWindowAgentHost::alignNodes(const QString& docId,
                                      const std::vector<std::vector<int>>& paths,
-                                     const QString& mode, QString* errorOut) {
-    return window_->alignAgentNodes(docId, paths, mode, errorOut);
+                                     const QString& mode, const QString& relativeTo,
+                                     QString* errorOut) {
+    return window_->alignAgentNodes(docId, paths, mode, relativeTo, errorOut);
 }
 
 bool MainWindowAgentHost::distributeNodes(const QString& docId,
                                           const std::vector<std::vector<int>>& paths,
-                                          const QString& axis, QString* errorOut) {
-    return window_->distributeAgentNodes(docId, paths, axis, errorOut);
+                                          const QString& axis, const QString& relativeTo,
+                                          QString* errorOut) {
+    return window_->distributeAgentNodes(docId, paths, axis, relativeTo, errorOut);
+}
+
+bool MainWindowAgentHost::layoutBounds(const QString& docId, const QString& deviceId,
+                                       const std::vector<std::vector<int>>& paths,
+                                       std::vector<QRectF>* boundsOut,
+                                       QString* errorOut) {
+    return window_->layoutAgentBounds(docId, deviceId, paths, boundsOut, errorOut);
 }
 
 } // namespace csdstudio::app::agent

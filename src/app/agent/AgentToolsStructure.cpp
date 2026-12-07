@@ -496,16 +496,27 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
         QJsonObject properties = docIdSchema();
         properties.insert(QStringLiteral("nodeIds"),
                           arrayProp(QStringLiteral("string"),
-                                    QStringLiteral("Node IDs to duplicate. Each copy becomes "
-                                                   "the next sibling of its source.")));
+                                    QStringLiteral("Node IDs to duplicate. Without "
+                                                   "parentNodeId each copy becomes the next "
+                                                   "sibling of its source.")));
+        properties.insert(
+            QStringLiteral("parentNodeId"),
+            stringProp(QStringLiteral("Optional target parent ID. Use root for the scene "
+                                      "root. Omit to keep the P1 next-sibling behavior.")));
+        properties.insert(QStringLiteral("index"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Insert index under parentNodeId; "
+                                                    "requires parentNodeId. Defaults to "
+                                                    "append.")));
         properties.insert(QStringLiteral("expectedRevision"),
                           schemaProp(QStringLiteral("integer"),
                                      QStringLiteral("Document revision the caller last saw. "
                                                     "Mismatch is rejected with STALE_REVISION.")));
         ToolMeta meta = makeMeta(
             QStringLiteral("duplicate_nodes"), QStringLiteral("复制节点"),
-            QStringLiteral("Deep-copy nodes (and their subtrees) as the next sibling. "
-                           "Names/Tags/ActionTags are made unique; undoable as one turn."),
+            QStringLiteral("Deep-copy nodes (and their subtrees) as the next sibling, or "
+                           "under parentNodeId at index. Names/Tags/ActionTags are made "
+                           "unique; undoable as one turn."),
             {ToolEffect::SceneWrite, ToolEffect::NodeCreate}, QStringLiteral("node"),
             objectSchema(properties,
                          {QStringLiteral("nodeIds"), QStringLiteral("expectedRevision")}),
@@ -524,6 +535,37 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             QStringList nodeIds;
             if (!readNodeIdList(arguments, &nodeIds, &error)) return error;
+
+            const QJsonValue parentValue = arguments.value(QStringLiteral("parentNodeId"));
+            QString targetParentId;
+            if (!parentValue.isUndefined()) {
+                if (!parentValue.isString() || parentValue.toString().isEmpty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("parentNodeId 应为非空字符串，或使用 root。"));
+                }
+                targetParentId = parentValue.toString();
+            }
+            const bool hasTargetParent = !targetParentId.isEmpty();
+
+            int insertIndex = -1;
+            const QJsonValue indexValue = arguments.value(QStringLiteral("index"));
+            if (!indexValue.isUndefined()) {
+                const double number = indexValue.toDouble();
+                if (!indexValue.isDouble() || !std::isfinite(number) || number < 0 ||
+                    number > 100000.0 || std::floor(number) != number) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("index 应为非负整数。"));
+                }
+                if (!hasTargetParent) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("index 需要同时提供 parentNodeId。"),
+                        QStringLiteral("不指定 parentNodeId 时复制节点作为源节点的下一个同级。"));
+                }
+                insertIndex = static_cast<int>(number);
+            }
 
             const core::SceneNode* treeRoot = session.sceneRoot();
             if (!treeRoot) {
@@ -568,20 +610,39 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                              node ? QString::fromStdString(node->name) : QString());
             }
 
-            // Duplicate from the highest sibling index down so earlier paths stay valid
-            // while copies are inserted right after their sources.
-            std::vector<std::vector<int>> order = paths;
-            std::sort(order.begin(), order.end(), pathLess);
-            std::reverse(order.begin(), order.end());
-
             QHash<QString, QString> newIdsByOriginal;
             QHash<QString, QString> newNamesByOriginal;
-            auto originalIdForPath = [&](const std::vector<int>& path) {
-                for (std::size_t i = 0; i < paths.size(); ++i) {
-                    if (paths[i] == path) return nodeIds.at(static_cast<int>(i));
+
+            std::vector<int> targetParentPath;
+            if (hasTargetParent) {
+                if (!bridge.resolveNodeId(index, targetParentId, &targetParentPath)) {
+                    return ToolResult::failure(
+                        QStringLiteral("STALE_NODE"),
+                        QStringLiteral("目标父节点 ID 已失效：%1").arg(targetParentId),
+                        QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
                 }
-                return QString();
-            };
+                for (const auto& sourcePath : paths) {
+                    const bool targetInsideSource =
+                        targetParentPath.size() >= sourcePath.size() &&
+                        std::equal(sourcePath.begin(), sourcePath.end(),
+                                   targetParentPath.begin());
+                    if (targetInsideSource) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("不能把复制出的节点放到源节点自身或其后代之下。"));
+                    }
+                }
+                const core::SceneNode* targetParent = session.nodeAt(targetParentPath);
+                const int childCount =
+                    targetParent ? static_cast<int>(targetParent->children.size()) : 0;
+                if (insertIndex > childCount) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("index 超出目标父节点的子节点数量：%1 > %2。")
+                            .arg(insertIndex)
+                            .arg(childCount));
+                }
+            }
 
             bool ok = true;
             int applied = 0;
@@ -589,24 +650,80 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
                 session.clearEditContext();
             });
-            for (const std::vector<int>& sourcePath : order) {
-                const QString originalId = originalIdForPath(sourcePath);
-                std::vector<int> newPath;
-                if (!session.duplicateNode(sourcePath, &newPath)) {
-                    ok = false;
-                    break;
+            if (hasTargetParent) {
+                // Read every source slice before inserting: a copy under a different parent
+                // can shift later source paths. pasteNodesXml renames/re-tags the copy and
+                // is one undo step per source, matching the next-sibling path below.
+                std::vector<std::string> slices;
+                slices.reserve(paths.size());
+                for (const auto& sourcePath : paths) {
+                    std::string slice;
+                    if (!session.nodeXmlSlice(sourcePath, &slice)) {
+                        ok = false;
+                        break;
+                    }
+                    slices.push_back(std::move(slice));
                 }
-                ++applied;
-                // Resolve the copy's stable ID immediately: later insertions shift scene
-                // paths but never the Tag-based ID.
-                QString newNodeId;
-                if (const core::SceneNode* rootAfter = session.sceneRoot()) {
-                    newNodeId = bridge.nodeIdFor(bridge.buildNodeIndex(*rootAfter), newPath);
+                for (std::size_t i = 0; ok && i < slices.size(); ++i) {
+                    const int at = insertIndex >= 0 ? insertIndex + static_cast<int>(i) : -1;
+                    std::vector<std::vector<int>> newPaths;
+                    if (!session.pasteNodesXml(targetParentPath, {slices[i]}, at,
+                                               &newPaths) ||
+                        newPaths.size() != 1) {
+                        ok = false;
+                        break;
+                    }
+                    ++applied;
+                    const std::vector<int>& newPath = newPaths.front();
+                    // Resolve the copy's stable ID immediately: later insertions shift
+                    // scene paths but never the Tag-based ID.
+                    QString newNodeId;
+                    if (const core::SceneNode* rootAfter = session.sceneRoot()) {
+                        newNodeId =
+                            bridge.nodeIdFor(bridge.buildNodeIndex(*rootAfter), newPath);
+                    }
+                    const core::SceneNode* copy = session.nodeAt(newPath);
+                    const QString& originalId = nodeIds.at(static_cast<int>(i));
+                    newIdsByOriginal.insert(originalId, newNodeId);
+                    newNamesByOriginal.insert(
+                        originalId,
+                        copy ? QString::fromStdString(copy->name) : QString());
                 }
-                const core::SceneNode* copy = session.nodeAt(newPath);
-                newIdsByOriginal.insert(originalId, newNodeId);
-                newNamesByOriginal.insert(
-                    originalId, copy ? QString::fromStdString(copy->name) : QString());
+            } else {
+                // Duplicate from the highest sibling index down so earlier paths stay
+                // valid while copies are inserted right after their sources.
+                std::vector<std::vector<int>> order = paths;
+                std::sort(order.begin(), order.end(), pathLess);
+                std::reverse(order.begin(), order.end());
+
+                auto originalIdForPath = [&](const std::vector<int>& path) {
+                    for (std::size_t i = 0; i < paths.size(); ++i) {
+                        if (paths[i] == path) return nodeIds.at(static_cast<int>(i));
+                    }
+                    return QString();
+                };
+
+                for (const std::vector<int>& sourcePath : order) {
+                    const QString originalId = originalIdForPath(sourcePath);
+                    std::vector<int> newPath;
+                    if (!session.duplicateNode(sourcePath, &newPath)) {
+                        ok = false;
+                        break;
+                    }
+                    ++applied;
+                    // Resolve the copy's stable ID immediately: later insertions shift
+                    // scene paths but never the Tag-based ID.
+                    QString newNodeId;
+                    if (const core::SceneNode* rootAfter = session.sceneRoot()) {
+                        newNodeId =
+                            bridge.nodeIdFor(bridge.buildNodeIndex(*rootAfter), newPath);
+                    }
+                    const core::SceneNode* copy = session.nodeAt(newPath);
+                    newIdsByOriginal.insert(originalId, newNodeId);
+                    newNamesByOriginal.insert(
+                        originalId,
+                        copy ? QString::fromStdString(copy->name) : QString());
+                }
             }
             if (!ok) {
                 // All-or-nothing: drop the copies that did apply, keeping bytes intact.

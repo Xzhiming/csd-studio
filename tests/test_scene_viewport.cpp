@@ -49,6 +49,81 @@ constexpr const char* kAlignXml = R"(<GameProjectFile>
   </Content></Content>
 </GameProjectFile>)";
 
+// Nested fixture for relativeTo=parent/canvas: P is a 400x300 panel anchored at
+// (0,0), so its world box spans x=500..900; its three 100x50 children start at
+// x=100/200/300 inside it.
+constexpr const char* kReferenceXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="1334" Y="750" />
+      <Children>
+        <AbstractNodeData Name="P" Tag="1" ctype="SingleNodeObjectData">
+          <Size X="400" Y="300" /><Position X="500" Y="300" />
+          <Children>
+            <AbstractNodeData Name="A" Tag="2" ctype="SingleNodeObjectData">
+              <Size X="100" Y="50" /><Position X="100" Y="100" /><Children />
+            </AbstractNodeData>
+            <AbstractNodeData Name="B" Tag="3" ctype="SingleNodeObjectData">
+              <Size X="100" Y="50" /><Position X="200" Y="100" /><Children />
+            </AbstractNodeData>
+            <AbstractNodeData Name="C" Tag="4" ctype="SingleNodeObjectData">
+              <Size X="100" Y="50" /><Position X="300" Y="100" /><Children />
+            </AbstractNodeData>
+          </Children>
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+// Percent-layout fixture for get_layout_bounds: one 100x50 child at 50%/50% with
+// a 25%/50% size inside a 1000x1000 root.
+constexpr const char* kLayoutBoundsXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="1000" Y="1000" />
+      <Children>
+        <AbstractNodeData Name="A" Tag="1" ctype="SingleNodeObjectData"
+                          PositionPercentXEnabled="True" PositionPercentYEnabled="True"
+                          PercentWidthEnabled="True" PercentHeightEnabled="True">
+          <Size X="100" Y="50" /><Position X="100" Y="100" />
+          <PrePosition X="0.5000" Y="0.5000" /><PreSize X="0.2500" Y="0.5000" />
+          <Children />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+// Two panels at different world offsets, each with one 100x50 child. Used to check
+// that selection/canvas references align across different parents while the parent
+// reference rejects a mixed selection.
+constexpr const char* kMixedParentsXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="1334" Y="750" />
+      <Children>
+        <AbstractNodeData Name="P1" Tag="1" ctype="SingleNodeObjectData">
+          <Size X="400" Y="300" /><Position X="0" Y="0" />
+          <Children>
+            <AbstractNodeData Name="A" Tag="2" ctype="SingleNodeObjectData">
+              <Size X="100" Y="50" /><Position X="100" Y="100" /><Children />
+            </AbstractNodeData>
+          </Children>
+        </AbstractNodeData>
+        <AbstractNodeData Name="P2" Tag="3" ctype="SingleNodeObjectData">
+          <Size X="400" Y="300" /><Position X="500" Y="0" />
+          <Children>
+            <AbstractNodeData Name="B" Tag="4" ctype="SingleNodeObjectData">
+              <Size X="100" Y="50" /><Position X="150" Y="100" /><Children />
+            </AbstractNodeData>
+          </Children>
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
 // Dragging a plain image from the resource tree onto the canvas must request a
 // Sprite for that image (the node itself is created by MainWindow).
 void testImageDropRequestsSprite(const QString& imagePath) {
@@ -176,6 +251,116 @@ void testAlignAndDistribute(const QString& root) {
     assert(std::fabs(doc.session().nodeAt({2})->position.x - 100.0f) < 1e-4f);
 }
 
+// relativeTo=parent aligns/distributes inside the shared parent box; canvas uses
+// the scene root frame. Child anchors are 0.5, so position.x = left + 50.
+void testLayoutReferences(const QString& root) {
+    app::EditorDocument doc;
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(800, 600);
+
+    auto reload = [&]() {
+        assert(doc.session().loadFromString(kReferenceXml));
+        viewport.grab();
+    };
+
+    // Anchor defaults to (0,0), so a child's local x equals its box left. Panel P
+    // sits at world x=500..900; right alignment puts each child's right edge at 900
+    // -> local x = 900 - 500 - 100 = 300.
+    reload();
+    doc.setSelectionPaths({{0, 0}, {0, 1}});
+    assert(viewport.alignSelection(app::AlignMode::Right, app::LayoutReference::Parent));
+    assert(std::fabs(doc.session().nodeAt({0, 0})->position.x - 300.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({0, 1})->position.x - 300.0f) < 1e-4f);
+
+    // Canvas right edge is world x=1334 -> local x = 1334 - 500 - 100 = 734.
+    reload();
+    doc.setSelectionPaths({{0, 0}, {0, 1}});
+    assert(viewport.alignSelection(app::AlignMode::Right, app::LayoutReference::Canvas));
+    assert(std::fabs(doc.session().nodeAt({0, 0})->position.x - 734.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({0, 1})->position.x - 734.0f) < 1e-4f);
+
+    // Parent distribution across 400 world px (0..400 in P's local frame), 3x100,
+    // gap 50 -> local 0/150/300.
+    reload();
+    doc.setSelectionPaths({{0, 0}, {0, 1}, {0, 2}});
+    assert(viewport.distributeSelection(app::DistributeMode::Horizontal,
+                                        app::LayoutReference::Parent));
+    assert(std::fabs(doc.session().nodeAt({0, 0})->position.x - 0.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({0, 1})->position.x - 150.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({0, 2})->position.x - 300.0f) < 1e-4f);
+
+    // Canvas distribution across 1334 world px, gap 517; subtract P's 500 offset
+    // -> local -500/117/734.
+    reload();
+    doc.setSelectionPaths({{0, 0}, {0, 1}, {0, 2}});
+    assert(viewport.distributeSelection(app::DistributeMode::Horizontal,
+                                        app::LayoutReference::Canvas));
+    assert(std::fabs(doc.session().nodeAt({0, 0})->position.x + 500.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({0, 1})->position.x - 117.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({0, 2})->position.x - 734.0f) < 1e-4f);
+}
+
+// Selection align works across different parents (world-space union); parent
+// reference must reject a mixed selection because there is no single container.
+void testAlignMixedParents(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kMixedParentsXml));
+
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(800, 600);
+    viewport.grab();
+
+    // A world left = 100, B world left = 500+150 = 650 -> left align moves B by -550.
+    doc.setSelectionPaths({{0, 0}, {1, 0}});
+    assert(viewport.alignSelection(app::AlignMode::Left));
+    assert(std::fabs(doc.session().nodeAt({0, 0})->position.x - 100.0f) < 1e-4f);
+    assert(std::fabs(doc.session().nodeAt({1, 0})->position.x + 400.0f) < 1e-4f);
+
+    // Parent reference has no unambiguous shared container for a mixed selection.
+    doc.setSelectionPaths({{0, 0}, {1, 0}});
+    assert(!viewport.alignSelection(app::AlignMode::Left, app::LayoutReference::Parent));
+}
+
+// get_layout_bounds uses the same percent/edge/stretch math for the requested
+// device; an invalid device size falls back to design-time boxes.
+void testLayoutBounds(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kLayoutBoundsXml));
+
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+
+    // 1600x900 preview -> visible 1333.33x750; 50%/50% position, 25%/50% size.
+    const auto adapted = viewport.layoutBounds(QSize(1600, 900), {{0}});
+    assert(adapted.size() == 1);
+    assert(std::fabs(adapted[0].x() - 1600.0 * 750.0 / 900.0 * 0.5) < 1e-3);
+    assert(std::fabs(adapted[0].y() - 375.0) < 1e-3);
+    assert(std::fabs(adapted[0].width() - 1600.0 * 750.0 / 900.0 * 0.25) < 1e-3);
+    assert(std::fabs(adapted[0].height() - 375.0) < 1e-3);
+
+    // No device: design-time Position/Size, no adaptation.
+    const auto design = viewport.layoutBounds(QSize(), {{0}});
+    assert(design.size() == 1);
+    assert(std::fabs(design[0].x() - 100.0) < 1e-4);
+    assert(std::fabs(design[0].y() - 100.0) < 1e-4);
+    assert(std::fabs(design[0].width() - 100.0) < 1e-4);
+    assert(std::fabs(design[0].height() - 50.0) < 1e-4);
+
+    // Root path and invalid paths keep the parallel-size contract.
+    const auto rects = viewport.layoutBounds(QSize(), {{}, {7}});
+    assert(rects.size() == 2);
+    assert(std::fabs(rects[0].width() - 1000.0) < 1e-4);
+    assert(rects[1].isNull());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -198,5 +383,8 @@ int main(int argc, char** argv) {
     testNonImageDropIgnored(textPath);
     testGrabViewportOverlayToggle(dir.path());
     testAlignAndDistribute(dir.path());
+    testLayoutReferences(dir.path());
+    testAlignMixedParents(dir.path());
+    testLayoutBounds(dir.path());
     return 0;
 }

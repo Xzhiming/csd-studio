@@ -2,6 +2,7 @@
 
 #include <QImage>
 #include <QJsonObject>
+#include <QRectF>
 #include <QSize>
 #include <QString>
 #include <vector>
@@ -41,24 +42,42 @@ public:
 
     // Align/distribute scene paths through the editor's own selection tools so the
     // result matches what the user sees. `mode` is one of
-    // left/hcenter/right/top/vcenter/bottom; `axis` is x or y. Returning false with
-    // an empty errorOut means "already in place" (no change), not a failure.
+    // left/hcenter/right/top/vcenter/bottom; `axis` is x or y; `relativeTo` is
+    // selection/parent/canvas. Returning false with an empty errorOut means "already
+    // in place" (no change), not a failure.
     virtual bool alignNodes(const QString& docId,
                             const std::vector<std::vector<int>>& paths,
-                            const QString& mode, QString* errorOut) {
+                            const QString& mode, const QString& relativeTo,
+                            QString* errorOut) {
         Q_UNUSED(docId);
         Q_UNUSED(paths);
         Q_UNUSED(mode);
+        Q_UNUSED(relativeTo);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持对齐。");
         return false;
     }
     virtual bool distributeNodes(const QString& docId,
                                  const std::vector<std::vector<int>>& paths,
-                                 const QString& axis, QString* errorOut) {
+                                 const QString& axis, const QString& relativeTo,
+                                 QString* errorOut) {
         Q_UNUSED(docId);
         Q_UNUSED(paths);
         Q_UNUSED(axis);
+        Q_UNUSED(relativeTo);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持分布。");
+        return false;
+    }
+
+    // Final world-space boxes after percent/edge/stretch layout for one preview
+    // device (design-time layout when deviceId is empty). Read-only.
+    virtual bool layoutBounds(const QString& docId, const QString& deviceId,
+                              const std::vector<std::vector<int>>& paths,
+                              std::vector<QRectF>* boundsOut, QString* errorOut) {
+        Q_UNUSED(docId);
+        Q_UNUSED(deviceId);
+        Q_UNUSED(paths);
+        Q_UNUSED(boundsOut);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持布局 bounds。");
         return false;
     }
 };

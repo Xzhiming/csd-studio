@@ -103,7 +103,8 @@ public:
     // only need the same simple top-level semantics so the bridge plumbing,
     // Review rows and turn attribution can be exercised.
     bool alignNodes(const QString&, const std::vector<std::vector<int>>& paths,
-                    const QString& mode, QString*) override {
+                    const QString& mode, const QString& relativeTo, QString*) override {
+        lastAlignRelativeTo = relativeTo;
         if (mode != QStringLiteral("left") || paths.size() < 2) return false;
         auto leftOf = [this](const std::vector<int>& path, float* left, float* outX) {
             const auto* node = document.session().nodeAt(path);
@@ -137,7 +138,9 @@ public:
     }
 
     bool distributeNodes(const QString&, const std::vector<std::vector<int>>& paths,
-                         const QString& axis, QString*) override {
+                         const QString& axis, const QString& relativeTo,
+                         QString*) override {
+        lastDistributeRelativeTo = relativeTo;
         if (axis != QStringLiteral("x") || paths.size() < 3) return false;
         struct Box {
             std::vector<int> path;
@@ -172,8 +175,29 @@ public:
         return changed;
     }
 
+    bool layoutBounds(const QString&, const QString& deviceId,
+                      const std::vector<std::vector<int>>& paths,
+                      std::vector<QRectF>* boundsOut, QString* errorOut) override {
+        lastLayoutDeviceId = deviceId;
+        if (deviceId == QStringLiteral("Unknown")) {
+            if (errorOut) *errorOut = QStringLiteral("未知设备。");
+            return false;
+        }
+        boundsOut->clear();
+        for (const auto& path : paths) {
+            const auto* node = document.session().nodeAt(path);
+            if (!node) return false;
+            boundsOut->push_back(QRectF(node->position.x, node->position.y,
+                                        node->size.x, node->size.y));
+        }
+        return true;
+    }
+
     EditorDocument document;
     bool lastCaptureIncludeOverlay = true;
+    QString lastAlignRelativeTo;
+    QString lastDistributeRelativeTo;
+    QString lastLayoutDeviceId;
 
 private:
     QString projectRoot_;
@@ -527,7 +551,7 @@ int main(int argc, char** argv) {
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
 
-        // P0 acceptance: exactly the 15 read tools, nothing that writes or
+        // P0 acceptance: exactly the 16 read tools, nothing that writes or
         // reaches the shell/filesystem.
         const QSet<QString> expected = {
             QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
@@ -537,8 +561,65 @@ int main(int argc, char** argv) {
             QStringLiteral("get_resources"),    QStringLiteral("get_lint_issues"),
             QStringLiteral("get_atlas_frames"), QStringLiteral("get_timeline"),
             QStringLiteral("run_lint"),         QStringLiteral("get_preview_state"),
-            QStringLiteral("capture_viewport")};
+            QStringLiteral("get_layout_bounds"), QStringLiteral("capture_viewport")};
         assert(names == expected);
+    }
+
+    // get_layout_bounds: device forwarding, requested nodes, and validation.
+    {
+        auto callRead = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, turn.token.toLatin1(), sessionId, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("deviceId"), QStringLiteral("iPhone"));
+        arguments.insert(QStringLiteral("nodeIds"),
+                         QJsonArray{QStringLiteral("tag:1001")});
+        const QJsonObject structured =
+            callRead(QStringLiteral("get_layout_bounds"), arguments);
+        assert(structured.value(QStringLiteral("ok")).toBool());
+        assert(host.lastLayoutDeviceId == QStringLiteral("iPhone"));
+        const QJsonArray bounds = structured.value(QStringLiteral("data"))
+                                      .toObject()
+                                      .value(QStringLiteral("bounds"))
+                                      .toArray();
+        assert(bounds.size() == 1);
+        const QJsonObject box = bounds.at(0).toObject();
+        assert(std::fabs(box.value(QStringLiteral("x")).toDouble() - 10.0) < 1e-6);
+        assert(std::fabs(box.value(QStringLiteral("y")).toDouble() - 20.0) < 1e-6);
+        assert(std::fabs(box.value(QStringLiteral("width")).toDouble() - 120.0) < 1e-6);
+        assert(std::fabs(box.value(QStringLiteral("height")).toDouble() - 40.0) < 1e-6);
+
+        QJsonObject allArguments;
+        allArguments.insert(QStringLiteral("deviceId"), QStringLiteral("iPhone"));
+        const QJsonObject all =
+            callRead(QStringLiteral("get_layout_bounds"), allArguments);
+        assert(all.value(QStringLiteral("ok")).toBool());
+        assert(all.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("bounds"))
+                   .toArray()
+                   .size() >= 1);
+
+        QJsonObject missingDevice;
+        const QJsonObject missing =
+            callRead(QStringLiteral("get_layout_bounds"), missingDevice);
+        assert(missing.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject unknownDevice;
+        unknownDevice.insert(QStringLiteral("deviceId"), QStringLiteral("Unknown"));
+        unknownDevice.insert(QStringLiteral("nodeIds"),
+                             QJsonArray{QStringLiteral("tag:1001")});
+        const QJsonObject unknown =
+            callRead(QStringLiteral("get_layout_bounds"), unknownDevice);
+        assert(unknown.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
     }
 
     // get_documents / get_editor_state.
@@ -1567,6 +1648,84 @@ int main(int argc, char** argv) {
                        .toObject()
                        .value(QStringLiteral("code"))
                        .toString() == QStringLiteral("INVALID_ARGS"));
+
+            // P2 placement: a copy may not be inserted inside its own source subtree.
+            QJsonObject intoDescendant;
+            intoDescendant.insert(QStringLiteral("nodeIds"), QJsonArray{panelId});
+            intoDescendant.insert(QStringLiteral("parentNodeId"), childId);
+            intoDescendant.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject rejected =
+                callDuplicate(QStringLiteral("duplicate_nodes"), intoDescendant);
+            assert(rejected.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        // P2 placement: parentNodeId/index insert the copy under the requested parent.
+        {
+            QJsonObject panelArgs;
+            panelArgs.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            panelArgs.insert(QStringLiteral("ctype"), QStringLiteral("PanelObjectData"));
+            panelArgs.insert(QStringLiteral("name"), QStringLiteral("PanelTarget"));
+            panelArgs.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject panel =
+                callDuplicate(QStringLiteral("create_node"), panelArgs);
+            assert(panel.value(QStringLiteral("ok")).toBool());
+            const QString panelId = panel.value(QStringLiteral("data"))
+                                        .toObject()
+                                        .value(QStringLiteral("nodeId"))
+                                        .toString();
+            const csdstudio::core::SceneNode* panelNode =
+                host.document.session().findByName("PanelTarget");
+            assert(panelNode != nullptr);
+            const std::vector<int> panelPath = panelNode->scenePath;
+
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"),
+                             QJsonArray{QStringLiteral("tag:1001")});
+            arguments.insert(QStringLiteral("parentNodeId"), panelId);
+            arguments.insert(QStringLiteral("index"), 0);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callDuplicate(QStringLiteral("duplicate_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            const QJsonArray newIds = data.value(QStringLiteral("newNodeIds")).toArray();
+            assert(newIds.size() == 1);
+            const QString placedId = newIds.at(0).toString();
+            std::vector<int> placedPath;
+            assert(bridge.resolveNodeId(host.document, placedId, &placedPath));
+            assert(!placedPath.empty());
+            assert(std::vector<int>(placedPath.begin(), placedPath.end() - 1) ==
+                   panelPath);
+            assert(placedPath.back() == 0);
+
+            // index needs parentNodeId, and must fit the target parent's child count.
+            QJsonObject noParent;
+            noParent.insert(QStringLiteral("nodeIds"),
+                            QJsonArray{QStringLiteral("tag:1001")});
+            noParent.insert(QStringLiteral("index"), 0);
+            noParent.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject missingParent =
+                callDuplicate(QStringLiteral("duplicate_nodes"), noParent);
+            assert(missingParent.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject tooLarge;
+            tooLarge.insert(QStringLiteral("nodeIds"),
+                            QJsonArray{QStringLiteral("tag:1001")});
+            tooLarge.insert(QStringLiteral("parentNodeId"), panelId);
+            tooLarge.insert(QStringLiteral("index"), 99);
+            tooLarge.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject outOfRange =
+                callDuplicate(QStringLiteral("duplicate_nodes"), tooLarge);
+            assert(outOfRange.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
         }
 
         // select_nodes changes only editor state: no bytes, no revision, no Review row.
@@ -1967,10 +2126,12 @@ int main(int argc, char** argv) {
             arguments.insert(QStringLiteral("nodeIds"),
                              QJsonArray{ids.at(0), ids.at(1), ids.at(2)});
             arguments.insert(QStringLiteral("axis"), QStringLiteral("x"));
+            arguments.insert(QStringLiteral("relativeTo"), QStringLiteral("canvas"));
             arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
             const QJsonObject structured = callAlign(QStringLiteral("distribute_nodes"),
                                                      arguments);
             assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(host.lastDistributeRelativeTo == QStringLiteral("canvas"));
             assert(structured.value(QStringLiteral("data"))
                        .toObject()
                        .value(QStringLiteral("changed"))
@@ -2012,7 +2173,8 @@ int main(int argc, char** argv) {
             assert(currentRevision() == before);
         }
 
-        // Unsupported references, unknown modes and too-small batches are rejected.
+        // relativeTo values are validated and forwarded; unknown modes and too-small
+        // batches are rejected.
         {
             QJsonObject relative;
             relative.insert(QStringLiteral("nodeIds"),
@@ -2022,14 +2184,24 @@ int main(int argc, char** argv) {
             relative.insert(QStringLiteral("expectedRevision"), currentRevision());
             const QJsonObject relativeResult = callAlign(QStringLiteral("align_nodes"),
                                                          relative);
-            assert(relativeResult.value(QStringLiteral("error"))
+            assert(relativeResult.value(QStringLiteral("ok")).toBool());
+            assert(host.lastAlignRelativeTo == QStringLiteral("parent"));
+
+            QJsonObject unknownReference = relative;
+            unknownReference.insert(QStringLiteral("relativeTo"),
+                                    QStringLiteral("sibling"));
+            unknownReference.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject unknownResult = callAlign(QStringLiteral("align_nodes"),
+                                                        unknownReference);
+            assert(unknownResult.value(QStringLiteral("error"))
                        .toObject()
                        .value(QStringLiteral("code"))
-                       .toString() == QStringLiteral("UNSUPPORTED"));
+                       .toString() == QStringLiteral("INVALID_ARGS"));
 
             QJsonObject badMode = relative;
             badMode.remove(QStringLiteral("relativeTo"));
             badMode.insert(QStringLiteral("mode"), QStringLiteral("diagonal"));
+            badMode.insert(QStringLiteral("expectedRevision"), currentRevision());
             assert(callAlign(QStringLiteral("align_nodes"), badMode)
                        .value(QStringLiteral("error"))
                        .toObject()
@@ -2053,7 +2225,7 @@ int main(int argc, char** argv) {
             const QStringList expectedActions = {
                 QStringLiteral("create_node"), QStringLiteral("create_node"),
                 QStringLiteral("create_node"), QStringLiteral("distribute_nodes"),
-                QStringLiteral("align_nodes")};
+                QStringLiteral("align_nodes"), QStringLiteral("align_nodes")};
             assert(review.nodeChanges.size() == expectedActions.size());
             for (int i = 0; i < expectedActions.size(); ++i) {
                 assert(review.nodeChanges.at(i)
@@ -2067,6 +2239,217 @@ int main(int argc, char** argv) {
         QString undoError;
         assert(bridge.undoTurn(alignTurn.turnId, &undoError));
         assert(host.document.session().xmlDocument().source() == sourceBeforeAlign);
+        assert(host.document.session().sceneNodeCount() == baseCount);
+    }
+
+    // set_layout: margins, percent position/size, edges and stretch, with no-op
+    // detection, validation and per-turn undo.
+    {
+        const std::string sourceBeforeLayout =
+            host.document.session().xmlDocument().source();
+        const int baseCount = host.document.session().sceneNodeCount();
+        const AgentBridge::Turn layoutTurn = bridge.beginTurn(Profile::Edit);
+        const QString layoutSession = initSession(port, layoutTurn.token.toLatin1());
+
+        auto callLayout = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, layoutTurn.token.toLatin1(), layoutSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        auto errorCode = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        QJsonObject panelArgs;
+        panelArgs.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+        panelArgs.insert(QStringLiteral("ctype"), QStringLiteral("PanelObjectData"));
+        panelArgs.insert(QStringLiteral("name"), QStringLiteral("LayoutPanel"));
+        panelArgs.insert(QStringLiteral("size"),
+                         QJsonObject{{QStringLiteral("width"), 400},
+                                     {QStringLiteral("height"), 300}});
+        panelArgs.insert(QStringLiteral("expectedRevision"), currentRevision());
+        const QJsonObject panel = callLayout(QStringLiteral("create_node"), panelArgs);
+        assert(panel.value(QStringLiteral("ok")).toBool());
+        const QString panelId = panel.value(QStringLiteral("data"))
+                                    .toObject()
+                                    .value(QStringLiteral("nodeId"))
+                                    .toString();
+
+        QJsonObject childArgs;
+        childArgs.insert(QStringLiteral("parentNodeId"), panelId);
+        childArgs.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+        childArgs.insert(QStringLiteral("name"), QStringLiteral("LayoutChild"));
+        childArgs.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 10},
+                                     {QStringLiteral("y"), 20}});
+        childArgs.insert(QStringLiteral("size"),
+                         QJsonObject{{QStringLiteral("width"), 120},
+                                     {QStringLiteral("height"), 40}});
+        childArgs.insert(QStringLiteral("expectedRevision"), currentRevision());
+        const QJsonObject child = callLayout(QStringLiteral("create_node"), childArgs);
+        assert(child.value(QStringLiteral("ok")).toBool());
+        const QString childId = child.value(QStringLiteral("data"))
+                                    .toObject()
+                                    .value(QStringLiteral("nodeId"))
+                                    .toString();
+
+        // Margins move the node: left=40, bottom=30.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), childId);
+            arguments.insert(QStringLiteral("margins"),
+                             QJsonObject{{QStringLiteral("left"), 40},
+                                         {QStringLiteral("bottom"), 30}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callLayout(QStringLiteral("set_layout"),
+                                                      arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("LayoutChild");
+            assert(node != nullptr);
+            // Created nodes use anchor (0.5,0.5): left margin 40 -> x=100, bottom 30 -> y=50.
+            assert(std::fabs(node->position.x - 100.0f) < 1e-4f);
+            assert(std::fabs(node->position.y - 50.0f) < 1e-4f);
+            assert(std::fabs(node->leftMargin - 40.0f) < 1e-4f);
+            assert(std::fabs(node->bottomMargin - 30.0f) < 1e-4f);
+        }
+
+        // Percent position/size resolve against the 400x300 parent.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), childId);
+            arguments.insert(
+                QStringLiteral("percent"),
+                QJsonObject{
+                    {QStringLiteral("position"),
+                     QJsonObject{{QStringLiteral("x"), 50}, {QStringLiteral("y"), 50}}},
+                    {QStringLiteral("size"),
+                     QJsonObject{{QStringLiteral("width"), 25},
+                                 {QStringLiteral("height"), 50}}}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callLayout(QStringLiteral("set_layout"),
+                                                      arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("LayoutChild");
+            assert(node != nullptr);
+            assert(node->posPercentXEnabled && node->posPercentYEnabled);
+            assert(node->sizePercentXEnabled && node->sizePercentYEnabled);
+            assert(std::fabs(node->position.x - 200.0f) < 1e-4f);
+            assert(std::fabs(node->position.y - 150.0f) < 1e-4f);
+            assert(std::fabs(node->size.x - 100.0f) < 1e-4f);
+            assert(std::fabs(node->size.y - 150.0f) < 1e-4f);
+            assert(std::fabs(node->prePosition.x - 0.5f) < 1e-4f);
+            assert(std::fabs(node->prePosition.y - 0.5f) < 1e-4f);
+            assert(std::fabs(node->preSize.x - 0.25f) < 1e-4f);
+            assert(std::fabs(node->preSize.y - 0.5f) < 1e-4f);
+        }
+
+        // Edges and stretch map to the LayoutComponent attributes.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), childId);
+            arguments.insert(QStringLiteral("edge"),
+                             QJsonObject{{QStringLiteral("horizontal"),
+                                          QStringLiteral("RightEdge")},
+                                         {QStringLiteral("vertical"),
+                                          QStringLiteral("TopEdge")}});
+            arguments.insert(QStringLiteral("stretch"),
+                             QJsonObject{{QStringLiteral("width"), true},
+                                         {QStringLiteral("height"), true}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callLayout(QStringLiteral("set_layout"),
+                                                      arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("LayoutChild");
+            assert(node != nullptr);
+            assert(node->horizontalEdge == "RightEdge");
+            assert(node->verticalEdge == "TopEdge");
+            assert(node->stretchWidthEnabled && node->stretchHeightEnabled);
+        }
+
+        // Repeating the same layout is a no-op and does not bump the revision.
+        {
+            const qint64 before = currentRevision();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), childId);
+            arguments.insert(QStringLiteral("edge"),
+                             QJsonObject{{QStringLiteral("horizontal"),
+                                          QStringLiteral("RightEdge")},
+                                         {QStringLiteral("vertical"),
+                                          QStringLiteral("TopEdge")}});
+            arguments.insert(QStringLiteral("stretch"),
+                             QJsonObject{{QStringLiteral("width"), true},
+                                         {QStringLiteral("height"), true}});
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject structured = callLayout(QStringLiteral("set_layout"),
+                                                      arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(!structured.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+        }
+
+        // Invalid shapes and unknown keys are rejected before any write.
+        {
+            QJsonObject badMargin;
+            badMargin.insert(QStringLiteral("nodeId"), childId);
+            badMargin.insert(QStringLiteral("margins"),
+                             QJsonObject{{QStringLiteral("diagonal"), 1}});
+            badMargin.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callLayout(QStringLiteral("set_layout"), badMargin)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject badPercent;
+            badPercent.insert(QStringLiteral("nodeId"), childId);
+            badPercent.insert(
+                QStringLiteral("percent"),
+                QJsonObject{{QStringLiteral("position"),
+                             QJsonObject{{QStringLiteral("x"), 150},
+                                         {QStringLiteral("y"), 50}}}});
+            badPercent.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callLayout(QStringLiteral("set_layout"), badPercent)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject badEdge;
+            badEdge.insert(QStringLiteral("nodeId"), childId);
+            badEdge.insert(QStringLiteral("edge"),
+                           QJsonObject{{QStringLiteral("horizontal"),
+                                        QStringLiteral("DiagonalEdge")}});
+            badEdge.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callLayout(QStringLiteral("set_layout"), badEdge)) ==
+                   QStringLiteral("INVALID_ARGS"));
+        }
+
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(layoutTurn.turnId);
+            const QStringList expectedActions = {
+                QStringLiteral("create_node"), QStringLiteral("create_node"),
+                QStringLiteral("set_layout"), QStringLiteral("set_layout"),
+                QStringLiteral("set_layout")};
+            assert(review.nodeChanges.size() == expectedActions.size());
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        assert(bridge.endTurn(layoutTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(layoutTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeLayout);
         assert(host.document.session().sceneNodeCount() == baseCount);
     }
 

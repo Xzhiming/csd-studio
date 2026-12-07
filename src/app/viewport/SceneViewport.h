@@ -41,6 +41,14 @@ enum class DistributeMode {
     Vertical,
 };
 
+// Reference box for batch alignment/distribution. Parent requires every node to
+// share the same parent; Canvas is the scene root's frame.
+enum class LayoutReference {
+    Selection,
+    Parent,
+    Canvas,
+};
+
 class SceneViewport : public QWidget {
     Q_OBJECT
 
@@ -98,8 +106,16 @@ public:
     bool simulateWidgetDropForSmoke(const QString& ctype, QPointF screenPt, bool commit = true);
 
     // Batch transforms for the current multi-node selection.
-    bool alignSelection(AlignMode mode);
-    bool distributeSelection(DistributeMode mode);
+    bool alignSelection(AlignMode mode,
+                        LayoutReference reference = LayoutReference::Selection);
+    bool distributeSelection(DistributeMode mode,
+                             LayoutReference reference = LayoutReference::Selection);
+
+    // World-space boxes after applying percent/edge/stretch layout for `deviceSize`
+    // (an invalid size means "design-time layout", i.e. no adaptation). The result
+    // is parallel to `paths`; an invalid path yields a null QRectF. Read-only.
+    std::vector<QRectF> layoutBounds(QSize deviceSize,
+                                     const std::vector<std::vector<int>>& paths);
 
     // Removes every editor guide line of the current document.
     void clearGuides();

@@ -384,6 +384,603 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
         });
     }
 
+    // LayoutComponent editing: margins, percent position/size, edges and stretch.
+    // Percent values are percentages of the parent's design-time size, matching the
+    // Inspector; the absolute Position/Size is kept in sync so a static editor also
+    // shows the same result.
+    {
+        QJsonObject marginProps;
+        for (const QString& key : {QStringLiteral("left"), QStringLiteral("right"),
+                                   QStringLiteral("top"), QStringLiteral("bottom")}) {
+            marginProps.insert(key, schemaProp(QStringLiteral("number"),
+                                               QStringLiteral("Margin in parent pixels.")));
+        }
+        QJsonObject percentPosition;
+        percentPosition.insert(QStringLiteral("x"), schemaProp(QStringLiteral("number"),
+                                                               QStringLiteral("0-100.")));
+        percentPosition.insert(QStringLiteral("y"), schemaProp(QStringLiteral("number"),
+                                                               QStringLiteral("0-100.")));
+        QJsonObject percentSize;
+        percentSize.insert(QStringLiteral("width"), schemaProp(QStringLiteral("number"),
+                                                               QStringLiteral("0-100.")));
+        percentSize.insert(QStringLiteral("height"), schemaProp(QStringLiteral("number"),
+                                                                QStringLiteral("0-100.")));
+        QJsonObject percentProps;
+        percentProps.insert(QStringLiteral("position"),
+                            objectSchema(percentPosition,
+                                         {QStringLiteral("x"), QStringLiteral("y")}));
+        percentProps.insert(QStringLiteral("size"),
+                            objectSchema(percentSize,
+                                         {QStringLiteral("width"),
+                                          QStringLiteral("height")}));
+        QJsonObject edgeProps;
+        edgeProps.insert(
+            QStringLiteral("horizontal"),
+            enumProp({QStringLiteral("none"), QStringLiteral("LeftEdge"),
+                      QStringLiteral("RightEdge"), QStringLiteral("BothEdge")},
+                     QStringLiteral("HorizontalEdge.")));
+        edgeProps.insert(
+            QStringLiteral("vertical"),
+            enumProp({QStringLiteral("none"), QStringLiteral("BottomEdge"),
+                      QStringLiteral("TopEdge"), QStringLiteral("BothEdge")},
+                     QStringLiteral("VerticalEdge.")));
+        QJsonObject stretchProps;
+        stretchProps.insert(QStringLiteral("width"),
+                            schemaProp(QStringLiteral("boolean"), QString()));
+        stretchProps.insert(QStringLiteral("height"),
+                            schemaProp(QStringLiteral("boolean"), QString()));
+
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001.")));
+        properties.insert(QStringLiteral("margins"),
+                          objectSchema(marginProps, QStringList()));
+        properties.insert(QStringLiteral("percent"),
+                          objectSchema(percentProps, QStringList()));
+        properties.insert(QStringLiteral("edge"), objectSchema(edgeProps, QStringList()));
+        properties.insert(QStringLiteral("stretch"),
+                          objectSchema(stretchProps, QStringList()));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_layout"), QStringLiteral("设置节点布局"),
+            QStringLiteral("Update LayoutComponent margins, percent position/size "
+                           "(0-100 of the parent), edges or stretch. Undoable."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+        meta.requiresAtLeastOne = {QStringLiteral("margins"), QStringLiteral("percent"),
+                                   QStringLiteral("edge"), QStringLiteral("stretch")};
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            const bool hasMargins = arguments.contains(QStringLiteral("margins"));
+            const bool hasPercent = arguments.contains(QStringLiteral("percent"));
+            const bool hasEdge = arguments.contains(QStringLiteral("edge"));
+            const bool hasStretch = arguments.contains(QStringLiteral("stretch"));
+            if (!hasMargins && !hasPercent && !hasEdge && !hasStretch) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("至少需要 margins/percent/edge/stretch 之一。"));
+            }
+
+            core::CsdEditorSession& session = document->session();
+            NodeEditService nodeEdit(document);
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            if (path.empty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("场景根节点不能设置布局。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            const core::SceneNode* parent = session.parentOf(path);
+            if (hasPercent && !parent) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("百分比布局需要父节点。"));
+            }
+
+            const QString nodeName = QString::fromStdString(node->name);
+            const float parentW = parent ? parent->size.x : 0.0f;
+            const float parentH = parent ? parent->size.y : 0.0f;
+
+            auto readNumber = [](const QJsonValue& value, double minimum, double maximum,
+                                 double* out) {
+                if (!value.isDouble()) return false;
+                const double number = value.toDouble();
+                if (!std::isfinite(number) || number < minimum || number > maximum) {
+                    return false;
+                }
+                *out = number;
+                return true;
+            };
+
+            struct MarginRequest {
+                const char* xml;
+                bool requested = false;
+                double value = 0.0;
+            };
+            MarginRequest margins[4] = {{"LeftMargin"}, {"RightMargin"},
+                                        {"TopMargin"}, {"BottomMargin"}};
+            if (hasMargins) {
+                const QJsonValue marginsValue = arguments.value(QStringLiteral("margins"));
+                if (!marginsValue.isObject()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("margins 应为对象。"));
+                }
+                const QJsonObject object = marginsValue.toObject();
+                for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+                    int slot = -1;
+                    if (it.key() == QLatin1String("left")) slot = 0;
+                    else if (it.key() == QLatin1String("right")) slot = 1;
+                    else if (it.key() == QLatin1String("top")) slot = 2;
+                    else if (it.key() == QLatin1String("bottom")) slot = 3;
+                    if (slot < 0) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("未知 margin 键：%1").arg(it.key()));
+                    }
+                    if (!readNumber(it.value(), -100000.0, 100000.0,
+                                    &margins[slot].value)) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("%1 应为有限数值。").arg(it.key()));
+                    }
+                    margins[slot].requested = true;
+                }
+            }
+
+            bool hasPercentPosition = false;
+            double percentPositionX = 0.0;
+            double percentPositionY = 0.0;
+            bool hasPercentSize = false;
+            double percentWidth = 0.0;
+            double percentHeight = 0.0;
+            if (hasPercent) {
+                const QJsonValue percentValue = arguments.value(QStringLiteral("percent"));
+                if (!percentValue.isObject()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("percent 应为对象。"));
+                }
+                const QJsonObject object = percentValue.toObject();
+                for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+                    if (it.key() != QLatin1String("position") &&
+                        it.key() != QLatin1String("size")) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("未知 percent 键：%1").arg(it.key()));
+                    }
+                    if (!it.value().isObject()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("percent.%1 应为对象。").arg(it.key()));
+                    }
+                    const QJsonObject pair = it.value().toObject();
+                    if (it.key() == QLatin1String("position")) {
+                        if (!readNumber(pair.value(QStringLiteral("x")), 0.0, 100.0,
+                                        &percentPositionX) ||
+                            !readNumber(pair.value(QStringLiteral("y")), 0.0, 100.0,
+                                        &percentPositionY)) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("percent.position 需要 0-100 的 x 和 y。"));
+                        }
+                        hasPercentPosition = true;
+                    } else {
+                        if (!readNumber(pair.value(QStringLiteral("width")), 0.0, 100.0,
+                                        &percentWidth) ||
+                            !readNumber(pair.value(QStringLiteral("height")), 0.0, 100.0,
+                                        &percentHeight)) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral(
+                                    "percent.size 需要 0-100 的 width 和 height。"));
+                        }
+                        hasPercentSize = true;
+                    }
+                }
+                if (hasPercentPosition || hasPercentSize) {
+                    if (parentW <= 0.0f || parentH <= 0.0f) {
+                        return ToolResult::failure(
+                            QStringLiteral("UNSUPPORTED"),
+                            QStringLiteral("父节点尺寸为空，无法计算百分比布局。"));
+                    }
+                }
+            }
+
+            bool hasEdgeHorizontal = false;
+            bool hasEdgeVertical = false;
+            std::string edgeHorizontal;
+            std::string edgeVertical;
+            if (hasEdge) {
+                const QJsonValue edgeValue = arguments.value(QStringLiteral("edge"));
+                if (!edgeValue.isObject()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("edge 应为对象。"));
+                }
+                const QJsonObject object = edgeValue.toObject();
+                for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+                    if (!it.value().isString()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("edge.%1 应为字符串。").arg(it.key()));
+                    }
+                    const QString token = it.value().toString();
+                    auto isHorizontal = it.key() == QLatin1String("horizontal");
+                    if (isHorizontal) {
+                        if (token != QLatin1String("none") &&
+                            token != QLatin1String("LeftEdge") &&
+                            token != QLatin1String("RightEdge") &&
+                            token != QLatin1String("BothEdge")) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("不支持的横向贴边值：%1").arg(token));
+                        }
+                        hasEdgeHorizontal = true;
+                        edgeHorizontal = token == QLatin1String("none")
+                                             ? std::string()
+                                             : token.toStdString();
+                    } else if (it.key() == QLatin1String("vertical")) {
+                        if (token != QLatin1String("none") &&
+                            token != QLatin1String("BottomEdge") &&
+                            token != QLatin1String("TopEdge") &&
+                            token != QLatin1String("BothEdge")) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("不支持的纵向贴边值：%1").arg(token));
+                        }
+                        hasEdgeVertical = true;
+                        edgeVertical = token == QLatin1String("none")
+                                           ? std::string()
+                                           : token.toStdString();
+                    } else {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("未知 edge 键：%1").arg(it.key()));
+                    }
+                }
+            }
+
+            bool hasStretchWidth = false;
+            bool hasStretchHeight = false;
+            bool stretchWidth = false;
+            bool stretchHeight = false;
+            if (hasStretch) {
+                const QJsonValue stretchValue = arguments.value(QStringLiteral("stretch"));
+                if (!stretchValue.isObject()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("stretch 应为对象。"));
+                }
+                const QJsonObject object = stretchValue.toObject();
+                for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+                    if (!it.value().isBool()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("stretch.%1 应为布尔值。").arg(it.key()));
+                    }
+                    if (it.key() == QLatin1String("width")) {
+                        hasStretchWidth = true;
+                        stretchWidth = it.value().toBool();
+                    } else if (it.key() == QLatin1String("height")) {
+                        hasStretchHeight = true;
+                        stretchHeight = it.value().toBool();
+                    } else {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("未知 stretch 键：%1").arg(it.key()));
+                    }
+                }
+            }
+
+            auto marginValue = [](const core::SceneNode& n, const std::string& xml) {
+                if (xml == "LeftMargin") return n.leftMargin;
+                if (xml == "RightMargin") return n.rightMargin;
+                if (xml == "TopMargin") return n.topMargin;
+                return n.bottomMargin;
+            };
+
+            QJsonArray changes;
+            auto addChange = [&changes](const QString& property, const QJsonValue& before,
+                                        const QJsonValue& after) {
+                QJsonObject change;
+                change.insert(QStringLiteral("property"), property);
+                change.insert(QStringLiteral("before"), before);
+                change.insert(QStringLiteral("after"), after);
+                changes.append(change);
+            };
+
+            int applied = 0;
+            bool ok = true;
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+
+            // Margins first; percent position/size and edges are applied after so the
+            // loader's precedence (edge > percent > margins) is preserved.
+            for (const MarginRequest& request : margins) {
+                if (!ok || !request.requested) continue;
+                const core::SceneNode* current = session.nodeAt(path);
+                if (!current) {
+                    ok = false;
+                    break;
+                }
+                const float previous = marginValue(*current, request.xml);
+                if (std::fabs(previous - request.value) < 1e-4) continue;
+                if (!nodeEdit.setMargin(path, request.xml,
+                                        static_cast<float>(request.value))) {
+                    ok = false;
+                    break;
+                }
+                ++applied;
+                addChange(QString::fromLatin1(request.xml), previous, request.value);
+            }
+
+            if (ok && hasPercentPosition) {
+                const float x = static_cast<float>(parentW * percentPositionX / 100.0);
+                const float y = static_cast<float>(parentH * percentPositionY / 100.0);
+                const core::SceneNode* current = session.nodeAt(path);
+                if (!current) {
+                    ok = false;
+                } else {
+                    const double oldPctX = current->prePosition.x * 100.0;
+                    const double oldPctY = current->prePosition.y * 100.0;
+                    bool changedGroup = false;
+                    if (std::fabs(current->position.x - x) >= 1e-4f ||
+                        std::fabs(current->position.y - y) >= 1e-4f) {
+                        if (!nodeEdit.setPosition(path, x, y)) {
+                            ok = false;
+                        } else {
+                            ++applied;
+                            changedGroup = true;
+                        }
+                    }
+                    if (ok) {
+                        current = session.nodeAt(path);
+                        const float preX = static_cast<float>(percentPositionX / 100.0);
+                        const float preY = static_cast<float>(percentPositionY / 100.0);
+                        if (current &&
+                            (std::fabs(current->prePosition.x - preX) >= 1e-4f ||
+                             std::fabs(current->prePosition.y - preY) >= 1e-4f)) {
+                            bool preOk = true;
+                            if (nodeEdit.setChildAttr(
+                                    path, "PrePosition", "X",
+                                    core::CsdEditorSession::formatFloat4(preX))) {
+                                ++applied;
+                            } else {
+                                preOk = false;
+                            }
+                            if (preOk) {
+                                if (nodeEdit.setChildAttr(
+                                        path, "PrePosition", "Y",
+                                        core::CsdEditorSession::formatFloat4(preY))) {
+                                    ++applied;
+                                } else {
+                                    preOk = false;
+                                }
+                            }
+                            if (!preOk) {
+                                ok = false;
+                            } else {
+                                changedGroup = true;
+                            }
+                        }
+                    }
+                    if (ok) {
+                        current = session.nodeAt(path);
+                        if (current && (!current->posPercentXEnabled ||
+                                        !current->posPercentYEnabled)) {
+                            // Both the Current and legacy spelling are written; an
+                            // already-true flag is a no-op and contributes no step.
+                            for (const char* name : {"PositionPercentXEnabled",
+                                                     "PositionPercentYEnabled",
+                                                     "PositionPercentXEnable",
+                                                     "PositionPercentYEnable"}) {
+                                if (nodeEdit.setAttr(path, name, "True")) ++applied;
+                            }
+                            changedGroup = true;
+                        }
+                    }
+                    if (ok && changedGroup) {
+                        QJsonObject before;
+                        before.insert(QStringLiteral("x"), oldPctX);
+                        before.insert(QStringLiteral("y"), oldPctY);
+                        QJsonObject after;
+                        after.insert(QStringLiteral("x"), percentPositionX);
+                        after.insert(QStringLiteral("y"), percentPositionY);
+                        addChange(QStringLiteral("positionPercent"), before, after);
+                    }
+                }
+            }
+
+            if (ok && hasPercentSize) {
+                const float w = static_cast<float>(parentW * percentWidth / 100.0);
+                const float h = static_cast<float>(parentH * percentHeight / 100.0);
+                const core::SceneNode* current = session.nodeAt(path);
+                if (!current) {
+                    ok = false;
+                } else {
+                    const double oldPctW = current->preSize.x * 100.0;
+                    const double oldPctH = current->preSize.y * 100.0;
+                    bool changedGroup = false;
+                    if (std::fabs(current->size.x - w) >= 1e-4f ||
+                        std::fabs(current->size.y - h) >= 1e-4f) {
+                        if (!nodeEdit.setSize(path, w, h)) {
+                            ok = false;
+                        } else {
+                            ++applied;
+                            changedGroup = true;
+                        }
+                    }
+                    if (ok) {
+                        current = session.nodeAt(path);
+                        const float preW = static_cast<float>(percentWidth / 100.0);
+                        const float preH = static_cast<float>(percentHeight / 100.0);
+                        if (current &&
+                            (std::fabs(current->preSize.x - preW) >= 1e-4f ||
+                             std::fabs(current->preSize.y - preH) >= 1e-4f)) {
+                            bool preOk = true;
+                            if (nodeEdit.setChildAttr(
+                                    path, "PreSize", "X",
+                                    core::CsdEditorSession::formatFloat4(preW))) {
+                                ++applied;
+                            } else {
+                                preOk = false;
+                            }
+                            if (preOk) {
+                                if (nodeEdit.setChildAttr(
+                                        path, "PreSize", "Y",
+                                        core::CsdEditorSession::formatFloat4(preH))) {
+                                    ++applied;
+                                } else {
+                                    preOk = false;
+                                }
+                            }
+                            if (!preOk) {
+                                ok = false;
+                            } else {
+                                changedGroup = true;
+                            }
+                        }
+                    }
+                    if (ok) {
+                        current = session.nodeAt(path);
+                        if (current && (!current->sizePercentXEnabled ||
+                                        !current->sizePercentYEnabled)) {
+                            for (const char* name : {"PercentWidthEnabled",
+                                                     "PercentHeightEnabled",
+                                                     "PercentWidthEnable",
+                                                     "PercentHeightEnable"}) {
+                                if (nodeEdit.setAttr(path, name, "True")) ++applied;
+                            }
+                            changedGroup = true;
+                        }
+                    }
+                    if (ok && changedGroup) {
+                        QJsonObject before;
+                        before.insert(QStringLiteral("width"), oldPctW);
+                        before.insert(QStringLiteral("height"), oldPctH);
+                        QJsonObject after;
+                        after.insert(QStringLiteral("width"), percentWidth);
+                        after.insert(QStringLiteral("height"), percentHeight);
+                        addChange(QStringLiteral("sizePercent"), before, after);
+                    }
+                }
+            }
+
+            auto applyEdge = [&](const std::string& xml, const std::string& requested) {
+                const core::SceneNode* current = session.nodeAt(path);
+                if (!current) {
+                    ok = false;
+                    return;
+                }
+                const std::string& previous =
+                    xml == "HorizontalEdge" ? current->horizontalEdge
+                                            : current->verticalEdge;
+                if (previous == requested) return;
+                const bool changed = requested.empty()
+                                         ? nodeEdit.removeAttr(path, xml)
+                                         : nodeEdit.setAttr(path, xml, requested);
+                if (!changed) {
+                    ok = false;
+                    return;
+                }
+                ++applied;
+                addChange(QString::fromStdString(xml), QString::fromStdString(previous),
+                          QString::fromStdString(requested));
+            };
+            if (ok && hasEdgeHorizontal) applyEdge("HorizontalEdge", edgeHorizontal);
+            if (ok && hasEdgeVertical) applyEdge("VerticalEdge", edgeVertical);
+
+            auto applyStretch = [&](const char* xml, bool requested) {
+                const core::SceneNode* current = session.nodeAt(path);
+                if (!current) {
+                    ok = false;
+                    return;
+                }
+                const bool previous = std::string(xml) == "StretchWidthEnable"
+                                          ? current->stretchWidthEnabled
+                                          : current->stretchHeightEnabled;
+                if (previous == requested) return;
+                const bool changed = requested
+                                         ? nodeEdit.setAttr(
+                                               path, xml,
+                                               core::CsdEditorSession::formatBool(true))
+                                         : nodeEdit.removeAttr(path, xml);
+                if (!changed) {
+                    ok = false;
+                    return;
+                }
+                ++applied;
+                addChange(QString::fromStdString(xml), previous, requested);
+            };
+            if (ok && hasStretchWidth) applyStretch("StretchWidthEnable", stretchWidth);
+            if (ok && hasStretchHeight) applyStretch("StretchHeightEnable", stretchHeight);
+
+            if (!ok) {
+                while (applied > 0) {
+                    nodeEdit.undo();
+                    --applied;
+                }
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("布局写入失败。"));
+            }
+
+            const bool changed = applied > 0;
+            if (changed) {
+                QJsonObject review;
+                review.insert(QStringLiteral("docId"), docId);
+                review.insert(QStringLiteral("nodeId"), nodeId);
+                review.insert(QStringLiteral("nodeName"), nodeName);
+                review.insert(QStringLiteral("action"), QStringLiteral("set_layout"));
+                review.insert(QStringLiteral("changes"), changes);
+                bridge.recordNodeChange(context.turnId, review);
+            }
+
+            ToolResult result;
+            result.summary = changed
+                                 ? QStringLiteral("已更新节点 %1 的布局。").arg(nodeName)
+                                 : QStringLiteral("布局已是目标值，无变化。");
+            if (!changed) {
+                result.warnings.append(
+                    QStringLiteral("请求的布局与当前值相同，未产生修改。"));
+            }
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("changed"), changed);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
 }
 
 } // namespace csdstudio::app::agent

@@ -67,10 +67,15 @@ public:
     // previous selection is restored afterwards.
     bool alignAgentNodes(const QString& docId,
                          const std::vector<std::vector<int>>& paths,
-                         const QString& mode, QString* errorOut);
+                         const QString& mode, const QString& relativeTo,
+                         QString* errorOut);
     bool distributeAgentNodes(const QString& docId,
                               const std::vector<std::vector<int>>& paths,
-                              const QString& axis, QString* errorOut);
+                              const QString& axis, const QString& relativeTo,
+                              QString* errorOut);
+    bool layoutAgentBounds(const QString& docId, const QString& deviceId,
+                           const std::vector<std::vector<int>>& paths,
+                           std::vector<QRectF>* boundsOut, QString* errorOut);
 
     // Reopens the CSD tabs that were open when the editor last quit (and their
     // active tab). Files that no longer exist are skipped.

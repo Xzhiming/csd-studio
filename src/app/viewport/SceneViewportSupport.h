@@ -7,6 +7,8 @@
 #include <QPointF>
 #include <QRawFont>
 #include <QRectF>
+#include <QSize>
+#include <QSizeF>
 #include <QString>
 
 namespace csdstudio::app::detail {
@@ -17,6 +19,18 @@ inline constexpr double kMaxZoom = 8.00;
 inline constexpr double kHandleHalfSize = 4.5;
 inline constexpr double kRotateHandleOffset = 26.0;
 inline constexpr double kRotateHandleRadius = 5.0;
+
+// Engine visible design size for one preview device. main.js uses a fixed-height
+// design resolution: 16:10 and narrower use 1000 high, wider screens use 750.
+inline QSizeF previewVisibleSizeFor(QSize resolution) {
+    if (!resolution.isValid() || resolution.width() <= 0 || resolution.height() <= 0) {
+        return {};
+    }
+    const double frameW = resolution.width();
+    const double frameH = resolution.height();
+    const double designHeight = (frameW / frameH <= 16.0 / 10.0) ? 1000.0 : 750.0;
+    return QSizeF(frameW * (designHeight / frameH), designHeight);
+}
 
 double degToRad(double deg);
 QPointF handleNormCoord(int idx);

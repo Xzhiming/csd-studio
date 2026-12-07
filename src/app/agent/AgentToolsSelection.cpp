@@ -151,8 +151,9 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
                      QStringLiteral("Edge/center to align to.")));
         properties.insert(
             QStringLiteral("relativeTo"),
-            enumProp({QStringLiteral("selection")},
-                     QStringLiteral("Reference box. P1 supports selection only.")));
+            enumProp({QStringLiteral("selection"), QStringLiteral("parent"),
+                      QStringLiteral("canvas")},
+                     QStringLiteral("Reference box. Defaults to selection.")));
         properties.insert(QStringLiteral("expectedRevision"),
                           schemaProp(QStringLiteral("integer"),
                                      QStringLiteral("Document revision the caller last saw. "
@@ -199,14 +200,19 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
                     QStringLiteral("INVALID_ARGS"),
                     QStringLiteral("mode 应为 left/hcenter/right/top/vcenter/bottom 之一。"));
             }
+            QString relativeTo = QStringLiteral("selection");
             const QJsonValue relativeValue = arguments.value(QStringLiteral("relativeTo"));
-            if (!relativeValue.isUndefined() &&
-                (!relativeValue.isString() ||
-                 relativeValue.toString() != QLatin1String("selection"))) {
-                return ToolResult::failure(
-                    QStringLiteral("UNSUPPORTED"),
-                    QStringLiteral("P1 只支持 relativeTo=selection。"),
-                    QStringLiteral("相对父级或画布的对齐在 P2 提供。"));
+            if (!relativeValue.isUndefined()) {
+                static const QStringList kRelativeTargets = {
+                    QStringLiteral("selection"), QStringLiteral("parent"),
+                    QStringLiteral("canvas")};
+                if (!relativeValue.isString() ||
+                    !kRelativeTargets.contains(relativeValue.toString())) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("relativeTo 应为 selection/parent/canvas 之一。"));
+                }
+                relativeTo = relativeValue.toString();
             }
             if (docId != bridge.activeDocId()) {
                 return ToolResult::failure(
@@ -268,8 +274,8 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
                 session.clearEditContext();
             });
             QString hostError;
-            const bool changed =
-                context.host->alignNodes(docId, paths, mode, &hostError);
+            const bool changed = context.host->alignNodes(docId, paths, mode, relativeTo,
+                                                          &hostError);
             session.clearEditContext();
             if (!hostError.isEmpty()) {
                 return ToolResult::failure(QStringLiteral("UNSUPPORTED"), hostError);
@@ -343,6 +349,11 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
             QStringLiteral("axis"),
             enumProp({QStringLiteral("x"), QStringLiteral("y")},
                      QStringLiteral("Axis along which to equalize spacing.")));
+        properties.insert(
+            QStringLiteral("relativeTo"),
+            enumProp({QStringLiteral("selection"), QStringLiteral("parent"),
+                      QStringLiteral("canvas")},
+                     QStringLiteral("Span to distribute across. Defaults to selection.")));
         properties.insert(QStringLiteral("expectedRevision"),
                           schemaProp(QStringLiteral("integer"),
                                      QStringLiteral("Document revision the caller last saw. "
@@ -381,6 +392,20 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
                 (axis != QLatin1String("x") && axis != QLatin1String("y"))) {
                 return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
                                            QStringLiteral("axis 应为 x 或 y。"));
+            }
+            QString relativeTo = QStringLiteral("selection");
+            const QJsonValue relativeValue = arguments.value(QStringLiteral("relativeTo"));
+            if (!relativeValue.isUndefined()) {
+                static const QStringList kRelativeTargets = {
+                    QStringLiteral("selection"), QStringLiteral("parent"),
+                    QStringLiteral("canvas")};
+                if (!relativeValue.isString() ||
+                    !kRelativeTargets.contains(relativeValue.toString())) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("relativeTo 应为 selection/parent/canvas 之一。"));
+                }
+                relativeTo = relativeValue.toString();
             }
             if (docId != bridge.activeDocId()) {
                 return ToolResult::failure(
@@ -442,8 +467,8 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
                 session.clearEditContext();
             });
             QString hostError;
-            const bool changed =
-                context.host->distributeNodes(docId, paths, axis, &hostError);
+            const bool changed = context.host->distributeNodes(docId, paths, axis,
+                                                               relativeTo, &hostError);
             session.clearEditContext();
             if (!hostError.isEmpty()) {
                 return ToolResult::failure(QStringLiteral("UNSUPPORTED"), hostError);

@@ -473,7 +473,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 
 ### 6.5 工具清单（首批）
 
-> 范围说明：下表是目标工具集，按阶段逐步启用。P0/P1 覆盖 `.csd` 文档的读写；`.csi` 与图集在 P1 仅只读（`get_resources` / `get_atlas_frames`），`.csi` 编辑、Spine/Particle 的运行时数据不在首期范围。Spine/Particle 节点的序列化属性可以读写，但其内部动画/粒子数据只读。`get_layout_bounds`、时间轴、导出等依赖较深的工具安排在 P2。
+> 范围说明：下表是目标工具集，按阶段逐步启用。P0/P1 覆盖 `.csd` 文档的读写；`.csi` 与图集在 P1 仅只读（`get_resources` / `get_atlas_frames`），`.csi` 编辑、Spine/Particle 的运行时数据不在首期范围。Spine/Particle 节点的序列化属性可以读写，但其内部动画/粒子数据只读。P2 已补齐 `get_layout_bounds`、`duplicate_nodes` 目标位置、`align_nodes`/`distribute_nodes` 的 `relativeTo` 以及 `set_layout` 的 `percent`/`edge`/`stretch`；时间轴、导出等依赖较深的工具仍按阶段推进。
 
 #### 只读
 
@@ -540,23 +540,23 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `set_node_resource` 的 `slot` 使用 CSD 子标签名，例如 `FileData`、`ImageFileData`、`NormalFileData`、`PressedFileData`、`DisabledFileData`、`FontResource`、`LabelBMFontFile_CNB`、`LabelAtlasFileImage_CNB`、`NormalBackFileData`、`PressedBackFileData`、`DisableBackFileData`、`NodeNormalFileData`、`NodeDisableFileData`、`BackGroundData`、`ProgressBarData`、`BallNormalData`、`BallPressedData`、`BallDisabledData`。服务端按节点 ctype 校验 slot 是否合法；带 `plist` 时必须确认 `frame` 存在，散图/图集自动识别失败则返回 `NOT_FOUND`，不猜测。`path` 省略或空串表示清除槽位；使用 `plist`+`frame` 时不要同时传 `path`。新帧绑定写 `MarkedSubImage`（原有 `PlistSubImage` 节点保留旧类型），子 CSD 只允许绑定到 ProjectNode 的 `FileData`。
 >
-> `set_layout` 的 `percent` / `edge` / `stretch` 只在 `CsdEditorSession` 已有对应语义 API 时开放；P1 先支持 margins，其余在 P2 补齐。不支持的组合返回 `UNSUPPORTED`，不要用直接改属性的方式绕开联动规则。
+> `set_layout` 的 `margins` / `percent` / `edge` / `stretch` 均已开放（P2 补齐 percent / edge / stretch）：`percent` 分别写 `PositionPercentXEnabled` / `PositionPercentYEnabled` 与 `PrePosition`，`size` 写 `PercentWidth` / `PercentHeight` 与 `PreSize`；`edge` 写 `HorizontalEdge` / `VerticalEdge`；`stretch` 写 `StretchWidthEnable` / `StretchHeightEnable`。先校验参数再写入，失败回退本轮已应用的改动；不支持的组合返回 `UNSUPPORTED`，不要用直接改属性的方式绕开联动规则。
 >
 > 时间轴工具要求节点有唯一非零 `ActionTag`；没有时由工具分配并返回新值，Review 中记录该属性变化。支持的属性轨道以 `CsdEditorSession` 当前实现为准（Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor）。
 >
 > `open_document` 只允许打开项目内的 `.csd`（P1）；`.csi` 通过资源/图集只读工具访问，不开放编辑。`create_node` 只接受 P1 验证过的 ctype 白名单（使用完整 ctype 值：`SpriteObjectData` / `ImageViewObjectData` / `TextObjectData` / `ButtonObjectData` / `PanelObjectData` / `ScrollViewObjectData` / `ListViewObjectData` / `PageViewObjectData` / `LoadingBarObjectData` / `SliderObjectData` / `CheckBoxObjectData` / `TextFieldObjectData` / `SingleNodeObjectData`；不接受 `Text` 这类短名，避免与控件库键名混淆），未知 ctype 返回 `UNSUPPORTED`。
 >
-> `duplicate_nodes` 在 P1 只支持复制为源节点之后的下一个同级（深拷贝整棵子树，Name/Tag/ActionTag 唯一化）；`parentNodeId` / `index` 指定目标位置在 P2 补齐。禁止复制场景根，禁止同批包含祖先与后代；批量失败回退已应用的复制。
+> `duplicate_nodes` 默认复制为源节点之后的下一个同级；传入 `parentNodeId` 时复制到该父节点下（`index` 指定插入位置，必须同时给 `parentNodeId`，且不能超过目标子节点数）。深拷贝整棵子树，Name/Tag/ActionTag 唯一化；禁止复制场景根，禁止目标落在源子树内，禁止同批包含祖先与后代；批量失败回退已应用的复制。
 >
 > `undo_turn` 只能撤销本会话中由 Agent 创建的 Turn，且必须先通过 7.2 的前置条件校验；不提供通用 `undo` / `redo`，用户自己的撤销仍走编辑器 UI。
 >
 > `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，`Alpha` 以 `set_node_alpha` 为主路径（`set_node_transform` 的 `alpha` 是同属性便捷别名，两者都写 `Alpha` 且同值 no-op），节点 `CColor` 归 `set_node_color`。
 >
-> `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。P1 只开放 `relativeTo=selection`（相对父级/画布在 P2 补齐），实现直接复用画布的选中项对齐/分布（世界坐标、考虑旋转与缩放），因此要求目标文档是当前活动标签；锁定节点跳过并在结果中提示，操作可按轮撤销。
+> `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。三种参考范围均已开放：`parent` 要求选中项属于同一父节点，用父节点世界包围盒作参考；`canvas` 用场景根框作参考，允许选中项来自不同父级。实现直接复用画布的选中项对齐/分布（世界坐标、考虑旋转与缩放），因此要求目标文档是当前活动标签；锁定节点跳过并在结果中提示，操作可按轮撤销。
 >
 > `capture_viewport` 返回 PNG、像素尺寸与 `devicePixelRatio`；截图前按需隐藏选中框、网格和参考线，不改变文档内容。
 >
-> `get_layout_bounds` 依赖适配预览的确定性布局计算，安排在 P2；P0/P1 不提供该工具。
+> `get_layout_bounds` 复用适配预览的确定性布局计算（与画布相同的 percent/edge/stretch 规则），返回每个节点在指定设备下的世界坐标包围盒；`deviceId` 为空或设备无效时回退到设计尺寸。路径无效的节点对应项为 null rect，返回数组与 `nodeIds` 一一对应。只读，不改变文档。
 
 > 工具命名统一 `snake_case`，动词在前。写入工具要求 `expectedRevision`（`create_node` 传父文档 revision，批量工具传文档 revision）；Agent 从 LiveContext 或上一次读取结果获得，缺失时返回 `INVALID_ARGS`，避免静默覆盖。文档在调用前已被修改时返回 `STALE_REVISION`，要求重新读取后重试。
 
@@ -1173,7 +1173,8 @@ AgentEvent {
 > 写 `MarkedSubImage`，原有 `PlistSubImage` 节点保留旧类型；`path` 省略或空串表示清除；
 > 子 CSD 仅允许 ProjectNode 的 `FileData`；缺失资源 / 帧 / plist 返回 `NOT_FOUND`，
 > 非法 slot 返回 `UNSUPPORTED`；相同绑定不产生修改）。
-> 结构编辑补充 `duplicate_nodes`（深拷贝子树为下一个同级，Name/Tag/ActionTag 唯一化；
+> 结构编辑补充 `duplicate_nodes`（深拷贝子树；默认复制为下一个同级，P2 起支持
+> `parentNodeId` / `index` 指定目标位置，禁止目标落在源子树内；Name/Tag/ActionTag 唯一化；
 > 禁止复制场景根与祖先+后代同批；批量失败回退；返回新节点 ID 列表，便于继续编辑副本）
 > 与 `select_nodes`（修改编辑器选择，非撤销副作用；空数组清除选择；目标文档非活动标签时
 > 仍写入选择但提示画布未切换；相同选择为 no-op）。
@@ -1181,7 +1182,8 @@ AgentEvent {
 > 支持部分 RGBA 通道；`a` 通道是 `CColor.A`，节点 `Alpha` 属性用 `set_node_alpha`；
 > 同值为 no-op）。
 > 布局补充 `align_nodes` / `distribute_nodes`：经 `AgentHost` 委托给画布自身的
-> 选中项对齐/分布（世界坐标，考虑旋转/缩放），`relativeTo=selection`；目标文档须为
+> 选中项对齐/分布（世界坐标，考虑旋转/缩放）；P2 起 `relativeTo` 支持 `selection` /
+> `parent` / `canvas`（`parent` 要求同父，`canvas` 允许跨父级）；目标文档须为
 > 当前活动标签，锁定节点跳过并提示；位置变化逐节点记入 Review，可按轮撤销。
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
@@ -1196,6 +1198,20 @@ AgentEvent {
 > `capture_viewport`（12-07）：`includeOverlay=false`（默认）时，`SceneViewport::grabViewport`
 > 在该次渲染中跳过选中框、网格、参考线、标尺、预览与拖拽叠加层，不改变文档或视图状态；
 > `AgentHost::captureViewport` 增加 `includeOverlay` 参数，返回结果附带 `includeOverlay`。
+
+P2 遗留工具补齐（12-07）：
+
+- `set_layout`：在 `margins` 之外补齐 `percent`（位置/尺寸）、`edge`（四边贴边）与
+  `stretch`（宽高拉伸），按 LayoutComponent 的联动规则写对应 `<PrePosition>` /
+  `<PreSize>` 与 Enabled 标志；先校验后写入，失败回退本轮已应用改动。
+- `duplicate_nodes`：新增 `parentNodeId` / `index`，支持复制到指定父节点与位置；禁止
+  目标落在源子树内、`index` 超过目标子节点数。
+- `align_nodes` / `distribute_nodes`：`relativeTo` 开放 `parent` / `canvas`，
+  父级参考用父节点世界包围盒（要求同父），画布参考用场景根框（允许跨父级）。
+- `get_layout_bounds`：只读工具，复用适配预览的确定性布局（percent/edge/stretch），
+  返回节点在指定设备下的世界坐标包围盒；`deviceId` 缺失/无效回退设计尺寸。
+
+只读工具总数为 16（新增 `get_layout_bounds`）。
 
 验收：
 

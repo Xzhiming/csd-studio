@@ -979,6 +979,132 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 return result;
             });
     }
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(
+            QStringLiteral("deviceId"),
+            stringProp(QStringLiteral("Preview device id, e.g. iPhone, iPad, "
+                                      "iPhone Plus. Required.")));
+        properties.insert(
+            QStringLiteral("nodeIds"),
+            arrayProp(QStringLiteral("string"),
+                      QStringLiteral("Optional node IDs. Omit to read every non-root "
+                                     "node (capped at 2000).")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("get_layout_bounds"), QStringLiteral("读取布局 bounds"),
+                QStringLiteral("Read final world-space boxes after percent/edge/"
+                               "stretch layout for a preview device. Read-only."),
+                {ToolEffect::DocumentRead}, QStringLiteral("node"),
+                objectSchema(properties, {QStringLiteral("deviceId")})),
+            [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult error;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                const QString deviceId =
+                    arguments.value(QStringLiteral("deviceId")).toString();
+                if (deviceId.isEmpty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("缺少 deviceId。"),
+                        QStringLiteral("使用 iPhone / iPad 等适配预览设备名。"));
+                }
+
+                const core::SceneNode* treeRoot = document->session().sceneRoot();
+                if (!treeRoot) {
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                               QStringLiteral("文档没有场景根节点。"));
+                }
+                const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+                std::vector<std::vector<int>> paths;
+                QStringList nodeIds;
+                const QJsonValue nodeIdsValue = arguments.value(QStringLiteral("nodeIds"));
+                if (!nodeIdsValue.isUndefined()) {
+                    if (!nodeIdsValue.isArray() || nodeIdsValue.toArray().size() > 500) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("nodeIds 应为不超过 500 项的数组。"));
+                    }
+                    for (const QJsonValue& value : nodeIdsValue.toArray()) {
+                        if (!value.isString() || value.toString().isEmpty()) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("nodeIds 只能包含非空字符串。"));
+                        }
+                        std::vector<int> path;
+                        if (!bridge.resolveNodeId(index, value.toString(), &path)) {
+                            return ToolResult::failure(
+                                QStringLiteral("STALE_NODE"),
+                                QStringLiteral("节点 ID 已失效：%1").arg(value.toString()),
+                                QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+                        }
+                        nodeIds.append(value.toString());
+                        paths.push_back(std::move(path));
+                    }
+                } else {
+                    std::function<void(const core::SceneNode&, std::vector<int>)> collect =
+                        [&](const core::SceneNode& node, std::vector<int> path) {
+                            if (!node.isSceneRoot && paths.size() < 2000) {
+                                paths.push_back(path);
+                                nodeIds.append(bridge.nodeIdFor(index, path));
+                            }
+                            for (std::size_t i = 0; i < node.children.size(); ++i) {
+                                if (paths.size() >= 2000) break;
+                                if (!node.children[i]) continue;
+                                std::vector<int> childPath = path;
+                                childPath.push_back(static_cast<int>(i));
+                                collect(*node.children[i], std::move(childPath));
+                            }
+                        };
+                    collect(*treeRoot, {});
+                }
+
+                std::vector<QRectF> bounds;
+                QString hostError;
+                if (!context.host->layoutBounds(docId, deviceId, paths, &bounds,
+                                                &hostError)) {
+                    return ToolResult::failure(
+                        hostError.isEmpty() ? QStringLiteral("UNSUPPORTED")
+                                            : QStringLiteral("INVALID_ARGS"),
+                        hostError.isEmpty() ? QStringLiteral("无法计算布局 bounds。")
+                                            : hostError);
+                }
+                if (bounds.size() != paths.size()) {
+                    return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                               QStringLiteral("布局 bounds 数量不一致。"));
+                }
+
+                QJsonArray results;
+                for (std::size_t i = 0; i < paths.size(); ++i) {
+                    const core::SceneNode* node = document->session().nodeAt(paths[i]);
+                    const QRectF box = bounds[i];
+                    QJsonObject item;
+                    item.insert(QStringLiteral("nodeId"), nodeIds.at(static_cast<int>(i)));
+                    item.insert(QStringLiteral("name"),
+                                node ? QString::fromStdString(node->name) : QString());
+                    item.insert(QStringLiteral("x"), box.x());
+                    item.insert(QStringLiteral("y"), box.y());
+                    item.insert(QStringLiteral("width"), box.width());
+                    item.insert(QStringLiteral("height"), box.height());
+                    results.append(item);
+                }
+
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("已读取 %1 个节点的布局 bounds（%2）。")
+                        .arg(results.size())
+                        .arg(deviceId);
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(document->session().revision()));
+                result.data.insert(QStringLiteral("deviceId"), deviceId);
+                result.data.insert(QStringLiteral("bounds"), results);
+                return result;
+            });
+    }
 }
 
 

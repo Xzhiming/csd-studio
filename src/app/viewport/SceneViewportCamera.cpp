@@ -72,16 +72,7 @@ void SceneViewport::setPreviewDeviceName(const QString& name) {
 }
 
 QSizeF SceneViewport::previewVisibleSize() const {
-    if (!previewRes_.isValid() || previewRes_.width() <= 0 || previewRes_.height() <= 0) {
-        return {};
-    }
-    const double frameW = previewRes_.width();
-    const double frameH = previewRes_.height();
-    // main.js: fixed-height design resolution, width follows the frame aspect.
-    // 16:10 and narrower use 1000 high (4:3 style), wider screens use 750.
-    const double designHeight = (frameW / frameH <= 16.0 / 10.0) ? 1000.0 : 750.0;
-    const double factor = designHeight / frameH;
-    return QSizeF(frameW * factor, designHeight);
+    return detail::previewVisibleSizeFor(previewRes_);
 }
 
 void SceneViewport::computeAdaptedNodeLayout(const csdstudio::core::SceneNode& node,

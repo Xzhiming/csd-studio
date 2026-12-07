@@ -101,3 +101,8 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
 - 12-07 续九：只读补全 `get_atlas_frames`（图集帧矩形/源尺寸/偏移/旋转）、
   `get_timeline`（剪辑与按 ActionTag 过滤的轨道/关键帧）、`run_lint`
   （重新执行 CsdLinter 并刷新缓存）已完成并补桥接测试；只读工具现为 15 个。
+- 12-07 续十（P2 遗留补齐）：`set_layout` 补 `percent` / `edge` / `stretch`；
+  `duplicate_nodes` 补 `parentNodeId` / `index`；`align_nodes` / `distribute_nodes`
+  补 `relativeTo=parent/canvas`；新增只读 `get_layout_bounds`（按预览设备的确定性
+  布局返回世界包围盒）。均已补 `test_agent_bridge` 与 `test_scene_viewport` 覆盖；
+  只读工具现为 16 个。
