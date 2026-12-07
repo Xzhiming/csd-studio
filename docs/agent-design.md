@@ -1159,6 +1159,9 @@ AgentEvent {
 > P1 写入工具与 Review 最小版（2026-12-12）：新增 `set_node_transform`（位置 / 尺寸 /
 > 缩放 / 旋转 / 锚点 / 翻转 / 透明度，一次调用合并为一个 `UndoStep`，按 turn 归属可撤销）
 > 与 `rename_node`（写 `Name` 属性，同样受 `expectedRevision` 保护并记为一条 Review 变更）
+> 以及结构编辑 `create_node` / `delete_nodes` / `move_nodes`（ctype 白名单、禁止删除/移动
+> 场景根、禁止祖先+后代同批、禁止移动进自身后代；批量操作先整体校验，失败回退已应用步骤，
+> 整轮撤销后恢复原文字节）。
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，

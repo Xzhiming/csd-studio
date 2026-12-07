@@ -1202,6 +1202,155 @@ int main(int argc, char** argv) {
         assert(host.document.session().nodeAt({0})->name == "StartButton");
     }
 
+    // create/delete/move: structural writes are per-turn undoable and all-or-nothing
+    // validation happens before any patch is applied.
+    {
+        const std::string sourceBeforeStructure =
+            host.document.session().xmlDocument().source();
+        const std::size_t baseCount = host.document.session().sceneNodeCount();
+        const AgentBridge::Turn structureTurn = bridge.beginTurn(Profile::Edit);
+        const QString structureSession = initSession(port, structureTurn.token.toLatin1());
+
+        auto callStructure = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, structureTurn.token.toLatin1(), structureSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        // Unknown/short ctype is rejected, never guessed.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("Button"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("create_node"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("UNSUPPORTED"));
+        }
+
+        QString firstId;
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("BtnNew"));
+            arguments.insert(QStringLiteral("position"),
+                             QJsonObject{{QStringLiteral("x"), 30}, {QStringLiteral("y"), 40}});
+            arguments.insert(QStringLiteral("size"),
+                             QJsonObject{{QStringLiteral("width"), 100},
+                                         {QStringLiteral("height"), 50}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("create_node"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("changed")).toBool());
+            firstId = data.value(QStringLiteral("nodeId")).toString();
+            assert(firstId.startsWith(QStringLiteral("tag:")));
+            assert(host.document.session().sceneNodeCount() == baseCount + 1);
+            assert(host.document.session().findByName("BtnNew") != nullptr);
+        }
+
+        QString secondId;
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("BtnTwo"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("create_node"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            secondId = structured.value(QStringLiteral("data"))
+                           .toObject()
+                           .value(QStringLiteral("nodeId"))
+                           .toString();
+            assert(host.document.session().sceneNodeCount() == baseCount + 2);
+        }
+
+        // The scene root cannot be deleted.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"),
+                             QJsonArray{QStringLiteral("root")});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("delete_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        // A node cannot be moved under itself.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"), QJsonArray{secondId});
+            arguments.insert(QStringLiteral("parentNodeId"), secondId);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("move_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        // Move the second node to the front of the root's children.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"), QJsonArray{secondId});
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("index"), 0);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("move_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(host.document.session().nodeAt({0})->name == "BtnTwo");
+        }
+
+        // Delete the first node; only the original child and BtnTwo remain.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"), QJsonArray{firstId});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("delete_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(host.document.session().findByName("BtnNew") == nullptr);
+            assert(host.document.session().sceneNodeCount() == baseCount + 1);
+        }
+
+        // The Review record keeps every structural action in order.
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(structureTurn.turnId);
+            assert(review.nodeChanges.size() == 4);
+            const QStringList expectedActions = {
+                QStringLiteral("create_node"), QStringLiteral("create_node"),
+                QStringLiteral("move_nodes"), QStringLiteral("delete_nodes")};
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        // One undo returns the whole turn to its exact pre-turn bytes.
+        assert(bridge.endTurn(structureTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(structureTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeStructure);
+        assert(host.document.session().sceneNodeCount() == baseCount);
+    }
+
     bridge.stop();
     assert(!bridge.isRunning());
 

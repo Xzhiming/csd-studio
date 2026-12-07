@@ -81,3 +81,6 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   STALE_NODE / STALE_REVISION、写后撤销与轮次撤销演示。
 - 12-07 补：`rename_node`（写 `Name` 属性，Edit 档位、`expectedRevision` 校验、按轮撤销，
   Review 记录 before/after；同名调用为 no-op 不递增 revision）已完成并补测试。
+- 12-07 续：结构编辑 `create_node`（ctype 白名单）/ `delete_nodes`（禁止根与祖先+后代）/
+  `move_nodes`（禁止移入自身后代）已完成；批量先校验、失败回退，整轮撤销字节级还原，
+  桥接测试覆盖创建、删除、移动、拒绝路径与撤销。
