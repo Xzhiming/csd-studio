@@ -102,6 +102,7 @@ add_executable(CSDStudio
     src/app/panels/WidgetBoxPanel.cpp
     src/app/panels/ResourcePanel.h
     src/app/panels/ResourcePanel.cpp
+    src/app/panels/ResourceTreeModel.h
     src/app/panels/InspectorPanel.h
     src/app/panels/InspectorPanelSupport.h
     src/app/panels/InspectorPanel.cpp
