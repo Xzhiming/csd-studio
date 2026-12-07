@@ -103,8 +103,10 @@ add_executable(CSDStudio
     src/app/panels/ResourcePanel.h
     src/app/panels/ResourcePanel.cpp
     src/app/panels/InspectorPanel.h
+    src/app/panels/InspectorPanelSupport.h
     src/app/panels/InspectorPanel.cpp
     src/app/panels/InspectorPanelSections.cpp
+    src/app/panels/InspectorPanelWidgetSections.cpp
     src/app/panels/OutputPanel.h
     src/app/panels/OutputPanel.cpp
     src/app/panels/TimelinePanel.h
@@ -418,6 +420,7 @@ add_executable(test_inspector_panel
     src/app/controllers/DocumentEditController.cpp
     src/app/panels/InspectorPanel.cpp
     src/app/panels/InspectorPanelSections.cpp
+    src/app/panels/InspectorPanelWidgetSections.cpp
     src/app/Scale9EditorDialog.cpp
     src/app/atlas/AtlasSourceIndex.cpp
     src/app/atlas/PlistFramePickerDialog.cpp

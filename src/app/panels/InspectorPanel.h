@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFormLayout>
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -58,6 +59,43 @@ private:
                             const csdstudio::core::SceneNode& node);
     void buildWidgetSpecificSection(QWidget* container, QVBoxLayout* mainLayout,
                                     const csdstudio::core::SceneNode& node);
+    // Widget-specific sections, one per ctype (InspectorPanelWidgetSections.cpp).
+    void buildSpineSection(QWidget* container, QVBoxLayout* mainLayout,
+                           const csdstudio::core::SceneNode& node);
+    void buildSpriteSection(QWidget* container, QVBoxLayout* mainLayout,
+                            const csdstudio::core::SceneNode& node);
+    void buildButtonSection(QWidget* container, QVBoxLayout* mainLayout,
+                            const csdstudio::core::SceneNode& node);
+    void buildTextSection(QWidget* container, QVBoxLayout* mainLayout,
+                          const csdstudio::core::SceneNode& node);
+    void buildTextBMFontSection(QWidget* container, QVBoxLayout* mainLayout,
+                                const csdstudio::core::SceneNode& node);
+    void buildTextFieldSection(QWidget* container, QVBoxLayout* mainLayout,
+                               const csdstudio::core::SceneNode& node);
+    void buildLoadingBarSection(QWidget* container, QVBoxLayout* mainLayout,
+                                const csdstudio::core::SceneNode& node);
+    void buildCheckBoxSection(QWidget* container, QVBoxLayout* mainLayout,
+                              const csdstudio::core::SceneNode& node);
+    void buildSliderSection(QWidget* container, QVBoxLayout* mainLayout,
+                            const csdstudio::core::SceneNode& node);
+    void buildContainerWidgetSection(QWidget* container, QVBoxLayout* mainLayout,
+                                     const csdstudio::core::SceneNode& node);
+    void buildProjectNodeSection(QWidget* container, QVBoxLayout* mainLayout,
+                                 const csdstudio::core::SceneNode& node);
+    void buildParticleSection(QWidget* container, QVBoxLayout* mainLayout,
+                              const csdstudio::core::SceneNode& node);
+    void buildTextAtlasSection(QWidget* container, QVBoxLayout* mainLayout,
+                               const csdstudio::core::SceneNode& node);
+    // Shared row builders used by the widget-specific sections.
+    void addResourcePickerRow(QFormLayout* form, const std::vector<int>& path,
+                              const QString& label, const std::string& xmlTag,
+                              const csdstudio::core::ResourceSpec& spec,
+                              const QString& fileFilter, QWidget* parent,
+                              bool allowAtlasPicker = false, bool allowClear = false);
+    void addDisplayStateRow(QFormLayout* form, const std::vector<int>& path, QWidget* parent,
+                            bool displayState);
+    void addBlendFuncRows(QFormLayout* form, const std::vector<int>& path, QWidget* parent,
+                          int blendSrc, int blendDst);
     // Adopts the assigned texture's natural size for Sprite / ImageView nodes.
     // Handles both loose images and plist sub-frames (uses the final displayed
     // image, so trimmed/rotated atlas frames resolve to their sourceSize).
