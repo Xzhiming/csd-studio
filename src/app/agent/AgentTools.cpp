@@ -2258,6 +2258,231 @@ void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
         QJsonObject properties = docIdSchema();
         properties.insert(QStringLiteral("nodeId"),
                           stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(QStringLiteral("alpha"),
+                          integerProp(0, 255, 255,
+                                      QStringLiteral("Node opacity 0-255 (attr Alpha).")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_node_alpha"), QStringLiteral("设置节点透明度"),
+            QStringLiteral("Set the node's Alpha attribute. Undoable; same value is a no-op."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("alpha"),
+                          QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            int alpha = 255;
+            if (!readInteger(arguments.value(QStringLiteral("alpha")), 0, 255, &alpha, &error,
+                             QStringLiteral("alpha"))) {
+                return error;
+            }
+
+            core::CsdEditorSession& session = document->session();
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            const QString nodeName = QString::fromStdString(node->name);
+            const int before = static_cast<int>(node->alpha);
+            if (before == alpha) {
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("节点 %1 的 Alpha 已是 %2，无变化。").arg(nodeName).arg(alpha);
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("changed"), false);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(session.revision()));
+                return result;
+            }
+
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            if (!session.setNodeAttr(path, "Alpha", std::to_string(alpha), "Agent Alpha")) {
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("Alpha 写入失败。"));
+            }
+
+            QJsonArray changes;
+            QJsonObject change;
+            change.insert(QStringLiteral("property"), QStringLiteral("alpha"));
+            change.insert(QStringLiteral("before"), before);
+            change.insert(QStringLiteral("after"), alpha);
+            changes.append(change);
+
+            QJsonObject review;
+            review.insert(QStringLiteral("docId"), docId);
+            review.insert(QStringLiteral("nodeId"), nodeId);
+            review.insert(QStringLiteral("nodeName"), nodeName);
+            review.insert(QStringLiteral("action"), QStringLiteral("set_node_alpha"));
+            review.insert(QStringLiteral("changes"), changes);
+            bridge.recordNodeChange(context.turnId, review);
+
+            ToolResult result;
+            result.summary = QStringLiteral("已设置节点 %1 的 Alpha 为 %2。").arg(nodeName).arg(alpha);
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("alpha"), alpha);
+            result.data.insert(QStringLiteral("changed"), true);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
+    {
+        QJsonObject colorProperties;
+        for (const QString& channel : {QStringLiteral("r"), QStringLiteral("g"),
+                                       QStringLiteral("b"), QStringLiteral("a")}) {
+            colorProperties.insert(
+                channel, integerProp(0, 255, 255,
+                                     QStringLiteral("Color channel 0-255.")));
+        }
+        QJsonObject colorSchema = objectSchema(colorProperties, QStringList());
+        colorSchema.insert(QStringLiteral("description"),
+                           QStringLiteral("Partial {r,g,b,a}; absent channels keep the "
+                                          "current color."));
+
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(QStringLiteral("color"), colorSchema);
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("set_node_color"), QStringLiteral("设置节点颜色"),
+            QStringLiteral("Set the node's CColor (partial RGBA). The a channel is "
+                           "CColor.A; the node Alpha attribute is set by set_node_alpha. "
+                           "Undoable; same color is a no-op."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("color"),
+                          QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            core::CsdEditorSession& session = document->session();
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            const QString nodeName = QString::fromStdString(node->name);
+
+            core::ColorRGBA next;
+            if (!readColorPatch(arguments.value(QStringLiteral("color")), node->color, &next,
+                                &error)) {
+                return error;
+            }
+            if (colorsEqual(node->color, next)) {
+                ToolResult result;
+                result.summary =
+                    QStringLiteral("节点 %1 的颜色已是该值，无变化。").arg(nodeName);
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("changed"), false);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(session.revision()));
+                return result;
+            }
+
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            if (!session.setNodeColor(path, "CColor", next, true)) {
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("颜色写入失败。"));
+            }
+
+            QJsonArray changes;
+            QJsonObject change;
+            change.insert(QStringLiteral("property"), QStringLiteral("color"));
+            change.insert(QStringLiteral("before"), colorJson(node->color));
+            change.insert(QStringLiteral("after"), colorJson(next));
+            changes.append(change);
+
+            QJsonObject review;
+            review.insert(QStringLiteral("docId"), docId);
+            review.insert(QStringLiteral("nodeId"), nodeId);
+            review.insert(QStringLiteral("nodeName"), nodeName);
+            review.insert(QStringLiteral("action"), QStringLiteral("set_node_color"));
+            review.insert(QStringLiteral("changes"), changes);
+            bridge.recordNodeChange(context.turnId, review);
+
+            ToolResult result;
+            result.summary = QStringLiteral("已更新节点 %1 的颜色。").arg(nodeName);
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("color"), colorJson(next));
+            result.data.insert(QStringLiteral("changed"), true);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
         QJsonObject propsSchema;
         propsSchema.insert(QStringLiteral("type"), QStringLiteral("object"));
         propsSchema.insert(QStringLiteral("description"),

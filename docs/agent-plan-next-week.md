@@ -94,3 +94,5 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   返回新节点 ID；禁止根与祖先+后代；批量失败回退）已完成并补测试。
 - 12-07 续六：`select_nodes`（设置/清除编辑器多选，非撤销副作用，相同选择 no-op）
   已完成并补测试。
+- 12-07 续七：`set_node_alpha`（Alpha 属性）与 `set_node_color`（CColor 部分 RGBA）
+  已完成并补测试；`a` 通道不等同于节点 Alpha。

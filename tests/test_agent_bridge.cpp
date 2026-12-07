@@ -1712,6 +1712,119 @@ int main(int argc, char** argv) {
         assert(host.document.session().findByName("Title") == nullptr);
     }
 
+    // set_node_alpha / set_node_color: partial writes, no-op detection, undo.
+    {
+        const std::string sourceBeforeColor =
+            host.document.session().xmlDocument().source();
+        const AgentBridge::Turn colorTurn = bridge.beginTurn(Profile::Edit);
+        const QString colorSession = initSession(port, colorTurn.token.toLatin1());
+
+        auto callColor = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, colorTurn.token.toLatin1(), colorSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("alpha"), 128);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callColor(QStringLiteral("set_node_alpha"),
+                                                     arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(host.document.session().nodeAt({0})->alpha == 128);
+
+            const qint64 before = currentRevision();
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject repeated = callColor(QStringLiteral("set_node_alpha"),
+                                                   arguments);
+            assert(repeated.value(QStringLiteral("ok")).toBool());
+            assert(!repeated.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+        }
+
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("alpha"), 300);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callColor(QStringLiteral("set_node_alpha"),
+                                                     arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("INVALID_ARGS"));
+        }
+
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("color"),
+                             QJsonObject{{QStringLiteral("r"), 255},
+                                         {QStringLiteral("g"), 0},
+                                         {QStringLiteral("b"), 0}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callColor(QStringLiteral("set_node_color"),
+                                                     arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const csdstudio::core::SceneNode* node = host.document.session().nodeAt({0});
+            assert(node->color.r == 255);
+            assert(node->color.g == 0);
+            assert(node->color.b == 0);
+            assert(node->color.a == 255); // absent channel keeps the current value
+
+            const qint64 before = currentRevision();
+            arguments.insert(QStringLiteral("expectedRevision"), before);
+            const QJsonObject repeated = callColor(QStringLiteral("set_node_color"),
+                                                   arguments);
+            assert(repeated.value(QStringLiteral("ok")).toBool());
+            assert(!repeated.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(currentRevision() == before);
+
+            // Partial update: only alpha, other channels preserved.
+            QJsonObject alphaOnly;
+            alphaOnly.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            alphaOnly.insert(QStringLiteral("color"),
+                             QJsonObject{{QStringLiteral("a"), 10}});
+            alphaOnly.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject partial = callColor(QStringLiteral("set_node_color"),
+                                                  alphaOnly);
+            assert(partial.value(QStringLiteral("ok")).toBool());
+            node = host.document.session().nodeAt({0});
+            assert(node->color.r == 255);
+            assert(node->color.a == 10);
+        }
+
+        {
+            const AgentBridge::TurnReview review = bridge.turnReview(colorTurn.turnId);
+            const QStringList expectedActions = {
+                QStringLiteral("set_node_alpha"), QStringLiteral("set_node_color"),
+                QStringLiteral("set_node_color")};
+            assert(review.nodeChanges.size() == expectedActions.size());
+            for (int i = 0; i < expectedActions.size(); ++i) {
+                assert(review.nodeChanges.at(i)
+                           .toObject()
+                           .value(QStringLiteral("action"))
+                           .toString() == expectedActions.at(i));
+            }
+        }
+
+        assert(bridge.endTurn(colorTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(colorTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeColor);
+    }
+
     // set_node_resource: slot whitelist, existence/atlas-frame validation, no-op
     // detection, clearing and per-turn undo.
     {

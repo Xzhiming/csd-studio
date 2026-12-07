@@ -549,7 +549,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `undo_turn` 只能撤销本会话中由 Agent 创建的 Turn，且必须先通过 7.2 的前置条件校验；不提供通用 `undo` / `redo`，用户自己的撤销仍走编辑器 UI。
 >
-> `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，避免同一属性存在多条写入路径。
+> `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，`Alpha` 归 `set_node_alpha`，节点 `CColor` 归 `set_node_color`，避免同一属性存在多条写入路径。
 >
 > `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。
 >
@@ -1176,6 +1176,9 @@ AgentEvent {
 > 禁止复制场景根与祖先+后代同批；批量失败回退；返回新节点 ID 列表，便于继续编辑副本）
 > 与 `select_nodes`（修改编辑器选择，非撤销副作用；空数组清除选择；目标文档非活动标签时
 > 仍写入选择但提示画布未切换；相同选择为 no-op）。
+> 常用状态补充 `set_node_alpha`（写 `Alpha` 属性，0-255）与 `set_node_color`（写 `CColor`，
+> 支持部分 RGBA 通道；`a` 通道是 `CColor.A`，节点 `Alpha` 属性用 `set_node_alpha`；
+> 同值为 no-op）。
 > 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，
