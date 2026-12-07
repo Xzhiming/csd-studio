@@ -111,6 +111,10 @@ add_executable(CSDStudio
     src/app/panels/OutputPanel.cpp
     src/app/panels/TimelinePanel.h
     src/app/panels/TimelinePanel.cpp
+    src/app/panels/TimelinePanelSupport.h
+    src/app/panels/TimelinePanelPlayback.cpp
+    src/app/panels/TimelinePanelKeys.cpp
+    src/app/panels/TimelinePanelClips.cpp
     src/app/panels/TimelineTrackView.h
     src/app/panels/TimelineTrackView.cpp
     src/app/agent/AgentTypes.h
