@@ -126,7 +126,10 @@ add_executable(CSDStudio
     src/app/panels/TimelinePanelKeys.cpp
     src/app/panels/TimelinePanelClips.cpp
     src/app/panels/TimelineTrackView.h
+    src/app/panels/TimelineTrackViewSupport.h
     src/app/panels/TimelineTrackView.cpp
+    src/app/panels/TimelineTrackViewPaint.cpp
+    src/app/panels/TimelineTrackViewInput.cpp
     src/app/agent/AgentTypes.h
     src/app/agent/AgentTypes.cpp
     src/app/agent/AgentHost.h
@@ -370,6 +373,8 @@ set_tests_properties(test_resource_panel PROPERTIES
 add_executable(test_timeline_track_view
     tests/test_timeline_track_view.cpp
     src/app/panels/TimelineTrackView.cpp
+    src/app/panels/TimelineTrackViewPaint.cpp
+    src/app/panels/TimelineTrackViewInput.cpp
 )
 target_include_directories(test_timeline_track_view PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
