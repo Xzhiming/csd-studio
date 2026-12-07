@@ -36,7 +36,8 @@ namespace {
 QJsonObject buildHierarchyNode(const core::SceneNode& node,
                                const AgentBridge::NodeIndex& index, int depth,
                                bool includeHidden, int maxNodes, int& count,
-                               bool& truncated) {
+                               bool& truncated, bool sliceChildren = false,
+                               int childOffset = 0, int childLimit = 0) {
     if (maxNodes > 0 && count >= maxNodes) {
         truncated = true;
         return QJsonObject();
@@ -57,13 +58,31 @@ QJsonObject buildHierarchyNode(const core::SceneNode& node,
     object.insert(QStringLiteral("visible"), node.visibleForFrame);
 
     if (depth > 0 && !node.children.empty()) {
-        QJsonArray children;
+        // Pagination only applies to the requested root's immediate children;
+        // deeper levels are complete for the returned slice.
+        std::vector<const core::SceneNode*> visible;
+        visible.reserve(node.children.size());
         for (const auto& child : node.children) {
             if (!child) continue;
             if (!includeHidden && !child->visibleForFrame) continue;
+            visible.push_back(child.get());
+        }
+        size_t begin = 0;
+        size_t end = visible.size();
+        if (sliceChildren) {
+            begin = std::min<size_t>(
+                static_cast<size_t>(std::max(0, childOffset)), visible.size());
+            if (childLimit > 0) {
+                end = std::min(visible.size(),
+                               begin + static_cast<size_t>(childLimit));
+            }
+        }
+
+        QJsonArray children;
+        for (size_t i = begin; i < end; ++i) {
             const QJsonObject childJson =
-                buildHierarchyNode(*child, index, depth - 1, includeHidden, maxNodes, count,
-                                   truncated);
+                buildHierarchyNode(*visible[i], index, depth - 1, includeHidden,
+                                   maxNodes, count, truncated, false, 0, 0);
             if (childJson.isEmpty()) break;
             children.append(childJson);
         }
@@ -242,11 +261,25 @@ QJsonObject AgentBridge::nodeJson(const core::SceneNode& node, const QString& no
 QJsonObject AgentBridge::hierarchyJson(const core::SceneNode& root,
                                        const NodeIndex& index, int depth,
                                        bool includeHidden, int maxNodes,
-                                       int* nodeCount, bool* truncated) const {
+                                       int* nodeCount, bool* truncated,
+                                       int childOffset, int childLimit) const {
+    // offset/limit page through the requested node's immediate children. Levels
+    // below the slice are returned in full (design doc 13.1).
+    const bool paginate = childOffset > 0 || childLimit > 0;
+    int totalChildren = 0;
+    if (paginate) {
+        for (const auto& child : root.children) {
+            if (!child) continue;
+            if (!includeHidden && !child->visibleForFrame) continue;
+            ++totalChildren;
+        }
+    }
+
     int count = 0;
     bool wasTruncated = false;
     const QJsonObject rootJson = buildHierarchyNode(
-        root, index, std::max(0, depth), includeHidden, maxNodes, count, wasTruncated);
+        root, index, std::max(0, depth), includeHidden, maxNodes, count, wasTruncated,
+        paginate, childOffset, childLimit);
 
     if (nodeCount) *nodeCount = count;
     if (truncated) *truncated = wasTruncated;
@@ -255,6 +288,15 @@ QJsonObject AgentBridge::hierarchyJson(const core::SceneNode& root,
     data.insert(QStringLiteral("root"), rootJson);
     data.insert(QStringLiteral("nodeCount"), count);
     data.insert(QStringLiteral("truncated"), wasTruncated);
+    if (paginate) {
+        const int returned = rootJson.value(QStringLiteral("children")).toArray().size();
+        const int clampedOffset = std::clamp(childOffset, 0, totalChildren);
+        data.insert(QStringLiteral("totalChildren"), totalChildren);
+        data.insert(QStringLiteral("childrenOffset"), clampedOffset);
+        data.insert(QStringLiteral("childrenReturned"), returned);
+        data.insert(QStringLiteral("hasMore"),
+                    clampedOffset + returned < totalChildren);
+    }
     return data;
 }
 

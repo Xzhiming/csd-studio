@@ -605,6 +605,82 @@ int main(int argc, char** argv) {
         assert(names == expected);
     }
 
+    // get_hierarchy pagination: offset/limit page a wide level without changing
+    // the unpaginated default shape.
+    {
+        auto callRead = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, turn.token.toLatin1(), sessionId, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        QJsonObject firstPage;
+        firstPage.insert(QStringLiteral("depth"), 1);
+        firstPage.insert(QStringLiteral("offset"), 0);
+        firstPage.insert(QStringLiteral("limit"), 1);
+        const QJsonObject first =
+            callRead(QStringLiteral("get_hierarchy"), firstPage);
+        assert(first.value(QStringLiteral("ok")).toBool());
+        const QJsonObject firstData = first.value(QStringLiteral("data")).toObject();
+        assert(firstData.value(QStringLiteral("totalChildren")).toInt() == 2);
+        assert(firstData.value(QStringLiteral("childrenOffset")).toInt() == 0);
+        assert(firstData.value(QStringLiteral("childrenReturned")).toInt() == 1);
+        assert(firstData.value(QStringLiteral("hasMore")).toBool());
+        const QJsonArray firstChildren = firstData.value(QStringLiteral("root"))
+                                             .toObject()
+                                             .value(QStringLiteral("children"))
+                                             .toArray();
+        assert(firstChildren.size() == 1);
+        assert(firstChildren.at(0).toObject().value(QStringLiteral("name")).toString() ==
+               QStringLiteral("StartButton"));
+
+        QJsonObject secondPage;
+        secondPage.insert(QStringLiteral("depth"), 1);
+        secondPage.insert(QStringLiteral("offset"), 1);
+        secondPage.insert(QStringLiteral("limit"), 1);
+        const QJsonObject second =
+            callRead(QStringLiteral("get_hierarchy"), secondPage);
+        assert(second.value(QStringLiteral("ok")).toBool());
+        const QJsonObject secondData = second.value(QStringLiteral("data")).toObject();
+        assert(secondData.value(QStringLiteral("childrenReturned")).toInt() == 1);
+        assert(!secondData.value(QStringLiteral("hasMore")).toBool());
+        assert(secondData.value(QStringLiteral("root"))
+                   .toObject()
+                   .value(QStringLiteral("children"))
+                   .toArray()
+                   .at(0)
+                   .toObject()
+                   .value(QStringLiteral("name"))
+                   .toString() == QStringLiteral("Plain"));
+
+        // An offset past the end yields an empty children array and a clamped
+        // offset, not an error.
+        QJsonObject pastEnd;
+        pastEnd.insert(QStringLiteral("depth"), 1);
+        pastEnd.insert(QStringLiteral("offset"), 5);
+        const QJsonObject past =
+            callRead(QStringLiteral("get_hierarchy"), pastEnd);
+        assert(past.value(QStringLiteral("ok")).toBool());
+        const QJsonObject pastData = past.value(QStringLiteral("data")).toObject();
+        assert(pastData.value(QStringLiteral("childrenOffset")).toInt() == 2);
+        assert(pastData.value(QStringLiteral("childrenReturned")).toInt() == 0);
+        assert(!pastData.value(QStringLiteral("hasMore")).toBool());
+
+        // No pagination parameters keeps the legacy full tree.
+        QJsonObject legacy;
+        legacy.insert(QStringLiteral("depth"), 1);
+        const QJsonObject legacyResult =
+            callRead(QStringLiteral("get_hierarchy"), legacy);
+        const QJsonObject legacyData =
+            legacyResult.value(QStringLiteral("data")).toObject();
+        assert(!legacyData.contains(QStringLiteral("totalChildren")));
+        assert(legacyData.value(QStringLiteral("root"))
+                   .toObject()
+                   .value(QStringLiteral("children"))
+                   .toArray()
+                   .size() == 2);
+    }
+
     // Built-in skills: index, full text, and hash verification.
     {
         auto callRead = [&](const QString& tool, QJsonObject arguments) {

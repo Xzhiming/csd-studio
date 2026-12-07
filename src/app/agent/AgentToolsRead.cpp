@@ -126,12 +126,22 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                           stringProp(QStringLiteral("Subtree root. Defaults to the document root.")));
         properties.insert(QStringLiteral("depth"),
                           integerProp(0, 8, 2, QStringLiteral("Child depth to include.")));
+        properties.insert(QStringLiteral("offset"),
+                          integerProp(0, 1000000, 0,
+                                      QStringLiteral("Skip this many of rootNodeId's "
+                                                     "immediate children.")));
+        properties.insert(QStringLiteral("limit"),
+                          integerProp(1, 1000, 100,
+                                      QStringLiteral("Page size for rootNodeId's immediate "
+                                                     "children. Only applies when offset or "
+                                                     "limit is provided.")));
         properties.insert(QStringLiteral("includeHidden"),
                           boolProp(false, QStringLiteral("Include nodes with VisibleForFrame=false.")));
         registry.add(
             makeMeta(
                 QStringLiteral("get_hierarchy"), QStringLiteral("读取节点层级"),
-                QStringLiteral("Read the scene hierarchy as a tree of node summaries."),
+                QStringLiteral("Read the scene hierarchy as a tree of node summaries. "
+                               "Pass offset/limit to page a wide level."),
                 {ToolEffect::DocumentRead}, QStringLiteral("node"),
                 objectSchema(properties, QStringList())),
             [&bridge](const QJsonObject& arguments, const ToolContext&) {
@@ -159,6 +169,16 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
 
                 const int depth = std::clamp(
                     arguments.value(QStringLiteral("depth")).toInt(2), 0, 8);
+                const bool paginate = arguments.contains(QStringLiteral("offset")) ||
+                                      arguments.contains(QStringLiteral("limit"));
+                const int childOffset =
+                    paginate ? std::clamp(arguments.value(QStringLiteral("offset")).toInt(0),
+                                          0, 1000000)
+                             : 0;
+                const int childLimit =
+                    paginate ? std::clamp(arguments.value(QStringLiteral("limit")).toInt(100),
+                                          1, 1000)
+                             : 0;
                 const bool includeHidden =
                     arguments.value(QStringLiteral("includeHidden")).toBool(false);
                 const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
@@ -167,7 +187,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 bool truncated = false;
                 QJsonObject data =
                     bridge.hierarchyJson(*root, index, depth, includeHidden, 5000,
-                                         &count, &truncated);
+                                         &count, &truncated, childOffset, childLimit);
                 data.insert(QStringLiteral("docId"), docId);
                 data.insert(QStringLiteral("revision"),
                             static_cast<qint64>(document->session().revision()));

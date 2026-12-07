@@ -482,7 +482,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `get_project_info` | 工程根目录、csdRoot、csbRoot、导出格式、设计分辨率 | 无 |
 | `get_editor_state` | 当前文档、活动标签、选中、dirty、undo/redo、预览设备 | 无 |
 | `get_documents` | 已打开文档列表及 revision | 无 |
-| `get_hierarchy` | 节点树；支持深度、根节点、过滤 | `docId`, `rootNodeId?`, `depth?`, `includeHidden?` |
+| `get_hierarchy` | 节点树；支持深度、根节点、过滤、同级分页 | `docId`, `rootNodeId?`, `depth?`, `offset?`, `limit?`, `includeHidden?` |
 | `get_node` | 单节点完整属性、资源、时间轴摘要 | `nodeId`, `includeAttrs?` |
 | `get_nodes` | 批量读取，减少往返 | `nodeIds[]` |
 | `get_selection` | 当前选择（文档 + 节点） | 无 |

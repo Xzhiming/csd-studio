@@ -118,3 +118,7 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   图集资源、时间轴、导出诊断、预览验证）；`initialize.instructions` 注入索引，
   `list_skills` / `read_skill` 按需读取，正文按 manifest `sha256` 校验，篡改后
   拒绝加载。只读工具现为 18 个。
+- 12-07 续十四（P2 分页）：`get_hierarchy` 新增 `offset` / `limit`，对
+  `rootNodeId` 的直接子节点分页，返回 `totalChildren` / `childrenReturned` /
+  `hasMore`；不传分页参数时保持原有完整树结构。批量读已有 `get_nodes`，批量写
+  已有 `move_nodes` / `delete_nodes` / `duplicate_nodes`。

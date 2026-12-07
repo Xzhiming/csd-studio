@@ -134,9 +134,12 @@ public:
     QJsonObject nodeJson(const core::SceneNode& node, const QString& nodeId,
                          bool includeAll) const;
 
+    // childOffset/childLimit paginate the immediate children of `root` (design
+    // doc 13.1). Pass 0/0 for the legacy unpaginated tree.
     QJsonObject hierarchyJson(const core::SceneNode& root, const NodeIndex& index,
                               int depth, bool includeHidden, int maxNodes,
-                              int* nodeCount, bool* truncated) const;
+                              int* nodeCount, bool* truncated,
+                              int childOffset = 0, int childLimit = 0) const;
 
     QJsonArray selectionJson(EditorDocument& document) const;
 
