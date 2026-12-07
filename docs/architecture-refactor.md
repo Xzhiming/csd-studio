@@ -322,8 +322,11 @@ struct AgentToolContext {
 - 阶段 2（Workspace 与文档生命周期）：完成。`WorkspaceController` 接管文档集合，`DocumentViewState` 承载选择/相机/参考线/锁定，`MainWindow` 拆为节点/资源/工程/导出四个部分类实现。
 - 阶段 3（编辑规则单一来源）：进行中。
   - 已完成：新增 `DocumentEditController`，面板与画布的全部写操作（属性、变换、外观、动画、撤销合并组）统一经此转发；`InspectorPanel` / `TimelinePanel` / `HierarchyPanel` / `SceneViewport` 不再直接调用 `session().set*/remove*`。
+  - 已完成（规则单一来源）：`core/scene/NodePropertySchema` 统一 ctype 能力、资源槽位与 `set_node_props` 白名单；Inspector 的尺寸/Scale9 判断、Agent 的 ctype/槽位/属性校验都改为查询 schema。
+  - 已完成（Service 层）：`NodeEditService` 负责节点属性/变换/外观/资源写入（strict 模式校验槽位），`AnimationEditService` 负责动画写入；`DocumentEditController` 变为两个服务的组合入口，公开 API 不变。
   - 已完成（可读性拆分）：`InspectorPanel` 3280 → 385 行，按属性分区拆到 `InspectorPanelSections.cpp`，控件专属特性再按 ctype 拆到 `InspectorPanelWidgetSections.cpp`；`TimelinePanel` 1812 → 621 行，按播放/关键帧/片段拆成三个部分类实现；`ResourceTreeModel` 从 `ResourcePanel.cpp` 抽到独立头文件。
-  - 待办：抽取 `NodePropertySchema` 与 `NodeEditService` / `ResourceService` / `AnimationService`，让面板与 Agent 工具共用同一校验与字节变更路径；补充表驱动测试。
+  - 已完成（测试）：新增 `test_node_property_schema`（表驱动覆盖能力/槽位/白名单）与 `test_node_edit_service`（strict 槽位、属性写入、控制器转发）；全量 25 个测试通过。
+  - 剩余：`NodeEditService` 目前仍是 session 的领域封装，尚未把面板与 Agent 对同一属性的写入路径完全收拢为同一函数；`ResourcePanel.cpp` 面板交互、`TimelineTrackView`、`SceneModel.cpp` 仍是下一批可拆对象。
 
 当前主要文件规模（阶段 1–3 完成后）：
 
@@ -335,4 +338,7 @@ struct AgentToolContext {
 | `src/app/panels/TimelinePanel*.cpp` | 621 + 273 + 832 + 171 | 骨架 / 播放 / 关键帧 / 片段 |
 | `src/app/agent/AgentTools*.cpp` | 18（聚合）+ 各域 286–985 | 按工具域拆分 |
 | `src/app/viewport/SceneViewport*.cpp` | 137（骨架）+ 434/1048/974/196 | 相机 / 渲染 / 交互 / 对齐 |
-| `src/app/controllers/DocumentEditController.cpp` | 约 280 | 视图写入的唯一入口 |
+| `src/app/controllers/DocumentEditController.cpp` | 216 | 两个编辑服务的组合入口 |
+| `src/app/services/NodeEditService.cpp` | 139 | 节点属性/变换/外观/资源写入 |
+| `src/app/services/AnimationEditService.cpp` | 118 | 动画写入 |
+| `src/core/scene/NodePropertySchema.cpp` | 200 | ctype 能力、槽位、属性白名单 |
