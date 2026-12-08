@@ -574,13 +574,28 @@ void BuiltinAgent::connectTransport() {
 
 bool BuiltinAgent::start(const QString& turnId, Profile profile,
                          const QString& prompt, QString* errorOut) {
+    return start(turnId, profile, prompt, QVector<PromptImage>(), errorOut);
+}
+
+bool BuiltinAgent::start(const QString& turnId, Profile profile,
+                         const QString& prompt,
+                         const QVector<PromptImage>& images, QString* errorOut) {
     auto failStart = [&](const QString& message) {
         if (errorOut) *errorOut = message;
         return false;
     };
     if (running_) return failStart(QStringLiteral("内置 Agent 已在运行。"));
     if (turnId.isEmpty()) return failStart(QStringLiteral("缺少有效的轮次。"));
-    if (prompt.trimmed().isEmpty()) return failStart(QStringLiteral("请输入要发送给 Agent 的内容。"));
+    bool hasImage = false;
+    for (const PromptImage& image : images) {
+        if (!image.data.isEmpty()) {
+            hasImage = true;
+            break;
+        }
+    }
+    if (prompt.trimmed().isEmpty() && !hasImage) {
+        return failStart(QStringLiteral("请输入要发送给 Agent 的内容。"));
+    }
     if (apiKey_.isEmpty()) apiKey_ = apiKeyFromEnvironment();
     if (apiKey_.isEmpty()) {
         return failStart(QStringLiteral(
@@ -595,12 +610,43 @@ bool BuiltinAgent::start(const QString& turnId, Profile profile,
     // successfully completed history. A previous failed/cancelled turn was
     // already discarded, so this copy is always a valid request shape.
     messages_ = history_;
-    QJsonObject textItem;
-    textItem.insert(QStringLiteral("type"), QStringLiteral("text"));
-    textItem.insert(QStringLiteral("text"), prompt);
+    // Images go before the text: the API sees the picture first and the
+    // instruction reads as a request about it.
+    QJsonArray userContent;
+    for (const PromptImage& image : images) {
+        if (image.data.isEmpty()) continue;
+        if (image.data.size() > kMaxInlineImageBytes) {
+            QJsonObject note;
+            note.insert(QStringLiteral("type"), QStringLiteral("text"));
+            note.insert(QStringLiteral("text"),
+                        QStringLiteral("（图片附件「%1」过大，已省略 %2 字节）")
+                            .arg(image.name.isEmpty() ? QStringLiteral("未命名图片")
+                                                      : image.name,
+                                 QString::number(image.data.size())));
+            userContent.append(note);
+            continue;
+        }
+        QJsonObject source;
+        source.insert(QStringLiteral("type"), QStringLiteral("base64"));
+        source.insert(QStringLiteral("media_type"),
+                      image.mimeType.isEmpty() ? QStringLiteral("image/png")
+                                               : image.mimeType);
+        source.insert(QStringLiteral("data"),
+                      QString::fromLatin1(image.data.toBase64()));
+        QJsonObject imageItem;
+        imageItem.insert(QStringLiteral("type"), QStringLiteral("image"));
+        imageItem.insert(QStringLiteral("source"), source);
+        userContent.append(imageItem);
+    }
+    if (!prompt.trimmed().isEmpty()) {
+        QJsonObject textItem;
+        textItem.insert(QStringLiteral("type"), QStringLiteral("text"));
+        textItem.insert(QStringLiteral("text"), prompt);
+        userContent.append(textItem);
+    }
     QJsonObject userMessage;
     userMessage.insert(QStringLiteral("role"), QStringLiteral("user"));
-    userMessage.insert(QStringLiteral("content"), QJsonArray{textItem});
+    userMessage.insert(QStringLiteral("content"), userContent);
     messages_.append(userMessage);
 
     rounds_ = 0;
@@ -729,17 +775,17 @@ void BuiltinAgent::sendRequest(bool isRetry) {
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
 
     // Hard body ceiling: the API rejects oversized requests outright. Drop the
-    // oldest remaining screenshots one at a time (they are the bulk of the
-    // bytes), then fail clearly if text alone still does not fit.
+    // oldest remaining images one at a time (they are the bulk of the bytes),
+    // then fail clearly if text alone still does not fit.
     if (maxRequestBytes_ > 0 && payload.size() > maxRequestBytes_) {
         const QString note =
-            QStringLiteral("（截图已省略：请求体超过大小上限）");
+            QStringLiteral("（图片已省略：请求体超过大小上限）");
         int removed = 0;
         while (payload.size() > maxRequestBytes_) {
             if (pruneFirstImage(messages_, note) == 0) {
                 fail(Error::RequestTooLarge,
                      QStringLiteral("请求体约 %1 MB，超过 %2 MB 上限，"
-                                    "已无截图可省略。请缩短提示或重新开始会话。")
+                                    "已无图片可省略。请缩短提示或重新开始会话。")
                          .arg(payload.size() / (1024.0 * 1024.0), 0, 'f', 1)
                          .arg(maxRequestBytes_ / (1024.0 * 1024.0), 0, 'f', 1));
                 return;
@@ -1207,7 +1253,7 @@ void BuiltinAgent::pruneEarlierTurnImages() {
     if (starts.size() <= 1) return; // only the turn being sent
     const int currentStart = starts.last();
     const QString note =
-        QStringLiteral("（较早轮次的截图已省略以控制请求体积）");
+        QStringLiteral("（较早轮次的图片已省略以控制请求体积）");
 
     int removed = 0;
     for (int i = 0; i < currentStart; ++i) {

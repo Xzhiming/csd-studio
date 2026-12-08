@@ -1,19 +1,25 @@
 #include "app/agent/AgentSessionDialog.h"
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
@@ -108,6 +114,41 @@ QString formatJsonValue(const QJsonValue& value) {
 constexpr int kRoleDocId = Qt::UserRole;
 constexpr int kRoleNodeId = Qt::UserRole + 1;
 
+// Prompt attachments mirror the agent's per-image ceiling. Scaling here keeps
+// design mock-ups well under it, so a turn rarely has to drop an image.
+constexpr int kMaxPromptImages = 4;
+constexpr int kMaxPromptImageBytes = 3 * 1024 * 1024;
+constexpr int kMaxPromptImageEdge = 2000;
+
+// Re-encodes an image for the Messages API: bounded edge length, PNG when the
+// image has transparency (JPEG otherwise), and progressively smaller attempts
+// until the bytes fit the per-image ceiling. Returns empty on failure.
+QByteArray encodePromptImage(const QImage& source, QString* mimeOut) {
+    if (source.isNull()) return {};
+    QImage image = source;
+    if (image.width() > kMaxPromptImageEdge || image.height() > kMaxPromptImageEdge) {
+        image = image.scaled(kMaxPromptImageEdge, kMaxPromptImageEdge,
+                             Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    const bool hasAlpha = image.hasAlphaChannel();
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        if (hasAlpha) {
+            image.save(&buffer, "PNG");
+            *mimeOut = QStringLiteral("image/png");
+        } else {
+            image.save(&buffer, "JPEG", 85);
+            *mimeOut = QStringLiteral("image/jpeg");
+        }
+        if (!bytes.isEmpty() && bytes.size() <= kMaxPromptImageBytes) return bytes;
+        image = image.scaled(image.width() * 3 / 4, image.height() * 3 / 4,
+                             Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return {};
+}
+
 } // namespace
 
 AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
@@ -199,6 +240,37 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     promptEdit_->setPlaceholderText(
         QStringLiteral("输入本轮要交给 Agent 的指令"));
     layout->addWidget(promptEdit_);
+
+    // Prompt image attachments: screenshots of the scene still come from the
+    // capture_viewport tool; these are user-supplied references (mock-ups).
+    auto* attachmentRow = new QHBoxLayout();
+    addImageButton_ = new QPushButton(QStringLiteral("添加图片…"), this);
+    pasteImageButton_ = new QPushButton(QStringLiteral("粘贴图片"), this);
+    clearImagesButton_ = new QPushButton(QStringLiteral("清除图片"), this);
+    attachmentsLabel_ = new QLabel(this);
+    attachmentsLabel_->setWordWrap(true);
+    attachmentsLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    const QString attachmentHint =
+        QStringLiteral("图片作为本轮 user 消息的 image block 上传（仅内置 Agent）；"
+                       "最多 4 张，单张压缩后不超过 3 MB。");
+    addImageButton_->setToolTip(attachmentHint);
+    pasteImageButton_->setToolTip(
+        QStringLiteral("从剪贴板读取图片；也可以直接在指令框里按 Cmd/Ctrl+V。"));
+    clearImagesButton_->setToolTip(QStringLiteral("移除所有未发送的图片附件。"));
+    attachmentsLabel_->setToolTip(attachmentHint);
+    attachmentRow->addWidget(addImageButton_);
+    attachmentRow->addWidget(pasteImageButton_);
+    attachmentRow->addWidget(clearImagesButton_);
+    attachmentRow->addWidget(attachmentsLabel_, 1);
+    layout->addLayout(attachmentRow);
+    promptEdit_->installEventFilter(this);
+    connect(addImageButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::chooseImageAttachments);
+    connect(pasteImageButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::pasteImageAttachment);
+    connect(clearImagesButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::clearImageAttachments);
+    refreshAttachmentUi();
 
     commandLabel_ = new QLabel(this);
     commandLabel_->setWordWrap(true);
@@ -463,13 +535,13 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     connect(builtin_, &BuiltinAgent::imagesPruned, this,
             [this](int removedImages) {
                 const QString line =
-                    QStringLiteral("[%1] 为控制请求体积，省略了 %2 张截图。")
+                    QStringLiteral("[%1] 为控制请求体积，省略了 %2 张图片。")
                         .arg(timestamp())
                         .arg(removedImages);
                 appendLog(line);
                 if (conversationView_)
                     conversationView_->addSystemLine(
-                        QStringLiteral("截图省略 · %1 张（仅保留本轮截图）")
+                        QStringLiteral("图片省略 · %1 张（仅保留本轮图片）")
                             .arg(removedImages));
             });
     connect(builtin_, &BuiltinAgent::retryScheduled, this,
@@ -598,29 +670,46 @@ void AgentSessionDialog::startAgent() {
     if (turnId_.isEmpty()) return;
 
     const QString prompt = promptEdit_->text().trimmed();
-    if (prompt.isEmpty()) {
+    const bool builtin = builtinMode();
+    // An image-only prompt is valid for the built-in runtime (e.g. "what is
+    // wrong with this mock-up?" is implied by the image); the CLI needs text.
+    if (prompt.isEmpty() && (!builtin || promptImages_.isEmpty())) {
         appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
                       .arg(timestamp()));
         return;
     }
-
-    if (conversationView_) {
-        conversationView_->addUserMessage(prompt);
+    if (!builtin && !promptImages_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 图片附件仅内置 Agent 支持，本轮忽略 %2 张。")
+                      .arg(timestamp())
+                      .arg(static_cast<int>(promptImages_.size())));
     }
 
-    if (builtinMode()) {
+    if (conversationView_) {
+        QString shown = prompt;
+        if (builtin && !promptImages_.isEmpty()) {
+            shown += QStringLiteral("（附图 %1 张）")
+                         .arg(static_cast<int>(promptImages_.size()));
+        }
+        conversationView_->addUserMessage(shown);
+    }
+
+    if (builtin) {
         if (!builtin_) return;
         if (apiKeyEdit_) builtin_->setApiKey(apiKeyEdit_->text().trimmed());
         if (modelEdit_) builtin_->setModel(modelEdit_->text().trimmed());
         appendLog(QStringLiteral("[%1] 正在调用内置 Agent（%2）…")
                       .arg(timestamp(), builtin_->model()));
         QString error;
-        const bool started =
-            builtin_->start(turnId_, selectedProfile(), prompt, &error);
+        const bool started = builtin_->start(turnId_, selectedProfile(), prompt,
+                                             promptImages_, &error);
         turnConsumed_ = true;
         if (!started) {
             reportAgentError(error.isEmpty() ? QStringLiteral("内置 Agent 启动失败。")
                                              : error);
+        } else if (!promptImages_.isEmpty()) {
+            // The turn owns these images now; the next prompt starts blank.
+            promptImages_.clear();
+            refreshAttachmentUi();
         }
         updateUi();
         return;
@@ -648,7 +737,7 @@ void AgentSessionDialog::startAgent() {
 void AgentSessionDialog::restartAgent() {
     // Without a prompt the relaunch would fail after the transcript was already
     // cleared, leaving an empty conversation tab. Keep the current transcript.
-    if (promptEdit_->text().trimmed().isEmpty()) {
+    if (promptEdit_->text().trimmed().isEmpty() && promptImages_.isEmpty()) {
         appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
                       .arg(timestamp()));
         return;
@@ -696,6 +785,9 @@ void AgentSessionDialog::stopSession() {
     // over. (The model-side history is internal, not the visible transcript.)
     if (builtin_) builtin_->resetConversation();
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
+    // Un-sent attachments belonged to the session that just ended.
+    promptImages_.clear();
+    refreshAttachmentUi();
     if (!bridge_) return;
 
     if (contextTimer_) contextTimer_->stop();
@@ -786,11 +878,129 @@ void AgentSessionDialog::updateUi() {
         commandLabel_->setText(
             QStringLiteral("启动后这里会显示可复制的兜底命令。"));
     }
+    refreshAttachmentUi();
 }
 
 void AgentSessionDialog::copyFallbackCommand() {
     if (fallbackCommand_.isEmpty()) return;
     QGuiApplication::clipboard()->setText(fallbackCommand_);
+}
+
+bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == promptEdit_ && event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        const Qt::KeyboardModifiers modifiers = keyEvent->modifiers();
+        const bool pasteKey =
+            keyEvent->key() == Qt::Key_V &&
+            (modifiers.testFlag(Qt::ControlModifier) ||
+             modifiers.testFlag(Qt::MetaModifier));
+        if (pasteKey && builtinMode()) {
+            const QMimeData* mime = QGuiApplication::clipboard()->mimeData();
+            if (mime && mime->hasImage()) {
+                const QImage image = qvariant_cast<QImage>(mime->imageData());
+                if (!image.isNull()) {
+                    addImageAttachment(image, QStringLiteral("剪贴板图片"));
+                    // Swallow the paste: a screenshot's imageData() has no file
+                    // path, and QLineEdit would otherwise insert a broken URL.
+                    return true;
+                }
+            }
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+void AgentSessionDialog::chooseImageAttachments() {
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("添加图片附件"), QString(),
+        QStringLiteral("图片 (*.png *.jpg *.jpeg *.webp *.bmp);;所有文件 (*)"));
+    for (const QString& path : paths) {
+        addImageAttachment(QImage(path), QFileInfo(path).fileName());
+    }
+}
+
+void AgentSessionDialog::pasteImageAttachment() {
+    const QMimeData* mime = QGuiApplication::clipboard()->mimeData();
+    if (!mime || !mime->hasImage()) {
+        appendLog(QStringLiteral("[%1] 剪贴板里没有图片。").arg(timestamp()));
+        return;
+    }
+    addImageAttachment(qvariant_cast<QImage>(mime->imageData()),
+                       QStringLiteral("剪贴板图片"));
+}
+
+void AgentSessionDialog::addImageAttachment(const QImage& image,
+                                            const QString& name) {
+    // Guard the paste path: the buttons are disabled, but Cmd/Ctrl+V bypasses
+    // them while a turn runs or in CLI mode.
+    if (!builtinMode()) {
+        appendLog(QStringLiteral("[%1] 图片附件仅内置 Agent 支持。").arg(timestamp()));
+        return;
+    }
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 运行中，结束后再添加图片。").arg(timestamp()));
+        return;
+    }
+    if (image.isNull()) {
+        appendLog(QStringLiteral("[%1] 无法读取图片「%2」。").arg(timestamp(), name));
+        return;
+    }
+    if (promptImages_.size() >= kMaxPromptImages) {
+        appendLog(QStringLiteral("[%1] 最多附加 %2 张图片。")
+                      .arg(timestamp())
+                      .arg(kMaxPromptImages));
+        return;
+    }
+    QString mimeType;
+    const QByteArray data = encodePromptImage(image, &mimeType);
+    if (data.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 图片「%2」无法编码或压缩后仍超过单张上限，未添加。")
+                      .arg(timestamp(), name));
+        return;
+    }
+    BuiltinAgent::PromptImage attachment;
+    attachment.data = data;
+    attachment.mimeType = mimeType;
+    attachment.name = name.isEmpty() ? QStringLiteral("图片") : name;
+    promptImages_.append(attachment);
+    refreshAttachmentUi();
+    appendLog(QStringLiteral("[%1] 已附加图片「%2」（%3 KB，%4）。")
+                  .arg(timestamp(), attachment.name)
+                  .arg(static_cast<qint64>(data.size()) / 1024)
+                  .arg(mimeType));
+}
+
+void AgentSessionDialog::clearImageAttachments() {
+    if (promptImages_.isEmpty()) return;
+    promptImages_.clear();
+    refreshAttachmentUi();
+}
+
+void AgentSessionDialog::refreshAttachmentUi() {
+    if (!attachmentsLabel_) return;
+    // Attachments are only meaningful for the in-process runtime; the CLI gets
+    // a text prompt and nothing else.
+    const bool canAttach = builtinMode() && !agentRunning();
+    if (addImageButton_) addImageButton_->setEnabled(canAttach);
+    if (pasteImageButton_) pasteImageButton_->setEnabled(canAttach);
+    if (clearImagesButton_) {
+        clearImagesButton_->setEnabled(canAttach && !promptImages_.isEmpty());
+    }
+    if (promptImages_.isEmpty()) {
+        attachmentsLabel_->setText(
+            builtinMode()
+                ? QStringLiteral("图片附件：无（最多 %1 张）").arg(kMaxPromptImages)
+                : QStringLiteral("图片附件：无（仅内置 Agent 支持）"));
+        return;
+    }
+    QStringList names;
+    for (const BuiltinAgent::PromptImage& image : promptImages_) {
+        names.append(image.name);
+    }
+    attachmentsLabel_->setText(
+        QStringLiteral("图片附件 %1 张：%2")
+            .arg(static_cast<int>(promptImages_.size()))
+            .arg(names.join(QStringLiteral("、"))));
 }
 
 bool AgentSessionDialog::builtinMode() const {

@@ -737,7 +737,7 @@ void testOldTurnScreenshotsPruned() {
     assert(seen.prunedImages == 1);
     assert(QString::fromUtf8(QJsonDocument(transport.bodies.last())
                                  .toJson(QJsonDocument::Compact))
-               .contains(QStringLiteral("较早轮次的截图已省略")));
+               .contains(QStringLiteral("较早轮次的图片已省略")));
     agent.cancel();
 }
 
@@ -1146,6 +1146,104 @@ void testPromptCachingCanBeDisabled() {
     agent.cancel();
 }
 
+void testPromptImageAttachment() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    Signals seen;
+    connectAll(agent, seen);
+
+    const QByteArray imageBytes("fake-png-bytes");
+    BuiltinAgent::PromptImage image;
+    image.data = imageBytes;
+    image.mimeType = QStringLiteral("image/png");
+    image.name = QStringLiteral("mock.png");
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_i1"), Profile::Read,
+                       QStringLiteral("describe"), QVector<BuiltinAgent::PromptImage>{image},
+                       &error));
+    QJsonArray content = transport.bodies.first()
+                             .value(QStringLiteral("messages"))
+                             .toArray()
+                             .at(0)
+                             .toObject()
+                             .value(QStringLiteral("content"))
+                             .toArray();
+    // Images come first, then the instruction.
+    assert(content.size() == 2);
+    const QJsonObject imageBlock = content.at(0).toObject();
+    assert(imageBlock.value(QStringLiteral("type")).toString() ==
+           QStringLiteral("image"));
+    assert(imageBlock.value(QStringLiteral("source"))
+               .toObject()
+               .value(QStringLiteral("media_type"))
+               .toString() == QStringLiteral("image/png"));
+    assert(imageBlock.value(QStringLiteral("source"))
+               .toObject()
+               .value(QStringLiteral("data"))
+               .toString() == QString::fromLatin1(imageBytes.toBase64()));
+    assert(content.at(1).toObject().value(QStringLiteral("type")).toString() ==
+           QStringLiteral("text"));
+
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("ok")));
+    assert(seen.finishedOk);
+
+    // An image-only prompt is valid; the previous turn's image is not resent.
+    assert(agent.start(QStringLiteral("turn_i2"), Profile::Read, QString(),
+                       QVector<BuiltinAgent::PromptImage>{image}, &error));
+    const QJsonArray messages = transport.bodies.last()
+                                    .value(QStringLiteral("messages"))
+                                    .toArray();
+    const QJsonArray current = messages.last()
+                                   .toObject()
+                                   .value(QStringLiteral("content"))
+                                   .toArray();
+    assert(current.size() == 1);
+    assert(current.at(0).toObject().value(QStringLiteral("type")).toString() ==
+           QStringLiteral("image"));
+    for (const QJsonValue& block :
+         messages.at(0).toObject().value(QStringLiteral("content")).toArray()) {
+        assert(block.toObject().value(QStringLiteral("type")).toString() !=
+               QStringLiteral("image"));
+    }
+    agent.cancel();
+}
+
+void testOversizedPromptImageAttached() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    Signals seen;
+    connectAll(agent, seen);
+
+    BuiltinAgent::PromptImage huge;
+    huge.data = QByteArray(4 * 1024 * 1024, 'x'); // above the 3 MiB ceiling
+    huge.mimeType = QStringLiteral("image/png");
+    huge.name = QStringLiteral("huge.png");
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_i3"), Profile::Read,
+                       QStringLiteral("hi"), QVector<BuiltinAgent::PromptImage>{huge},
+                       &error));
+    const QJsonArray content = transport.bodies.first()
+                                   .value(QStringLiteral("messages"))
+                                   .toArray()
+                                   .at(0)
+                                   .toObject()
+                                   .value(QStringLiteral("content"))
+                                   .toArray();
+    assert(content.size() == 2);
+    const QString note = content.at(0).toObject().value(QStringLiteral("text")).toString();
+    assert(content.at(0).toObject().value(QStringLiteral("type")).toString() ==
+           QStringLiteral("text"));
+    assert(note.contains(QStringLiteral("过大")));
+    assert(note.contains(QStringLiteral("huge.png")));
+    agent.cancel();
+}
+
 void testBufferedNonStreamResponse() {
     FakeTransport transport;
     BuiltinAgent agent;
@@ -1226,6 +1324,8 @@ int main(int argc, char** argv) {
     testDoesNotRetryStreamInvalidRequest();
     testCachePolicyFallback();
     testPromptCachingCanBeDisabled();
+    testPromptImageAttachment();
+    testOversizedPromptImageAttached();
     testBufferedNonStreamResponse();
     testMissingApiKey();
     std::cout << "test_builtin_agent passed\n";

@@ -191,3 +191,7 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   重试；400 且报错指向缓存策略时自动关闭 prompt caching 并立即重试一次，本会话保持
   关闭且不消耗重试预算。会话页新增对应日志与系统行。`test_builtin_agent` 已补网络
   错误重试、`Retry-After`、逐请求预算、失败请求用量、流式错误事件与缓存回退覆盖。
+- 12-08 续三十一（P3 图片附件）：会话页支持添加/粘贴图片作为本轮指令附件（最多 4 张，
+  最长边 2000px、单张压缩后 ≤3 MB），图片先于文本放入 user 消息，仅当前轮保留；
+  CLI 模式禁用并忽略。`BuiltinAgent::start` 新增带 `PromptImage` 的重载，编码留在 UI
+  层以保持运行时只依赖 Core/Network。`test_builtin_agent` 已补相应用例。

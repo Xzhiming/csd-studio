@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QVector>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -118,6 +119,16 @@ public:
                                                  const QJsonObject& arguments,
                                                  QString* callIdOut)>;
 
+    // An image the user attached to one prompt (e.g. a design mock-up). The
+    // caller supplies encoded bytes because scaling/compression needs image
+    // codecs, which this runtime deliberately does not depend on.
+    struct PromptImage {
+        QByteArray data;
+        QString mimeType;
+        // Kept for local messages only; never sent to the API.
+        QString name;
+    };
+
     static QString errorName(Error error);
     // ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN) from the environment; empty if unset.
     static QString apiKeyFromEnvironment();
@@ -183,6 +194,10 @@ public:
     // errorOccurred() followed by turnFinished(false, ...).
     bool start(const QString& turnId, Profile profile, const QString& prompt,
                QString* errorOut = nullptr);
+    // Same as above, with images attached to this turn's user message. Only the
+    // current turn keeps them: later turns send text notes in their place.
+    bool start(const QString& turnId, Profile profile, const QString& prompt,
+               const QVector<PromptImage>& images, QString* errorOut = nullptr);
     void cancel();
 
 signals:

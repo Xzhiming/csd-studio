@@ -8,6 +8,8 @@
 #include "app/agent/BuiltinAgent.h"
 
 class QComboBox;
+class QEvent;
+class QImage;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -44,6 +46,9 @@ protected:
     void showEvent(QShowEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void reject() override;
+    // Cmd/Ctrl+V over the prompt box attaches a clipboard image instead of
+    // pasting the image's file path (which QLineEdit would do).
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void startSession();
@@ -57,6 +62,14 @@ private:
     void refreshContext();
     void copyFallbackCommand();
     void appendLog(const QString& text);
+
+    // Prompt image attachments (built-in runtime only). Images are scaled and
+    // re-encoded here, so the agent runtime receives bytes ready for base64.
+    void chooseImageAttachments();
+    void pasteImageAttachment();
+    void addImageAttachment(const QImage& image, const QString& name);
+    void clearImageAttachments();
+    void refreshAttachmentUi();
 
     // Both runtimes (Claude Code CLI and the in-process Messages API runner) feed
     // the transcript and Review through these shared handlers.
@@ -118,6 +131,11 @@ private:
     QLineEdit* tokenEdit_ = nullptr;
     QLineEdit* configEdit_ = nullptr;
     QLineEdit* promptEdit_ = nullptr;
+    QLabel* attachmentsLabel_ = nullptr;
+    QPushButton* addImageButton_ = nullptr;
+    QPushButton* pasteImageButton_ = nullptr;
+    QPushButton* clearImagesButton_ = nullptr;
+    QVector<BuiltinAgent::PromptImage> promptImages_;
     QLabel* commandLabel_ = nullptr;
     QPlainTextEdit* contextView_ = nullptr;
     QPlainTextEdit* logView_ = nullptr;
