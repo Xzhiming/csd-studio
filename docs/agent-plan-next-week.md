@@ -301,3 +301,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   资源缓存、刷新资源面板并重载编辑器。新增 `csd-atlas-packing` Skill，manifest
   revision 4；`csd-design-to-ui` revision 3 指向合图流程。`test_agent_bridge` 覆盖
   新建、重打包、读回帧、overwrite=false、越界与缺图。
+- 12-08 续四十九（P3 新建文档）：新增 `create_document`（`DocumentOpen` +
+  `DocumentSave`，可编辑档位起）：`MainWindow::createAgentDocument` 用
+  `core::makeCsdTemplate` 生成 scene/layer/node 文档，路径必须在 csdRoot 内、父目录
+  存在，已存在返回 `CONFLICT` 不覆盖；默认打开并返回 docId，打开失败删除刚写文件。
+  `csd-design-to-ui` 升 revision 4，写明没有合适文档时先新建 scene；设计图一键模板
+  同步提示。`test_agent_bridge` 覆盖新建、open 开关、重复路径、非法 kind 与缺参。
+  另外「按设计图生成 UI」按钮移出内置表单：CLI 模式弹窗输入工程内图片路径，模板
+  指导 get_resources + read_asset_image 查看后再搭建，不再只有内置模式可用。

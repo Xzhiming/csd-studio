@@ -340,6 +340,31 @@ public:
         return authorAtlas(paths, request);
     }
 
+    bool createDocument(const QString& filePath, const QString& kind, bool openAfter,
+                        QString* docIdOut, QString* errorOut,
+                        QString* errorCodeOut) override {
+        lastCreateFilePath = filePath;
+        lastCreateKind = kind;
+        lastCreateOpen = openAfter;
+        QString relative = filePath;
+        if (QDir::isAbsolutePath(relative)) {
+            relative = QDir(csdRoot_).relativeFilePath(relative);
+        }
+        const QString target = QDir(csdRoot_).filePath(relative);
+        if (QFileInfo::exists(target)) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("CONFLICT");
+            if (errorOut) *errorOut = QStringLiteral("文件已存在：%1").arg(filePath);
+            return false;
+        }
+        if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("INTERNAL");
+            return false;
+        }
+        writeFile(target, QByteArray(kCsdFixture));
+        if (docIdOut) *docIdOut = QStringLiteral("doc_created");
+        return true;
+    }
+
     EditorDocument document;
     bool lastCaptureIncludeOverlay = true;
     QString lastAlignRelativeTo;
@@ -360,6 +385,9 @@ public:
     QString lastExportFormat;
     bool lastExportSaveFirst = false;
     QString lastExportOutDir;
+    QString lastCreateFilePath;
+    QString lastCreateKind;
+    bool lastCreateOpen = false;
 
 private:
     QString projectRoot_;
@@ -965,6 +993,12 @@ int main(int argc, char** argv) {
             const QString fallback = designToUiPromptTemplate(QString(), 1);
             assert(fallback.contains(QStringLiteral("当前活动文档")));
             assert(!fallback.contains(QStringLiteral("doc_7")));
+            // CLI mode has no attachments: the template points at a project image
+            // that read_asset_image can open.
+            const QString cliTemplate = designToUiPromptTemplate(
+                QStringLiteral("doc_7"), 0, QStringLiteral("images/design.png"));
+            assert(cliTemplate.contains(QStringLiteral("read_asset_image")));
+            assert(cliTemplate.contains(QStringLiteral("images/design.png")));
         }
 
         QJsonObject filter;
@@ -1708,6 +1742,7 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("set_timeline_frame")));
         assert(names.contains(QStringLiteral("play_timeline")));
         assert(names.contains(QStringLiteral("pack_atlas")));
+        assert(names.contains(QStringLiteral("create_document")));
         assert(!names.contains(QStringLiteral("export_document")));
         assert(sawTransform);
     }
@@ -1834,6 +1869,64 @@ int main(int argc, char** argv) {
                QStringLiteral("INVALID_ARGS"));
         assert(!QFile::exists(csdRoot + QStringLiteral("/ui/atlas/side.csi")));
         assert(!QFile::exists(csdRoot + QStringLiteral("/ui/atlas/type.csi")));
+    }
+
+    // ---- New document: template write + open ------------------------------
+    {
+        auto callDoc = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, editTurn.token.toLatin1(), editSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto errorCode = [](const QJsonObject& result) {
+            return result.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        QJsonObject create;
+        create.insert(QStringLiteral("filePath"), QStringLiteral("ui/NewScene.csd"));
+        create.insert(QStringLiteral("kind"), QStringLiteral("scene"));
+        const QJsonObject created =
+            callDoc(QStringLiteral("create_document"), create);
+        assert(created.value(QStringLiteral("ok")).toBool());
+        const QJsonObject data = created.value(QStringLiteral("data")).toObject();
+        assert(data.value(QStringLiteral("docId")).toString() ==
+               QStringLiteral("doc_created"));
+        assert(data.value(QStringLiteral("filePath")).toString() ==
+               QStringLiteral("ui/NewScene.csd"));
+        assert(data.value(QStringLiteral("kind")).toString() == QStringLiteral("scene"));
+        assert(data.value(QStringLiteral("opened")).toBool());
+        assert(host.lastCreateFilePath == QStringLiteral("ui/NewScene.csd"));
+        assert(host.lastCreateKind == QStringLiteral("scene"));
+        assert(host.lastCreateOpen);
+        assert(QFile::exists(csdRoot + QStringLiteral("/ui/NewScene.csd")));
+
+        // Existing files are never overwritten.
+        assert(errorCode(callDoc(QStringLiteral("create_document"), create)) ==
+               QStringLiteral("CONFLICT"));
+
+        QJsonObject badKind;
+        badKind.insert(QStringLiteral("filePath"), QStringLiteral("ui/Bad.csd"));
+        badKind.insert(QStringLiteral("kind"), QStringLiteral("atlas"));
+        assert(errorCode(callDoc(QStringLiteral("create_document"), badKind)) ==
+               QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject noPath;
+        assert(errorCode(callDoc(QStringLiteral("create_document"), noPath)) ==
+               QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject unopened;
+        unopened.insert(QStringLiteral("filePath"), QStringLiteral("ui/Closed.csd"));
+        unopened.insert(QStringLiteral("open"), false);
+        const QJsonObject closed = callDoc(QStringLiteral("create_document"), unopened);
+        assert(closed.value(QStringLiteral("ok")).toBool());
+        assert(!closed.value(QStringLiteral("data"))
+                    .toObject()
+                    .value(QStringLiteral("opened"))
+                    .toBool());
+        assert(!host.lastCreateOpen);
     }
 
     // open_document forwards to the host and maps host failures to MCP codes.
@@ -2125,9 +2218,9 @@ int main(int argc, char** argv) {
         assert(errorCodes == (QStringList{QStringLiteral("STALE_NODE"),
                                           QStringLiteral("INVALID_ARGS"),
                                           QStringLiteral("STALE_REVISION")}));
-        // Node-level changes: the transform write, plus the two successful
-        // pack_atlas file changes recorded in this same turn.
-        assert(review.nodeChanges.size() == 3);
+        // Node-level changes: the transform write, two successful pack_atlas
+        // file changes, and the two successful create_document calls.
+        assert(review.nodeChanges.size() == 5);
         QJsonObject change;
         for (const QJsonValue& value : review.nodeChanges) {
             const QJsonObject entry = value.toObject();

@@ -1205,6 +1205,96 @@ bool MainWindow::openAgentDocument(const QString& filePath, QString* docIdOut,
     return true;
 }
 
+bool MainWindow::createAgentDocument(const QString& filePath, const QString& kind,
+                                     bool openAfter, QString* docIdOut,
+                                     QString* errorOut, QString* errorCodeOut) {
+    auto fail = [&](const char* code, const QString& message) {
+        if (errorCodeOut) *errorCodeOut = QString::fromLatin1(code);
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+
+    const QString trimmed = filePath.trimmed();
+    if (trimmed.isEmpty()) {
+        return fail("INVALID_ARGS", QStringLiteral("缺少 filePath。"));
+    }
+    if (!trimmed.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
+        return fail("INVALID_ARGS",
+                    QStringLiteral("create_document 只支持 .csd 文件。"));
+    }
+
+    core::NewFileKind newKind = core::NewFileKind::Scene;
+    const QString normalizedKind = kind.trimmed().toLower();
+    if (normalizedKind.isEmpty() || normalizedKind == QLatin1String("scene")) {
+        newKind = core::NewFileKind::Scene;
+    } else if (normalizedKind == QLatin1String("layer")) {
+        newKind = core::NewFileKind::Layer;
+    } else if (normalizedKind == QLatin1String("node")) {
+        newKind = core::NewFileKind::Node;
+    } else {
+        return fail("INVALID_ARGS",
+                    QStringLiteral("kind 只能是 scene / layer / node。"));
+    }
+
+    const QString csdRoot = pathToQString(workspacePaths().csdRoot());
+    const QString rootCanonical = QFileInfo(csdRoot).canonicalFilePath();
+    if (rootCanonical.isEmpty()) {
+        return fail("UNSUPPORTED", QStringLiteral("当前工程没有 csdRoot。"));
+    }
+    const QString resolved =
+        QDir::isAbsolutePath(trimmed)
+            ? QDir::cleanPath(trimmed)
+            : QDir::cleanPath(QDir(rootCanonical).filePath(trimmed));
+    const QString parentCanonical =
+        QFileInfo(QFileInfo(resolved).absolutePath()).canonicalFilePath();
+    if (parentCanonical.isEmpty()) {
+        return fail("INVALID_ARGS",
+                    QStringLiteral("目标目录不存在：%1")
+                        .arg(QFileInfo(resolved).absolutePath()));
+    }
+    const QString prefix = rootCanonical.endsWith(QLatin1Char('/'))
+                               ? rootCanonical
+                               : rootCanonical + QLatin1Char('/');
+    if (!parentCanonical.startsWith(prefix)) {
+        return fail("OUT_OF_SCOPE",
+                    QStringLiteral("只能在工程 csdRoot 内新建文档。"));
+    }
+    const QString target =
+        QDir(parentCanonical).filePath(QFileInfo(resolved).fileName());
+    if (QFileInfo::exists(target)) {
+        return fail("CONFLICT", QStringLiteral("文件已存在：%1").arg(trimmed));
+    }
+
+    const QByteArray xml = QByteArray::fromStdString(core::makeCsdTemplate(
+        newKind, QFileInfo(target).completeBaseName().toStdString(),
+        QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString()));
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+        file.write(xml) != xml.size() || !file.commit()) {
+        const QString writeError = file.errorString();
+        return fail("INTERNAL",
+                    QStringLiteral("无法写入文档 %1：%2").arg(trimmed, writeError));
+    }
+
+    if (!openAfter) {
+        if (resourcePanel_) resourcePanel_->refresh();
+        return true;
+    }
+    if (!openCsdFileInternal(target, false)) {
+        // A failed open must not leave an orphan file the user cannot see.
+        QFile::remove(target);
+        return fail("INTERNAL",
+                    QStringLiteral("文档已写入但无法打开：%1").arg(trimmed));
+    }
+    EditorDocument* document = activeDocument();
+    if (!document || !agentBridge_) {
+        return fail("INTERNAL", QStringLiteral("打开文档后无法取得文档 ID。"));
+    }
+    if (docIdOut) *docIdOut = agentBridge_->docId(document);
+    if (resourcePanel_) resourcePanel_->refresh();
+    return true;
+}
+
 bool MainWindow::setAgentPreviewDevice(const QString& deviceId, QString* errorOut) {
     auto* combo = findChild<QComboBox*>(QStringLiteral("comboPreviewResolution"));
     if (!combo) {

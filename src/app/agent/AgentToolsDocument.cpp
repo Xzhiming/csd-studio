@@ -293,6 +293,117 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
             return result;
         });
     }
+
+    // Create a new .csd from the editor template. Never overwrites an existing
+    // file; opening it is the default so the agent can build into it right away.
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("filePath"),
+            stringProp(QStringLiteral("Path of the new .csd, relative to csdRoot "
+                                      "(e.g. ui/MainMenu.csd) or absolute inside it.")));
+        properties.insert(
+            QStringLiteral("kind"),
+            enumProp({QStringLiteral("scene"), QStringLiteral("layer"),
+                      QStringLiteral("node")},
+                     QStringLiteral("Document kind. Defaults to scene."),
+                     QStringLiteral("scene")));
+        properties.insert(
+            QStringLiteral("open"),
+            boolProp(true, QStringLiteral("Open the new document and make it active.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("create_document"), QStringLiteral("新建文档"),
+            QStringLiteral("Create a new .csd from the editor template inside csdRoot "
+                           "and open it. Fails with CONFLICT when the file already "
+                           "exists; existing files are never overwritten."),
+            {ToolEffect::DocumentOpen, ToolEffect::DocumentSave},
+            QStringLiteral("document"),
+            objectSchema(properties, {QStringLiteral("filePath")}), false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            if (!context.host) {
+                return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                           QStringLiteral("宿主不可用。"));
+            }
+            const QJsonValue fileValue = arguments.value(QStringLiteral("filePath"));
+            if (!fileValue.isString() || fileValue.toString().trimmed().isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 filePath。"));
+            }
+            const QString filePath = fileValue.toString().trimmed();
+
+            QString kind = QStringLiteral("scene");
+            const QJsonValue kindValue = arguments.value(QStringLiteral("kind"));
+            if (!kindValue.isUndefined()) {
+                if (!kindValue.isString()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("kind 应为字符串。"));
+                }
+                kind = kindValue.toString().trimmed().toLower();
+                if (kind != QLatin1String("scene") &&
+                    kind != QLatin1String("layer") &&
+                    kind != QLatin1String("node")) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("kind 只能是 scene / layer / node。"));
+                }
+            }
+
+            bool open = true;
+            const QJsonValue openValue = arguments.value(QStringLiteral("open"));
+            if (!openValue.isUndefined()) {
+                if (!openValue.isBool()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("open 应为布尔值。"));
+                }
+                open = openValue.toBool();
+            }
+
+            QString docId;
+            QString hostError;
+            QString errorCode;
+            if (!context.host->createDocument(filePath, kind, open, &docId, &hostError,
+                                              &errorCode)) {
+                QString hint;
+                if (errorCode == QLatin1String("CONFLICT")) {
+                    hint = QStringLiteral("换一个路径；工具不会覆盖已有文档。");
+                } else if (errorCode == QLatin1String("OUT_OF_SCOPE")) {
+                    hint = QStringLiteral("只能新建 csdRoot 内的 .csd，且目录必须已存在。");
+                }
+                return ToolResult::failure(
+                    errorCode.isEmpty() ? QStringLiteral("INTERNAL") : errorCode,
+                    hostError.isEmpty() ? QStringLiteral("新建文档失败。") : hostError,
+                    hint);
+            }
+
+            const QString displayPath = QDir::fromNativeSeparators(QDir::cleanPath(filePath));
+            QJsonObject change;
+            change.insert(QStringLiteral("property"), QStringLiteral("document"));
+            change.insert(QStringLiteral("before"), QJsonValue());
+            change.insert(QStringLiteral("after"), displayPath);
+            QJsonObject review;
+            review.insert(QStringLiteral("docId"), docId);
+            review.insert(QStringLiteral("nodeId"), QString());
+            review.insert(QStringLiteral("nodeName"), QFileInfo(displayPath).fileName());
+            review.insert(QStringLiteral("action"), QStringLiteral("create_document"));
+            review.insert(QStringLiteral("changes"), QJsonArray{change});
+            bridge.recordNodeChange(context.turnId, review);
+
+            ToolResult result;
+            result.summary = QStringLiteral("已新建文档 %1（%2）%3")
+                                 .arg(displayPath, kind,
+                                      open ? QStringLiteral("，已打开")
+                                           : QStringLiteral("，未打开"));
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("filePath"), displayPath);
+            result.data.insert(QStringLiteral("kind"), kind);
+            result.data.insert(QStringLiteral("opened"), open);
+            result.data.insert(QStringLiteral("changed"), false);
+            return result;
+        });
+    }
 }
 
 } // namespace csdstudio::app::agent

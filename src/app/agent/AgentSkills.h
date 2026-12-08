@@ -82,9 +82,11 @@ std::vector<AgentSkillPreview> previewProjectSkills(const QString& projectRoot,
 QString skillIndexText();
 
 // Composer text for the "design image → UI" workflow: points the model at the
-// csd-design-to-ui Skill and turns the attached mock-up(s) into a concrete task
-// for `docId` (empty = the current active document). `imageCount` is the number
-// of attached images at the time the template is filled.
-QString designToUiPromptTemplate(const QString& docId, int imageCount);
+// csd-design-to-ui Skill and turns the attached mock-up(s) — or, in CLI mode, a
+// project image path — into a concrete task for `docId` (empty = the current
+// active document). `imageCount` is the number of attached images at the time
+// the template is filled; `imagePath` is a res-relative path read by the tool.
+QString designToUiPromptTemplate(const QString& docId, int imageCount,
+                                 const QString& imagePath = QString());
 
 } // namespace csdstudio::app::agent

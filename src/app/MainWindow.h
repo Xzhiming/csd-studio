@@ -91,6 +91,11 @@ public:
     // are accepted; relative paths resolve against csdRoot.
     bool openAgentDocument(const QString& filePath, QString* docIdOut, QString* errorOut,
                            QString* errorCodeOut = nullptr);
+    // Dialog-free new document used by the Agent bridge: writes the .csd template
+    // inside csdRoot (never overwrites) and optionally opens it.
+    bool createAgentDocument(const QString& filePath, const QString& kind, bool openAfter,
+                             QString* docIdOut, QString* errorOut,
+                             QString* errorCodeOut = nullptr);
     // Switches the adaptive preview combo to `deviceId`. Returns false when the
     // device is unknown.
     bool setAgentPreviewDevice(const QString& deviceId, QString* errorOut);

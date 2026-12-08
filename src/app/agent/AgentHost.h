@@ -94,6 +94,20 @@ public:
         return false;
     }
 
+    // Creates a new .csd from the editor template at a csdRoot-relative path and
+    // optionally opens it. Existing files are never overwritten (CONFLICT).
+    virtual bool createDocument(const QString& filePath, const QString& kind,
+                                bool openAfter, QString* docIdOut, QString* errorOut,
+                                QString* errorCodeOut = nullptr) {
+        Q_UNUSED(filePath);
+        Q_UNUSED(kind);
+        Q_UNUSED(openAfter);
+        Q_UNUSED(docIdOut);
+        Q_UNUSED(errorCodeOut);
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持新建文档。");
+        return false;
+    }
+
     // Opens a project .csd and returns its stable docId. `errorCodeOut` receives
     // an MCP error code (NOT_FOUND / OUT_OF_SCOPE / INVALID_ARGS / ...).
     virtual bool openDocument(const QString& filePath, QString* docIdOut,

@@ -1,7 +1,7 @@
 ---
 name: csd-design-to-ui
 description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
-revision: 3
+revision: 4
 ---
 
 # 适用场景
@@ -19,7 +19,8 @@ revision: 3
   当前是只读档位；请用户把面板「权限档位」切到「可编辑（edit）」后再继续。只读档位
   下不要声称已完成修改。
 - `get_documents` + `get_editor_state`：确认目标文档与 revision；用户指定了其他文档时用
-  `open_document` 切换，不要写入其他文档。
+  `open_document` 切换；没有任何合适文档时用 `create_document` 新建 scene 文档（不要占用
+  无关文档，也不要手工写 .csd），再开始搭建。
 - `get_preview_state`：记录当前预览设备与设计分辨率。附图比例与设备差异较大时按附图比例
   换算尺寸，不强行套用现有设备。
 - `get_resources` / `get_atlas_frames`：确认可用图片资源。没有对应素材时用纯色占位，

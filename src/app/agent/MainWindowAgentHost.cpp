@@ -80,6 +80,13 @@ bool MainWindowAgentHost::openDocument(const QString& filePath, QString* docIdOu
     return window_->openAgentDocument(filePath, docIdOut, errorOut, errorCodeOut);
 }
 
+bool MainWindowAgentHost::createDocument(const QString& filePath, const QString& kind,
+                                         bool openAfter, QString* docIdOut,
+                                         QString* errorOut, QString* errorCodeOut) {
+    return window_->createAgentDocument(filePath, kind, openAfter, docIdOut, errorOut,
+                                        errorCodeOut);
+}
+
 bool MainWindowAgentHost::setPreviewDevice(const QString& deviceId, QString* errorOut) {
     return window_->setAgentPreviewDevice(deviceId, errorOut);
 }

@@ -504,6 +504,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `open_document` | 打开/切换文档 | `filePath` |
+| `create_document` | 按编辑器模板新建 `.csd`（scene/layer/node）并默认打开；不覆盖已有文件 | `filePath`, `kind?`, `open?` |
 | `save_document` | 保存文档；保存前校验 `diskHash`，磁盘已被外部修改则拒绝 | `docId`, `expectedRevision` |
 | `create_node` | 新建节点 | `parentNodeId`, `ctype`, `name?`, `position?`, `size?`, `props?` |
 | `delete_nodes` | 删除节点（destructive；禁止删除场景根） | `nodeIds[]` |
@@ -545,7 +546,9 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > 时间轴写入已开放：`set_timeline_keyframes` 按 `property` 的取值类型 upsert 关键帧（`{x,y}` / 数字 / 布尔 / `{r,g,b,a}`，可选 `tween` 与 `easing`），一次调用写成一个 undo step；`set_animation_events` 整体替换 FrameEvent 轨道（空数组表示删除）；`set_animation_clip` 处理片段的 create/rename/remove 以及文档级 `duration` / `speed`。节点没有 `ActionTag` 时由前两个工具分配唯一正值并返回 `assignedActionTag=true`，Review 记录该属性变化。支持的属性轨道为 Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor；重复写入相同值不产生修改。
 >
-> `open_document` 只允许打开项目内的 `.csd`（P1）；`.csi` 通过资源/图集只读工具访问，
+> `open_document` 只允许打开项目内的 `.csd`（P1）；`create_document` 用与「文件 → 新建」
+> 相同的模板写入 csdRoot 内（已存在则 `CONFLICT`，不覆盖），默认打开并返回 docId，供
+> 设计图工作流在没有现成文档时从零搭建。`.csi` 通过资源/图集只读工具访问，
 > 合图走 `pack_atlas`（`AtlasWrite` 效果，可编辑档位起），不开放 `.csi` 的逐字段编辑。`create_node` 只接受 P1 验证过的 ctype 白名单（使用完整 ctype 值：`SpriteObjectData` / `ImageViewObjectData` / `TextObjectData` / `ButtonObjectData` / `PanelObjectData` / `ScrollViewObjectData` / `ListViewObjectData` / `PageViewObjectData` / `LoadingBarObjectData` / `SliderObjectData` / `CheckBoxObjectData` / `TextFieldObjectData` / `SingleNodeObjectData`；不接受 `Text` 这类短名，避免与控件库键名混淆），未知 ctype 返回 `UNSUPPORTED`。
 >
 > `duplicate_nodes` 默认复制为源节点之后的下一个同级；传入 `parentNodeId` 时复制到该父节点下（`index` 指定插入位置，必须同时给 `parentNodeId`，且不能超过目标子节点数）。深拷贝整棵子树，Name/Tag/ActionTag 唯一化；禁止复制场景根，禁止目标落在源子树内，禁止同批包含祖先与后代；批量失败回退已应用的复制。
@@ -1616,6 +1619,17 @@ P3 进度（12-08）续二十三：合图工具与 Skill——Agent 之前只能
 revision 4），`csd-design-to-ui` 升 revision 3 指向它，导出 Skill 说明合图不在其范围。
 `test_agent_bridge` 覆盖新建、重打包、读回帧、`overwrite=false`、越界与缺图。
 `csd-atlas-and-resources` 升 revision 2，只负责绑定、把合图指向新 Skill。
+
+P3 进度（12-08）续二十四：新建文档工具——设计图工作流此前只能在已有 `.csd` 里搭界面，
+没有现成文档时用户必须先手工新建。新增 `create_document`（`DocumentOpen` +
+`DocumentSave` 效果，可编辑档位起）：`MainWindow::createAgentDocument` 复用
+`core::makeCsdTemplate`（scene / layer / node），路径必须落在 csdRoot 内且父目录存在，
+已存在返回 `CONFLICT` 且绝不覆盖；默认写入后立即打开并返回 docId，打开失败会删除刚写的
+文件，避免留下用户看不见的孤儿文档。`csd-design-to-ui` 升 revision 4，前置检查写明
+「没有合适文档时先 create_document 新建 scene」，一键设计图模板同步加上该提示。
+同时「按设计图生成 UI」按钮移到通用表单：内置模式使用图片附件，CLI 模式弹窗填写
+工程内图片路径，模板改为指导 `read_asset_image` 查看后再搭建。
+`test_agent_bridge` 覆盖新建、打开开关、重复路径冲突、非法 kind 与缺少 filePath。
 
 ---
 
