@@ -4,6 +4,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+#include <algorithm>
+
 #include "core/scene/SceneModel.h"
 
 namespace csdstudio::app::agent::detail {
@@ -147,6 +149,49 @@ QString toolResultText(const ToolResult& result) {
     QString text = QStringLiteral("[%1] %2").arg(result.errorCode, result.errorMessage);
     if (!result.hint.isEmpty()) text += QStringLiteral("\n") + result.hint;
     return text;
+}
+
+QJsonObject boundedStructuredContent(const QJsonObject& structured, int maxChars) {
+    const QByteArray encoded =
+        QJsonDocument(structured).toJson(QJsonDocument::Compact);
+    if (maxChars <= 0 || encoded.size() <= maxChars) return structured;
+
+    // Keep the envelope and error fields: they are small and tell the model what
+    // failed. Only the payload is replaced with an excerpt, so the JSON handed to
+    // the model never becomes a multi-hundred-kilobyte context item.
+    QJsonObject bounded;
+    for (const char* key : {"ok", "tool", "callId", "turnId", "timestamp", "summary",
+                            "warnings", "error"}) {
+        const QJsonValue value = structured.value(QLatin1String(key));
+        if (!value.isUndefined()) bounded.insert(QLatin1String(key), value);
+    }
+
+    QString payload;
+    const QJsonValue data = structured.value(QStringLiteral("data"));
+    if (data.isObject()) {
+        payload = QString::fromUtf8(
+            QJsonDocument(data.toObject()).toJson(QJsonDocument::Compact));
+    } else if (data.isArray()) {
+        payload = QString::fromUtf8(
+            QJsonDocument(data.toArray()).toJson(QJsonDocument::Compact));
+    } else if (data.isString()) {
+        payload = data.toString();
+    }
+    // Roughly a third of the ceiling is enough to show the shape of the result
+    // (ids, names, the first page of children) without encouraging a retry that
+    // asks for the same oversized dump again.
+    const int excerptChars = std::max(2000, maxChars / 3);
+    bounded.insert(QStringLiteral("truncated"), true);
+    bounded.insert(QStringLiteral("originalChars"), static_cast<qint64>(encoded.size()));
+    bounded.insert(QStringLiteral("dataExcerpt"),
+                   payload.left(excerptChars) +
+                       (payload.size() > excerptChars ? QStringLiteral("…")
+                                                      : QString()));
+    bounded.insert(
+        QStringLiteral("hint"),
+        QStringLiteral("结果过大，仅返回开头片段。请缩小 depth/limit、用 offset 分页，"
+                       "或按 nodeId / nodeIds 精确读取，不要重复同样的调用。"));
+    return bounded;
 }
 
 } // namespace csdstudio::app::agent::detail

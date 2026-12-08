@@ -27,6 +27,7 @@
 #include "app/PathUtils.h"
 #include "app/agent/AgentActivity.h"
 #include "app/agent/AgentBridge.h"
+#include "app/agent/AgentBridgeSupport.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentPromptImages.h"
 #include "app/agent/AgentSkills.h"
@@ -596,6 +597,38 @@ int main(int argc, char** argv) {
     host.document.setSelection({0});
 
     AgentBridge bridge(&host);
+    // A large tool payload must be bounded before it reaches the model: an
+    // unbounded hierarchy dump is billed on every later request in the turn.
+    {
+        QJsonArray nodes;
+        for (int i = 0; i < 2000; ++i) {
+            QJsonObject node;
+            node.insert(QStringLiteral("nodeId"),
+                        QStringLiteral("path:%1").arg(i));
+            node.insert(QStringLiteral("name"), QStringLiteral("Node%1").arg(i));
+            nodes.append(node);
+        }
+        QJsonObject data;
+        data.insert(QStringLiteral("nodes"), nodes);
+        QJsonObject structured;
+        structured.insert(QStringLiteral("ok"), true);
+        structured.insert(QStringLiteral("tool"), QStringLiteral("get_hierarchy"));
+        structured.insert(QStringLiteral("summary"), QStringLiteral("已读取 2000 个节点。"));
+        structured.insert(QStringLiteral("data"), data);
+
+        const QJsonObject bounded = detail::boundedStructuredContent(structured);
+        assert(bounded.value(QStringLiteral("truncated")).toBool());
+        assert(bounded.value(QStringLiteral("originalChars")).toInteger() > 40000);
+        assert(!bounded.value(QStringLiteral("dataExcerpt")).toString().isEmpty());
+        assert(QJsonDocument(bounded).toJson(QJsonDocument::Compact).size() <= 40000);
+
+        QJsonObject smallData;
+        smallData.insert(QStringLiteral("nodeCount"), 2);
+        QJsonObject small;
+        small.insert(QStringLiteral("ok"), true);
+        small.insert(QStringLiteral("data"), smallData);
+        assert(detail::boundedStructuredContent(small) == small);
+    }
     bridge.setAuditDirectory(root + QStringLiteral("/audit"));
     QString startError;
     assert(bridge.start(0, &startError));

@@ -32,5 +32,11 @@ void addResource(QJsonObject& resources, const QString& tag,
                  const core::ResourceSpec& resource);
 QString trimTrailingSlash(QString path);
 QString toolResultText(const ToolResult& result);
+// Keeps one MCP tool result's structured payload under a hard character ceiling.
+// A large hierarchy/resource dump would otherwise be forwarded to the model in
+// full and dominate the turn's input tokens; the bounded form keeps the summary
+// and a readable excerpt so the model can retry with a narrower request.
+QJsonObject boundedStructuredContent(const QJsonObject& structured,
+                                     int maxChars = 40000);
 
 } // namespace csdstudio::app::agent::detail

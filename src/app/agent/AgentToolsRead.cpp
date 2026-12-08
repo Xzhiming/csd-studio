@@ -184,10 +184,13 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                     arguments.value(QStringLiteral("includeHidden")).toBool(false);
                 const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
 
+                // A full tree of a large UI is the single biggest tool payload
+                // the model can request. 300 node summaries stay well under the
+                // result ceiling; a wider level is paged with offset/limit.
                 int count = 0;
                 bool truncated = false;
                 QJsonObject data =
-                    bridge.hierarchyJson(*root, index, depth, includeHidden, 5000,
+                    bridge.hierarchyJson(*root, index, depth, includeHidden, 300,
                                          &count, &truncated, childOffset, childLimit);
                 data.insert(QStringLiteral("docId"), docId);
                 data.insert(QStringLiteral("revision"),
@@ -197,6 +200,13 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
 
                 ToolResult result;
                 result.summary = QStringLiteral("已读取 %1 个节点的层级。").arg(count);
+                if (truncated) {
+                    result.warnings.append(
+                        QStringLiteral("节点较多，仅返回前 %1 个；"
+                                       "请用 rootNodeId + offset/limit 分页，"
+                                       "或先用 find_nodes 定位。")
+                            .arg(count));
+                }
                 result.data = data;
                 return result;
             });

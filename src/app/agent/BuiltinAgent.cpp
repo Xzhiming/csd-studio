@@ -12,7 +12,10 @@ namespace csdstudio::app::agent {
 
 namespace {
 
-constexpr int kMaxToolResultChars = 60000;
+// One tool result is billed as input on every later request in the turn. Keep it
+// large enough for a page of nodes or a resource listing, but not so large that
+// a single get_hierarchy dump dominates the conversation.
+constexpr int kMaxToolResultChars = 40000;
 // Anthropic caps a request body; keep a generous per-image ceiling so a huge
 // screenshot cannot fail the whole tool round. The capture tool already returns
 // PNG bytes at viewport size.

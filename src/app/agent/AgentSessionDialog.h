@@ -103,6 +103,9 @@ private:
     // Empty means "let the CLI pick its configured default"; otherwise the combo's
     // current text is passed as `--model` (an alias like "opus" or a full ID).
     QString selectedCliModel() const;
+    // The built-in runtime's model ID from the header picker (editable, so it may
+    // be a proxied or unlisted ID).
+    QString selectedBuiltinModel() const;
     // Hash of the MCP tool definitions the CLI sees for `profile`. A CLI session
     // can only be resumed while this stays the same: changing the tool surface
     // mid-conversation goes through an API beta the proxy may not implement.
@@ -181,6 +184,8 @@ private:
     QTimer* contextTimer_ = nullptr;
 
     QLabel* statusLabel_ = nullptr;
+    // "本轮 入 / 出 · $费用" in the header; keeps usage visible with 设置 folded.
+    QLabel* headerUsageLabel_ = nullptr;
     QComboBox* profileCombo_ = nullptr;
     QComboBox* runModeCombo_ = nullptr;
     QWidget* cliBox_ = nullptr;
@@ -217,7 +222,12 @@ private:
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
     QCheckBox* rememberKeyCheck_ = nullptr;
-    QLineEdit* modelEdit_ = nullptr;
+    // Header model picker for the built-in runtime; the CLI one is
+    // cliModelCombo_ and shares the same header row.
+    QComboBox* builtinModelCombo_ = nullptr;
+    // Token ceiling for the built-in conversation history. Older complete turns
+    // are dropped before a request once the budget is exceeded.
+    QComboBox* contextBudgetCombo_ = nullptr;
     QLabel* usageLabel_ = nullptr;
     QLineEdit* endpointEdit_ = nullptr;
     QLineEdit* tokenEdit_ = nullptr;

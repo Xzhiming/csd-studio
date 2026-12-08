@@ -365,7 +365,12 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
 
         QJsonObject result;
         result.insert(QStringLiteral("content"), content);
-        result.insert(QStringLiteral("structuredContent"), structured);
+        // Large scene/resource dumps are bounded before they leave the app: the
+        // CLI forwards structuredContent to the model, and an unbounded
+        // get_hierarchy on a big UI can otherwise cost tens of thousands of
+        // tokens per call.
+        result.insert(QStringLiteral("structuredContent"),
+                      boundedStructuredContent(structured));
         result.insert(QStringLiteral("isError"), !toolResult.ok);
         return sendRpc(200, rpcResult(id, result));
     }

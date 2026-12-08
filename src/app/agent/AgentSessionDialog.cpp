@@ -203,6 +203,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
 QFrame#agentHeader { background:#282b31; border:1px solid #3a3e47; border-radius:6px; }
 QLabel#agentTitle { font-size:15px; font-weight:600; color:#f2f4f8; }
 QLabel#agentStatus { font-size:12px; }
+QLabel#agentUsage { color:#8b919d; font-size:11px; }
 QLabel#fieldLabel { color:#8b919d; font-size:11px; }
 QToolButton#advancedToggle { background:transparent; border:none; color:#8b919d;
                              padding:2px 2px; }
@@ -271,8 +272,16 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                            QStringLiteral("builtin"));
     runModeCombo_->setToolTip(
         QStringLiteral("CLI：复用本机已登录的 Claude Code。内置：App 直接调用 Anthropic API。"));
+    {
+        // Remember the runtime like the profile: a built-in user should not have
+        // to switch back from CLI on every launch.
+        const QString saved =
+            QSettings().value(QStringLiteral("agent/runMode")).toString();
+        const int index = runModeCombo_->findData(saved);
+        if (index >= 0) runModeCombo_->setCurrentIndex(index);
+    }
 
-    // Header card. The status is the first thing the eye lands on, with the two
+    // Header card. The status is the first thing the eye lands on, with the
     // choices that change how a turn behaves right beside it; everything
     // technical hides behind 设置 below.
     auto* header = new QFrame(this);
@@ -290,8 +299,15 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     statusLabel_->setToolTip(QStringLiteral(
         "可编辑档位的写入全部进撤销栈，可在 Review 页整轮撤销；"
         "只读档位的 token 仅本轮有效。"));
+    // Compact token readout: with the settings folded away, usage would otherwise
+    // be invisible until the user opens 设置.
+    headerUsageLabel_ = new QLabel(header);
+    headerUsageLabel_->setObjectName(QStringLiteral("agentUsage"));
+    headerUsageLabel_->setToolTip(
+        QStringLiteral("本轮 token 用量与费用估算；完整明细在「设置」里。"));
     headerTop->addWidget(title);
     headerTop->addWidget(statusLabel_, 1);
+    headerTop->addWidget(headerUsageLabel_);
     headerLayout->addLayout(headerTop);
 
     auto* headerControls = new QHBoxLayout();
@@ -305,7 +321,16 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     headerControls->addWidget(profileLabel);
     headerControls->addWidget(profileCombo_, 1);
     headerLayout->addLayout(headerControls);
-    layout->addWidget(header);
+
+    // Model selection stays visible: it is the single biggest lever on cost, and
+    // hiding it under 设置 made users think the panel had dropped the choice.
+    // The runtime-specific combos share this row; updateRunModeUi() shows one.
+    auto* headerModelRow = new QHBoxLayout();
+    headerModelRow->setSpacing(8);
+    auto* modelLabel = new QLabel(QStringLiteral("模型"), header);
+    modelLabel->setObjectName(QStringLiteral("fieldLabel"));
+    headerModelRow->addWidget(modelLabel);
+    headerLayout->addLayout(headerModelRow);
 
     // CLI models are chosen here and pinned per launch with `--model`. The list is
     // read from the CLI's own settings.json (modelPicker), so it matches what this
@@ -314,7 +339,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     cliBox_ = new QWidget(this);
     auto* cliForm = new QFormLayout(cliBox_);
     cliForm->setContentsMargins(0, 0, 0, 0);
-    cliModelCombo_ = new QComboBox(cliBox_);
+    cliModelCombo_ = new QComboBox(header);
     cliModelCombo_->setEditable(true);
     cliModelCombo_->setInsertPolicy(QComboBox::NoInsert);
     // Labels carry "name · provider/model"; sizing to contents would let one long
@@ -327,7 +352,6 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     cliModelLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     cliModelLabel_->setToolTip(
         QStringLiteral("启动前为 settings.json 的默认模型，启动后为 CLI 实际使用的模型。"));
-    cliForm->addRow(QStringLiteral("CLI 模型"), cliModelCombo_);
     cliForm->addRow(QStringLiteral("本次模型"), cliModelLabel_);
     // The CLI reports per-turn usage and its own cost estimate in the result
     // event; show them where CLI users look instead of hiding them in the
@@ -357,6 +381,21 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     connect(cliModelCombo_, &QComboBox::currentTextChanged, this,
             [this](const QString&) { updateCliModelLabel(); });
     reloadCliModelCatalog();
+    {
+        // Restore the last explicit CLI model choice, if the catalog still offers
+        // it. Empty means "CLI 默认" and must stay empty so settings.json keeps
+        // deciding for users who never overrode it.
+        const QString saved =
+            QSettings().value(QStringLiteral("agent/cliModel")).toString();
+        if (!saved.isEmpty()) {
+            const int index = cliModelCombo_->findData(saved);
+            if (index >= 0) {
+                cliModelCombo_->setCurrentIndex(index);
+            } else {
+                cliModelCombo_->setEditText(saved);
+            }
+        }
+    }
 
     builtinBox_ = new QWidget(this);
     auto* builtinForm = new QFormLayout(builtinBox_);
@@ -384,11 +423,80 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     connect(rememberKeyCheck_, &QCheckBox::toggled, this, [](bool checked) {
         if (!checked && AgentKeyStore::isAvailable()) AgentKeyStore::clear();
     });
-    modelEdit_ = new QLineEdit(BuiltinAgent::defaultModel(), builtinBox_);
-    modelEdit_->setToolTip(QStringLiteral("Anthropic 模型 ID，默认 claude-opus-5-5。"));
+    // The built-in runtime's model picker lives in the header with the CLI one.
+    // Labels carry the cost/quality trade-off so the choice is self-explanatory;
+    // the combo stays editable for proxied or unlisted model IDs.
+    builtinModelCombo_ = new QComboBox(header);
+    builtinModelCombo_->setEditable(true);
+    builtinModelCombo_->setInsertPolicy(QComboBox::NoInsert);
+    builtinModelCombo_->setMinimumContentsLength(28);
+    builtinModelCombo_->setSizeAdjustPolicy(
+        QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    const struct {
+        const char* id;
+        const char* label;
+    } builtinModels[] = {
+        {"claude-sonnet-5-5", "Sonnet 5.5 · 均衡（推荐）"},
+        {"claude-opus-5-5", "Opus 5.5 · 最强推理（成本最高）"},
+        {"claude-haiku-5-5", "Haiku 5.5 · 最省（小改动）"},
+        {"claude-fable-5-2", "Fable 5.2 · 长上下文"},
+    };
+    for (const auto& entry : builtinModels) {
+        builtinModelCombo_->addItem(QString::fromUtf8(entry.label),
+                                    QString::fromLatin1(entry.id));
+    }
+    {
+        // Restore the last explicit choice; a model that is no longer listed
+        // stays usable as free text.
+        const QString saved =
+            QSettings().value(QStringLiteral("agent/builtinModel")).toString();
+        const QString initial = saved.isEmpty() ? BuiltinAgent::defaultModel() : saved;
+        const int index = builtinModelCombo_->findData(initial);
+        if (index >= 0) {
+            builtinModelCombo_->setCurrentIndex(index);
+        } else {
+            builtinModelCombo_->setEditText(initial);
+        }
+    }
+    builtinModelCombo_->setToolTip(
+        QStringLiteral("内置 Agent 的模型 ID。Sonnet 在质量与费用间较均衡，"
+                       "Haiku 适合小范围修改，Opus 推理最强但费用最高。"));
+    connect(builtinModelCombo_, &QComboBox::currentTextChanged, this,
+            [this](const QString&) {
+                QSettings().setValue(QStringLiteral("agent/builtinModel"),
+                                     selectedBuiltinModel());
+            });
+    headerModelRow->addWidget(cliModelCombo_, 1);
+    headerModelRow->addWidget(builtinModelCombo_, 1);
+    layout->addWidget(header);
+    // The context budget is the second cost lever: every request re-sends the
+    // kept history, so a very high ceiling makes long sessions expensive. Older
+    // complete turns are dropped first; the current turn is never trimmed.
+    contextBudgetCombo_ = new QComboBox(builtinBox_);
+    contextBudgetCombo_->addItem(QStringLiteral("64k · 省成本"), 64000);
+    contextBudgetCombo_->addItem(QStringLiteral("128k · 均衡（推荐）"), 131072);
+    contextBudgetCombo_->addItem(QStringLiteral("200k · 长会话"), 200000);
+    contextBudgetCombo_->setToolTip(
+        QStringLiteral("内置 Agent 每轮最多携带的历史 token；超出时丢弃最早的整轮。"
+                       "预算越低单轮费用越省，但更早的上下文会被忘记。"));
+    {
+        const int saved =
+            QSettings()
+                .value(QStringLiteral("agent/contextBudget"), 131072)
+                .toInt();
+        int index = contextBudgetCombo_->findData(saved);
+        if (index < 0) index = contextBudgetCombo_->findData(131072);
+        contextBudgetCombo_->setCurrentIndex(index < 0 ? 1 : index);
+    }
+    connect(contextBudgetCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) {
+                QSettings().setValue(
+                    QStringLiteral("agent/contextBudget"),
+                    contextBudgetCombo_->currentData().toInt());
+            });
     builtinForm->addRow(QStringLiteral("API Key"), apiKeyEdit_);
     builtinForm->addRow(rememberKeyCheck_);
-    builtinForm->addRow(QStringLiteral("模型"), modelEdit_);
+    builtinForm->addRow(QStringLiteral("上下文预算"), contextBudgetCombo_);
     usageLabel_ = new QLabel(QStringLiteral("尚未调用模型。"), builtinBox_);
     usageLabel_->setWordWrap(true);
     usageLabel_->setToolTip(QStringLiteral(
@@ -702,6 +810,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
             });
     connect(runModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
+                QSettings().setValue(QStringLiteral("agent/runMode"),
+                                     runModeCombo_->currentData().toString());
                 updateRunModeUi();
                 updateUi();
             });
@@ -1087,7 +1197,11 @@ void AgentSessionDialog::startAgent() {
             }
         }
         builtin_->setApiKey(apiKey);
-        if (modelEdit_) builtin_->setModel(modelEdit_->text().trimmed());
+        builtin_->setModel(selectedBuiltinModel());
+        if (contextBudgetCombo_) {
+            builtin_->setContextBudgetTokens(
+                contextBudgetCombo_->currentData().toInt());
+        }
         appendLog(QStringLiteral("[%1] 正在调用内置 Agent（%2）…")
                       .arg(timestamp(), builtin_->model()));
         QString error;
@@ -1118,6 +1232,13 @@ void AgentSessionDialog::startAgent() {
         return;
     }
     const QString cliModel = selectedCliModel();
+    // Remember the explicit choice; an empty value means "CLI 默认" and removes
+    // the override so settings.json keeps deciding.
+    if (cliModel.isEmpty()) {
+        QSettings().remove(QStringLiteral("agent/cliModel"));
+    } else {
+        QSettings().setValue(QStringLiteral("agent/cliModel"), cliModel);
+    }
     launcher_->setModel(cliModel);
     // Continue the CLI conversation only after a successful turn; the fresh
     // --mcp-config above still wins over whatever the stored session had.
@@ -1587,9 +1708,12 @@ QString AgentSessionDialog::toolSurfaceFingerprint(Profile profile) const {
 }
 
 void AgentSessionDialog::updateRunModeUi() {
-    // Exactly one runtime's settings are visible at a time.
+    // Exactly one runtime's settings are visible at a time. The model pickers
+    // share one header row, so exactly one of them may show there too.
     if (cliBox_) cliBox_->setVisible(!builtinMode());
     if (builtinBox_) builtinBox_->setVisible(builtinMode());
+    if (cliModelCombo_) cliModelCombo_->setVisible(!builtinMode());
+    if (builtinModelCombo_) builtinModelCombo_->setVisible(builtinMode());
 }
 
 void AgentSessionDialog::reloadCliModelCatalog() {
@@ -1902,6 +2026,20 @@ QString AgentSessionDialog::selectedCliModel() const {
     return cliModelCombo_->currentText().trimmed();
 }
 
+QString AgentSessionDialog::selectedBuiltinModel() const {
+    if (!builtinModelCombo_) return BuiltinAgent::defaultModel();
+    // Same editable-combo rule as the CLI picker: a picked item contributes its
+    // stored model ID, free-form text is the model ID itself.
+    const int index = builtinModelCombo_->currentIndex();
+    if (index >= 0 &&
+        builtinModelCombo_->currentText() == builtinModelCombo_->itemText(index)) {
+        const QString model = builtinModelCombo_->itemData(index).toString().trimmed();
+        if (!model.isEmpty()) return model;
+    }
+    const QString text = builtinModelCombo_->currentText().trimmed();
+    return text.isEmpty() ? BuiltinAgent::defaultModel() : text;
+}
+
 void AgentSessionDialog::handleAssistantText(const QString& text) {
     appendLog(QStringLiteral("[%1] Agent: %2").arg(timestamp(), text));
     if (conversationView_) conversationView_->finishAssistantText(text);
@@ -1996,6 +2134,15 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
 
 void AgentSessionDialog::updateUsageDisplay(
     const BuiltinAgent::UsageReport& report) {
+    if (headerUsageLabel_) {
+        QString badge = QStringLiteral("本轮 %1 / %2")
+                            .arg(formatTokenCount(report.turn.inputTokens),
+                                 formatTokenCount(report.turn.outputTokens));
+        if (report.priced) {
+            badge += QStringLiteral(" · $%1").arg(formatCostUsd(report.turnCostUsd));
+        }
+        headerUsageLabel_->setText(badge);
+    }
     if (!usageLabel_) return;
 
     QString text = QStringLiteral("本轮 输入 %1 / 输出 %2 · 会话 输入 %3 / 输出 %4")
@@ -2061,6 +2208,14 @@ void AgentSessionDialog::handleTurnUsage(qint64 inputTokens,
     }
     appendLog(line);
 
+    if (headerUsageLabel_) {
+        QString badge = QStringLiteral("本轮 %1 / %2")
+                            .arg(formatTokenCount(hasIn ? inputTokens : 0),
+                                 formatTokenCount(hasOut ? outputTokens : 0));
+        if (hasCost) badge += QStringLiteral(" · $%1").arg(formatCostUsd(costUsd));
+        headerUsageLabel_->setText(badge);
+    }
+
     if (!cliUsageLabel_) return;
     QString text = QStringLiteral("本轮 输入 %1 / 输出 %2")
                        .arg(formatTokenCount(hasIn ? inputTokens : 0),
@@ -2095,6 +2250,7 @@ void AgentSessionDialog::resetCliUsage() {
     cliSessionCostUsd_ = 0.0;
     cliSessionCostPriced_ = false;
     if (cliUsageLabel_) cliUsageLabel_->setText(QStringLiteral("尚未调用模型。"));
+    if (headerUsageLabel_) headerUsageLabel_->clear();
 }
 
 void AgentSessionDialog::restorePreviousConversation() {
@@ -2176,7 +2332,7 @@ void AgentSessionDialog::persistConversationMeta() {
     meta.insert(QStringLiteral("toolFingerprint"),
                 builtin ? QString() : cliSessionToolFingerprint_);
     const QString model =
-        builtin ? (modelEdit_ ? modelEdit_->text().trimmed() : QString())
+        builtin ? selectedBuiltinModel()
                 : (cliReportedModel_.isEmpty() ? selectedCliModel()
                                                : cliReportedModel_);
     meta.insert(QStringLiteral("model"), model);
