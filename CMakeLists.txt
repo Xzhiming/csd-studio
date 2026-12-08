@@ -178,6 +178,8 @@ add_executable(CSDStudio
     src/app/agent/AgentLauncher.cpp
     src/app/agent/BuiltinAgent.h
     src/app/agent/BuiltinAgent.cpp
+    src/app/agent/AgentKeyStore.h
+    src/app/agent/AgentKeyStore.cpp
     src/app/agent/AgentSessionDialog.h
     src/app/agent/AgentSessionDialog.cpp
     src/app/agent/AgentConversationView.h
@@ -231,6 +233,11 @@ target_link_libraries(CSDStudio PRIVATE
     Qt6::Network
     ZLIB::ZLIB
 )
+
+if(APPLE)
+    # AgentKeyStore keeps the built-in agent's API key in the Keychain.
+    target_link_libraries(CSDStudio PRIVATE "-framework Security")
+endif()
 
 csdstudio_enable_warnings(CSDStudio)
 

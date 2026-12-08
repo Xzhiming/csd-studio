@@ -1,6 +1,7 @@
 #include "app/agent/AgentSessionDialog.h"
 
 #include <QBuffer>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -35,6 +36,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
 #include "app/agent/BuiltinAgent.h"
+#include "app/agent/AgentKeyStore.h"
 #include "app/agent/LiveContext.h"
 #include "core/command/TurnManager.h"
 
@@ -205,11 +207,34 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     apiKeyEdit_ = new QLineEdit(builtinBox_);
     apiKeyEdit_->setEchoMode(QLineEdit::Password);
     apiKeyEdit_->setPlaceholderText(
-        QStringLiteral("留空则读取环境变量 ANTHROPIC_API_KEY（不写入磁盘）"));
+        QStringLiteral("留空则读取环境变量 ANTHROPIC_API_KEY；"
+                       "勾选「记住密钥」后存入钥匙串"));
     apiKeyEdit_->setText(BuiltinAgent::apiKeyFromEnvironment());
+    rememberKeyCheck_ = new QCheckBox(QStringLiteral("记住密钥（钥匙串）"), builtinBox_);
+    rememberKeyCheck_->setToolTip(
+        QStringLiteral("把 API Key 存入 macOS 钥匙串，下次打开面板自动填入；"
+                       "密钥不写入配置或普通文件。"));
+    if (AgentKeyStore::isAvailable()) {
+        const QString storedKey = AgentKeyStore::load();
+        if (!storedKey.isEmpty()) {
+            apiKeyEdit_->setText(storedKey);
+            rememberKeyCheck_->setChecked(true);
+        }
+    } else {
+        rememberKeyCheck_->setEnabled(false);
+        rememberKeyCheck_->setToolTip(
+            QStringLiteral("当前平台暂未接入安全存储，密钥只保存在本次运行的内存中"
+                           "或 ANTHROPIC_API_KEY 环境变量。"));
+    }
+    // Unchecking removes the stored copy immediately; the field keeps the text
+    // so the current session can still start with it.
+    connect(rememberKeyCheck_, &QCheckBox::toggled, this, [](bool checked) {
+        if (!checked && AgentKeyStore::isAvailable()) AgentKeyStore::clear();
+    });
     modelEdit_ = new QLineEdit(BuiltinAgent::defaultModel(), builtinBox_);
     modelEdit_->setToolTip(QStringLiteral("Anthropic 模型 ID，默认 claude-opus-5-5。"));
     builtinForm->addRow(QStringLiteral("API Key"), apiKeyEdit_);
+    builtinForm->addRow(rememberKeyCheck_);
     builtinForm->addRow(QStringLiteral("模型"), modelEdit_);
     usageLabel_ = new QLabel(QStringLiteral("尚未调用模型。"), builtinBox_);
     usageLabel_->setWordWrap(true);
@@ -707,7 +732,20 @@ void AgentSessionDialog::startAgent() {
 
     if (builtin) {
         if (!builtin_) return;
-        if (apiKeyEdit_) builtin_->setApiKey(apiKeyEdit_->text().trimmed());
+        const QString apiKey =
+            apiKeyEdit_ ? apiKeyEdit_->text().trimmed() : QString();
+        if (rememberKeyCheck_ && rememberKeyCheck_->isChecked() &&
+            AgentKeyStore::isAvailable()) {
+            if (apiKey.isEmpty()) {
+                // Empty field with "remember" means "fall back to the
+                // environment"; drop a stale Keychain copy instead of keeping it.
+                AgentKeyStore::clear();
+            } else if (!AgentKeyStore::save(apiKey)) {
+                appendLog(QStringLiteral("[%1] 无法写入钥匙串，本轮仍使用输入的密钥。")
+                              .arg(timestamp()));
+            }
+        }
+        builtin_->setApiKey(apiKey);
         if (modelEdit_) builtin_->setModel(modelEdit_->text().trimmed());
         appendLog(QStringLiteral("[%1] 正在调用内置 Agent（%2）…")
                       .arg(timestamp(), builtin_->model()));

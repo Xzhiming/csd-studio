@@ -8,6 +8,7 @@
 #include "app/agent/BuiltinAgent.h"
 
 class QComboBox;
+class QCheckBox;
 class QEvent;
 class QImage;
 class QLabel;
@@ -132,6 +133,7 @@ private:
     QComboBox* runModeCombo_ = nullptr;
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
+    QCheckBox* rememberKeyCheck_ = nullptr;
     QLineEdit* modelEdit_ = nullptr;
     QLabel* usageLabel_ = nullptr;
     QLineEdit* endpointEdit_ = nullptr;

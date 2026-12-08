@@ -1410,6 +1410,14 @@ P3 进度（12-08）续七：失败后手动重试——启动失败或轮次失
 轮次的指令并在日志中说明（想用新内容可点「启动 Agent」）。对应设计 §12.1「不自动重试，
 提供重试按钮」。
 
+P3 进度（12-08）续八：API Key 安全存储——新增 `AgentKeyStore`，macOS 上使用 Security
+框架把内置 Agent 的 API Key 存为 generic-password 钥匙串条目（service
+`csdstudio.agent`、account `anthropic-api-key`）；面板新增「记住密钥（钥匙串）」
+勾选项，打开面板时自动读回填入并勾选，启动内置 Agent 时保存或更新，取消勾选立即
+删除条目。未接入安全存储的平台（当前为 Windows/Linux）禁用该选项并提示密钥只保存在
+内存或 `ANTHROPIC_API_KEY` 中，不回退到明文配置文件。读取失败（无条目/钥匙串拒绝）
+时按原有环境变量路径工作。
+
 ---
 
 ## 16. 风险与开放问题
