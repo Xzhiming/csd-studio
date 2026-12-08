@@ -111,6 +111,12 @@ private:
                          qint64 cacheReadTokens, qint64 cacheWriteTokens,
                          double costUsd);
     void resetCliUsage();
+    // Cross-restart continuation: restores the newest CLI conversation of this
+    // project and its transcript, and keeps --resume pointed at it. Metadata is
+    // rewritten when a turn ends; explicit "重新开始 / 结束会话" forgets it.
+    void restorePreviousConversation();
+    void persistConversationMeta();
+    void forgetResumableConversation();
     void updateUsageDisplay(const BuiltinAgent::UsageReport& report);
     void reportAgentError(const QString& message);
     void reportCanceled(const QString& message);
@@ -181,6 +187,10 @@ private:
     // cleared on restart / session end / profile change / failed turn. Each turn
     // still gets a fresh MCP token; --resume only carries the conversation.
     QString cliResumeSessionId_;
+    // Session directory whose transcript was restored at panel creation; an
+    // explicit end/restart must clear its metadata too, before the first new
+    // turn writes a fresh directory.
+    QString restoredSessionDir_;
     QPushButton* envCheckButton_ = nullptr;
     QLabel* envCheckLabel_ = nullptr;
     AgentEnvCheck* envCheck_ = nullptr;

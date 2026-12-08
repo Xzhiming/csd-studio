@@ -1558,6 +1558,18 @@ CLI 表单新增「用量」行：本轮 token、非零缓存与美元估算，�
 `total_cost_usd` 与四类 token 字段，假 CLI 探针验证了从解析到 `turnUsage` 信号的
 完整链路。
 
+P3 进度（12-08）续十九：跨重启继续会话——每个会话目录新增
+`session-meta.json`（`runMode` / `cliSessionId` / `model` / `profile` /
+`projectRoot` / `updatedAt`）。回合结束时写入；失败、取消、切档位时写入空
+`cliSessionId`，表示这条对话不可自动续。面板创建时
+`resumableCliConversation` 只认本项目最新有条目的会话（更新的内置会话会阻断
+回退到更旧的 CLI 会话），恢复其 transcript 并设好 `launcher --resume`，发送即
+延续原 CLI 对话；新回合的审计目录继续保存合并后的 transcript，并把新的 CLI
+session id 写进 meta。显式「重新开始 / 结束会话」删除 meta（下次启动不再恢复），
+隐藏面板或退出应用则保留。`test_agent_conversation_view` 覆盖 meta 往返、项目隔离、
+新建内置会话阻断回退与删除；真实面板探针验证恢复 transcript、发送时带
+`--resume <旧 id>`、新 session id 落盘，以及「结束会话」后不再可续。
+
 ---
 
 ## 16. 风险与开放问题

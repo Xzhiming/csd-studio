@@ -43,6 +43,32 @@ QJsonObject loadReview(const QString& sessionDir, const QString& turnId,
 QStringList transcriptSessionDirs(const QString& auditDirectory,
                                   int maxSessions = 5);
 
+// Per-session conversation metadata (session-meta.json in the session dir):
+// which runtime produced it, the CLI conversation id (for --resume), model and
+// project root. Written when a turn ends so the panel can offer to continue the
+// conversation after an app restart.
+void saveSessionMeta(const QString& sessionDir, const QJsonObject& meta);
+// `found` reports whether a valid file existed; malformed/missing files return
+// an empty object.
+QJsonObject loadSessionMeta(const QString& sessionDir, bool* found = nullptr);
+// Removes the metadata so this session is no longer offered for continuation.
+void removeSessionMeta(const QString& sessionDir);
+
+struct ResumableConversation {
+    QString sessionDir;
+    QString cliSessionId;
+    QString model;
+    QString updatedAt;
+};
+// Newest session for `projectRoot` that can be continued: it must have a
+// session-meta.json, be a CLI conversation, and carry a non-empty CLI session
+// id. Sessions of other projects and meta-less older sessions are skipped; the
+// newest *known* conversation of this project decides, so an empty id (crashed
+// or explicitly ended) stops the search instead of resurrecting an older one.
+ResumableConversation resumableCliConversation(const QString& auditDirectory,
+                                               const QString& projectRoot,
+                                               int maxSessions = 10);
+
 } // namespace AgentTranscriptStore
 
 } // namespace csdstudio::app::agent

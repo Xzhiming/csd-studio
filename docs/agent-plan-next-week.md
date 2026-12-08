@@ -265,3 +265,10 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   输出一行用量，重新开始 / 结束会话清零。未上报字段保持 -1，无报价的代理不显示
   费用。`test_agent_stream_parser` 覆盖有/无 usage，`test_agent_launcher` 断言
   信号值与假 CLI 往返。
+- 12-08 续四十四（P3 跨重启继续会话）：会话目录新增 `session-meta.json`
+  （运行方式 / CLI session id / 模型 / 档位 / 项目根 / 时间）。回合结束落盘，
+  失败、取消、切档位写空 id 表示不可自动续；面板创建时只恢复本项目最新会话的
+  transcript，并设好 `--resume`，发送即延续原 CLI 对话，新回合把合并后的
+  transcript 与新的 session id 写入新审计目录。显式「重新开始 / 结束会话」删除
+  meta，隐藏面板 / 退出应用保留。测试补 meta 往返、项目隔离、内置会话阻断回退、
+  删除；真实面板探针验证恢复、`--resume` 旧 id、新 id 落盘与结束清除。

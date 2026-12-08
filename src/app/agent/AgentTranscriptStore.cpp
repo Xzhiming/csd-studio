@@ -28,6 +28,10 @@ QString reviewPath(const QString& sessionDir, const QString& turnId) {
         QStringLiteral("review-%1.json").arg(safeTurnId(turnId)));
 }
 
+QString metaPath(const QString& sessionDir) {
+    return QDir(sessionDir).filePath(QStringLiteral("session-meta.json"));
+}
+
 } // namespace
 
 void saveTranscript(const QString& sessionDir, const QJsonArray& entries) {
@@ -112,6 +116,67 @@ QStringList transcriptSessionDirs(const QString& auditDirectory, int maxSessions
         result.append(sessions.filePath(dirs.at(i)));
     }
     return result;
+}
+
+void saveSessionMeta(const QString& sessionDir, const QJsonObject& meta) {
+    if (sessionDir.isEmpty()) return;
+    QDir dir(sessionDir);
+    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) return;
+
+    QFile file(metaPath(sessionDir));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+    file.write(QJsonDocument(meta).toJson(QJsonDocument::Compact));
+}
+
+QJsonObject loadSessionMeta(const QString& sessionDir, bool* found) {
+    if (found) *found = false;
+    if (sessionDir.isEmpty()) return QJsonObject();
+
+    QFile file(metaPath(sessionDir));
+    if (!file.open(QIODevice::ReadOnly)) return QJsonObject();
+    QJsonParseError parseError{};
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        return QJsonObject();
+    }
+    if (found) *found = true;
+    return document.object();
+}
+
+void removeSessionMeta(const QString& sessionDir) {
+    if (sessionDir.isEmpty()) return;
+    QFile::remove(metaPath(sessionDir));
+}
+
+ResumableConversation resumableCliConversation(const QString& auditDirectory,
+                                               const QString& projectRoot,
+                                               int maxSessions) {
+    const QStringList dirs =
+        transcriptSessionDirs(auditDirectory, maxSessions);
+    for (const QString& dir : dirs) {
+        bool found = false;
+        const QJsonObject meta = loadSessionMeta(dir, &found);
+        if (!found) continue; // session saved by an older build
+        if (meta.value(QStringLiteral("projectRoot")).toString() != projectRoot) {
+            continue;
+        }
+        // Newest known conversation of this project. If it cannot be continued,
+        // do not fall back to an older one: that would silently resurrect a
+        // conversation the user already left.
+        if (meta.value(QStringLiteral("runMode")).toString() !=
+            QLatin1String("cli")) {
+            return ResumableConversation();
+        }
+        ResumableConversation out;
+        out.cliSessionId =
+            meta.value(QStringLiteral("cliSessionId")).toString().trimmed();
+        if (out.cliSessionId.isEmpty()) return ResumableConversation();
+        out.sessionDir = dir;
+        out.model = meta.value(QStringLiteral("model")).toString();
+        out.updatedAt = meta.value(QStringLiteral("updatedAt")).toString();
+        return out;
+    }
+    return ResumableConversation();
 }
 
 } // namespace csdstudio::app::agent::AgentTranscriptStore

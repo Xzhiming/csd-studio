@@ -488,7 +488,13 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             &AgentSessionDialog::retryLastTurn);
     connect(restartButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::restartAgent);
-    connect(stopButton_, &QPushButton::clicked, this, &AgentSessionDialog::stopSession);
+    connect(stopButton_, &QPushButton::clicked, this, [this]() {
+        // An explicit end is a decision about the conversation, not just this
+        // process: the next app start must not resurrect it. (Hiding the dock
+        // or quitting keeps the saved conversation resumable.)
+        forgetResumableConversation();
+        stopSession();
+    });
     // The panel is a dock's widget, so close() would only hide this widget and
     // leave an empty dock behind. Close the hosting QDockWidget instead:
     // MainWindow's event filter then ends the session, and 视图 brings it back.
@@ -519,6 +525,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 // the old conversation (and its tool expectations) into it.
                 cliResumeSessionId_.clear();
                 if (launcher_) launcher_->setResumeSessionId(QString());
+                // The old conversation no longer matches this tool surface.
+                persistConversationMeta();
                 prepareTurn();
                 updateUi();
             });
@@ -740,6 +748,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     contextTimer_->setInterval(2000);
     connect(contextTimer_, &QTimer::timeout, this, &AgentSessionDialog::refreshContext);
 
+    restorePreviousConversation();
     updateUi();
 }
 
@@ -954,7 +963,9 @@ void AgentSessionDialog::restartAgent() {
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
     if (builtin_ && builtin_->isRunning()) builtin_->cancel();
     if (builtin_) builtin_->resetConversation();
-    // "重新开始" means a brand-new conversation on both runtimes.
+    // "重新开始" means a brand-new conversation on both runtimes, and the saved
+    // continuation must not bring the old one back after a restart.
+    forgetResumableConversation();
     cliResumeSessionId_.clear();
     if (launcher_) launcher_->setResumeSessionId(QString());
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
@@ -1698,6 +1709,10 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
             launcher_->setResumeSessionId(QString());
         }
     }
+    // Persist what the next app start needs to continue this conversation:
+    // the CLI session id, model and project. Also written after a failed turn
+    // with an empty id so it is not offered for continuation.
+    persistConversationMeta();
     if (conversationView_) {
         conversationView_->addSystemLine(
             QStringLiteral("本轮结束 · %1%2")
@@ -1815,6 +1830,80 @@ void AgentSessionDialog::resetCliUsage() {
     if (cliUsageLabel_) cliUsageLabel_->setText(QStringLiteral("尚未调用模型。"));
 }
 
+void AgentSessionDialog::restorePreviousConversation() {
+    if (!bridge_ || !launcher_ || !conversationView_) return;
+    const QString root =
+        bridge_->host() ? bridge_->host()->projectRoot() : QString();
+    const AgentTranscriptStore::ResumableConversation saved =
+        AgentTranscriptStore::resumableCliConversation(bridge_->auditDirectory(),
+                                                       root);
+    if (saved.sessionDir.isEmpty()) return;
+
+    const QJsonArray entries = AgentTranscriptStore::readEntries(saved.sessionDir);
+    if (entries.isEmpty()) return;
+
+    // Point the next launch at the stored CLI conversation and show its
+    // transcript as the live one; the first new turn appends to that view and
+    // snapshots it into the new audit session directory.
+    cliResumeSessionId_ = saved.cliSessionId;
+    launcher_->setResumeSessionId(saved.cliSessionId);
+    restoredSessionDir_ = saved.sessionDir;
+    const int shown = conversationView_->replayEntries(
+        entries, QStringLiteral("上次保存时该调用尚未结束"));
+    conversationView_->addSystemLine(
+        QStringLiteral("已恢复上次会话 · %1 · %2 条 · 下一轮将继续此对话（session %3）")
+            .arg(QFileInfo(saved.sessionDir).fileName())
+            .arg(shown)
+            .arg(saved.cliSessionId.left(8)));
+    appendLog(QStringLiteral("[%1] 已恢复上次会话 %2（%3 条），"
+                             "下一轮将带 --resume 继续。")
+                  .arg(timestamp(), QFileInfo(saved.sessionDir).fileName())
+                  .arg(shown));
+    updateCliModelLabel();
+}
+
+void AgentSessionDialog::persistConversationMeta() {
+    if (!bridge_) return;
+    const QString dir = bridge_->auditSessionDir();
+    if (dir.isEmpty()) return;
+
+    const bool builtin = builtinMode();
+    QJsonObject meta;
+    meta.insert(QStringLiteral("runMode"),
+                builtin ? QStringLiteral("builtin") : QStringLiteral("cli"));
+    // Empty means "the next app start must not continue this conversation"
+    // (failed / canceled turn, profile switch, or explicit end).
+    meta.insert(QStringLiteral("cliSessionId"),
+                builtin ? QString() : cliResumeSessionId_);
+    const QString model =
+        builtin ? (modelEdit_ ? modelEdit_->text().trimmed() : QString())
+                : (cliReportedModel_.isEmpty() ? selectedCliModel()
+                                               : cliReportedModel_);
+    meta.insert(QStringLiteral("model"), model);
+    const int profile = profileCombo_ ? profileCombo_->currentData().toInt() : 0;
+    meta.insert(QStringLiteral("profile"),
+                profile == static_cast<int>(Profile::Edit)
+                    ? QStringLiteral("edit")
+                    : QStringLiteral("read"));
+    meta.insert(QStringLiteral("projectRoot"),
+                bridge_->host() ? bridge_->host()->projectRoot() : QString());
+    meta.insert(QStringLiteral("updatedAt"),
+                QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    AgentTranscriptStore::saveSessionMeta(dir, meta);
+}
+
+void AgentSessionDialog::forgetResumableConversation() {
+    // The restored session and the live audit session can differ: before the
+    // first new turn the restored directory still holds the only metadata.
+    if (bridge_ && !bridge_->auditSessionDir().isEmpty()) {
+        AgentTranscriptStore::removeSessionMeta(bridge_->auditSessionDir());
+    }
+    if (!restoredSessionDir_.isEmpty()) {
+        AgentTranscriptStore::removeSessionMeta(restoredSessionDir_);
+    }
+    restoredSessionDir_.clear();
+}
+
 void AgentSessionDialog::reportAgentError(const QString& message) {
     lastError_ = message;
     // A crashed / auth-failed CLI process never reported a clean result; do not
@@ -1822,6 +1911,9 @@ void AgentSessionDialog::reportAgentError(const QString& message) {
     if (!builtinMode()) {
         cliResumeSessionId_.clear();
         if (launcher_) launcher_->setResumeSessionId(QString());
+        // A crashed CLI session may be half-written; the next app start must
+        // not resume into it automatically.
+        persistConversationMeta();
     }
     appendLog(QStringLiteral("[%1] 错误 %2").arg(timestamp(), lastError_));
     if (conversationView_) {
@@ -1837,6 +1929,7 @@ void AgentSessionDialog::reportCanceled(const QString& message) {
     if (!builtinMode()) {
         cliResumeSessionId_.clear();
         if (launcher_) launcher_->setResumeSessionId(QString());
+        persistConversationMeta();
     }
     appendLog(QStringLiteral("[%1] %2").arg(timestamp(), message));
     if (conversationView_) conversationView_->addSystemLine(message);

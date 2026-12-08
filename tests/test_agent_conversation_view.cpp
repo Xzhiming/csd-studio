@@ -234,6 +234,55 @@ int main(int argc, char* argv[]) {
     check(listed.size() == 2, "picker skips sessions without a transcript");
     check(listed.first() == newer, "picker lists newest first");
 
+    // --- Cross-restart continuation metadata -------------------------------
+    const QString cliSession =
+        auditRoot + QStringLiteral("/sessions/p-20260104-000000-cccccccc");
+    AgentTranscriptStore::saveTranscript(cliSession, exported);
+    QJsonObject meta;
+    meta.insert(QStringLiteral("runMode"), QStringLiteral("cli"));
+    meta.insert(QStringLiteral("cliSessionId"), QStringLiteral("cli-123"));
+    meta.insert(QStringLiteral("projectRoot"), QStringLiteral("/proj/a"));
+    meta.insert(QStringLiteral("model"), QStringLiteral("provider/model"));
+    AgentTranscriptStore::saveSessionMeta(cliSession, meta);
+
+    bool metaFound = false;
+    const QJsonObject readMeta =
+        AgentTranscriptStore::loadSessionMeta(cliSession, &metaFound);
+    check(metaFound && readMeta.value(QStringLiteral("cliSessionId")).toString() ==
+                          QStringLiteral("cli-123"),
+          "session metadata round-trips");
+
+    AgentTranscriptStore::ResumableConversation resumable =
+        AgentTranscriptStore::resumableCliConversation(auditRoot, QStringLiteral("/proj/a"), 10);
+    check(resumable.sessionDir == cliSession &&
+              resumable.cliSessionId == QStringLiteral("cli-123"),
+          "newest CLI conversation of the project is resumable");
+    check(!resumable.model.isEmpty(), "resumable entry carries the model");
+    check(AgentTranscriptStore::resumableCliConversation(
+              auditRoot, QStringLiteral("/proj/b"), 10)
+              .sessionDir.isEmpty(),
+          "another project's conversation is not resumed");
+
+    // A newer built-in conversation is the project's latest: it must not fall
+    // back to the older CLI one (the user already left it).
+    const QString builtinSession =
+        auditRoot + QStringLiteral("/sessions/p-20260105-000000-dddddddd");
+    AgentTranscriptStore::saveTranscript(builtinSession, exported);
+    QJsonObject builtinMeta;
+    builtinMeta.insert(QStringLiteral("runMode"), QStringLiteral("builtin"));
+    builtinMeta.insert(QStringLiteral("projectRoot"), QStringLiteral("/proj/a"));
+    AgentTranscriptStore::saveSessionMeta(builtinSession, builtinMeta);
+    check(AgentTranscriptStore::resumableCliConversation(
+              auditRoot, QStringLiteral("/proj/a"), 10)
+              .sessionDir.isEmpty(),
+          "newest built-in conversation stops the search");
+
+    // Removing the metadata (explicit end / restart) makes it ineligible.
+    AgentTranscriptStore::removeSessionMeta(cliSession);
+    bool removedFound = true;
+    AgentTranscriptStore::loadSessionMeta(cliSession, &removedFound);
+    check(!removedFound, "removed metadata is gone");
+
     if (failures == 0) {
         std::printf("test_agent_conversation_view: OK\n");
     }
