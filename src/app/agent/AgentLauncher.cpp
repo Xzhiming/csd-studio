@@ -48,7 +48,9 @@ QStringList executableCandidates() {
     return candidates;
 }
 
-QProcessEnvironment minimalEnvironment(const QString& program) {
+} // namespace
+
+QProcessEnvironment AgentLauncher::childEnvironment(const QString& program) {
     const QProcessEnvironment host = QProcessEnvironment::systemEnvironment();
     QProcessEnvironment env;
 
@@ -125,8 +127,6 @@ QProcessEnvironment minimalEnvironment(const QString& program) {
 
     return env;
 }
-
-} // namespace
 
 AgentLauncher::AgentLauncher(QObject* parent)
     : QObject(parent),
@@ -307,7 +307,7 @@ bool AgentLauncher::start(const QString& configPath, const QString& prompt,
     process_->setProgram(program);
     process_->setArguments(argumentsFor(configPath, prompt, model_, resumeSessionId_));
     process_->setWorkingDirectory(QFileInfo(configPath).absolutePath());
-    process_->setProcessEnvironment(minimalEnvironment(program));
+    process_->setProcessEnvironment(childEnvironment(program));
 
     process_->start();
     if (!process_->waitForStarted(3000)) {

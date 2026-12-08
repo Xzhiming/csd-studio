@@ -23,6 +23,7 @@ class QTreeWidgetItem;
 namespace csdstudio::app::agent {
 
 class AgentBridge;
+class AgentEnvCheck;
 class AgentLauncher;
 class AgentConversationView;
 class BuiltinAgent;
@@ -73,6 +74,9 @@ private:
     // so the list matches what this machine is actually configured with.
     void reloadCliModelCatalog();
     void updateCliModelLabel();
+    // CLI environment self-check: executable / version / settings / proxy,
+    // reported into the log without starting a conversation.
+    void runEnvCheck();
     void refreshContext();
     void copyFallbackCommand();
     void appendLog(const QString& text);
@@ -155,6 +159,9 @@ private:
     // cleared on restart / session end / profile change / failed turn. Each turn
     // still gets a fresh MCP token; --resume only carries the conversation.
     QString cliResumeSessionId_;
+    QPushButton* envCheckButton_ = nullptr;
+    QLabel* envCheckLabel_ = nullptr;
+    AgentEnvCheck* envCheck_ = nullptr;
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
     QCheckBox* rememberKeyCheck_ = nullptr;

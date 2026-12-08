@@ -1492,6 +1492,20 @@ resume 时以命令行 MCP 配置为准，init 事件回报 `csdstudio=connected
 （与 `--model` 组合、空白不生成、指令仍为最后参数）与两轮生命周期用例：第二轮必须
 携带第一轮的 session id 与当前轮配置路径，且不得出现旧配置路径。
 
+P3 进度（12-08）续十四：CLI 环境自检——新增 `AgentEnvCheck`（Core/Network，可独立
+测试），面板 CLI 设置区增加「环境自检」按钮与结果摘要行。顺序检查六项：可执行文件
+（与真实启动同一套发现规则，含 `CSDSTUDIO_CLAUDE_EXECUTABLE` 覆盖）、`claude
+--version`（10 秒超时强杀，超时与退出码分开报告）、settings.json（复用
+`readCliModelCatalog`，缺失/损坏为 WARN 并跳过依赖项）、默认模型、modelPicker 清单
+数量、代理连通（配置了 `ANTHROPIC_BASE_URL` 时做裸 TCP 连接，3 秒超时；不发请求、
+不带凭据，未配置代理报「直连」）。结果逐项写入日志（OK/WARN/FAIL），摘要行显示
+「全部通过 / 通过（N 项提醒）/ N 项异常」，完成后刷新模型下拉。自检不发起对话、
+不启动 MCP 服务；结束会话时取消进行中的自检（取消也恰好回报一次，剩余项标已跳过）。
+`AgentLauncher::childEnvironment` 由匿名命名空间提升为公开静态方法，版本探针与
+真实启动共用同一份最小环境（PATH 补 Node、回环免代理）。`test_agent_env_check`
+覆盖健康配置（含凭据不出现在报告）、死代理、缺失/损坏配置、版本超时强杀、取消
+单次回报；真实 CLI 探针验证六项全过（2.1.339、44 个模型、代理 3425 可连接）。
+
 ---
 
 ## 16. 风险与开放问题

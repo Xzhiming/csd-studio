@@ -37,6 +37,10 @@ public:
     // Absolute path to the `claude` executable, or empty if not found. Finder-launched
     // macOS apps often have a minimal PATH, so common install locations are checked too.
     static QString findClaudeExecutable();
+    // The environment a CLI child process runs with: only the keys the CLI needs
+    // (no inherited secrets), PATH extended so the shebang resolves node, and
+    // loopback excluded from any proxy. Shared with the environment self-check.
+    static QProcessEnvironment childEnvironment(const QString& program);
     // `model` is passed as `--model` when non-empty (alias like "opus" or a
     // full model ID); empty leaves the CLI's own configured default in place.
     // `resumeSessionId` is passed as `--resume` when non-empty so the CLI keeps

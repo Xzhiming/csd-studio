@@ -176,6 +176,8 @@ add_executable(CSDStudio
     src/app/agent/AgentStreamParser.cpp
     src/app/agent/AgentLauncher.h
     src/app/agent/AgentLauncher.cpp
+    src/app/agent/AgentEnvCheck.h
+    src/app/agent/AgentEnvCheck.cpp
     src/app/agent/BuiltinAgent.h
     src/app/agent/BuiltinAgent.cpp
     src/app/agent/AgentKeyStore.h
@@ -646,6 +648,20 @@ target_link_libraries(test_agent_launcher PRIVATE Qt6::Core)
 add_test(NAME test_agent_launcher COMMAND test_agent_launcher)
 set_tests_properties(test_agent_launcher PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_agent_env_check
+    tests/test_agent_env_check.cpp
+    src/app/agent/AgentEnvCheck.h
+    src/app/agent/AgentEnvCheck.cpp
+    src/app/agent/AgentLauncher.h
+    src/app/agent/AgentLauncher.cpp
+    src/app/agent/AgentStreamParser.h
+    src/app/agent/AgentStreamParser.cpp
+)
+target_include_directories(test_agent_env_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_env_check PRIVATE Qt6::Core Qt6::Network)
+add_test(NAME test_agent_env_check COMMAND test_agent_env_check)
+set_tests_properties(test_agent_env_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_builtin_agent
     tests/test_builtin_agent.cpp
     src/app/agent/BuiltinAgent.h
@@ -703,6 +719,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_bridge
     test_agent_stream_parser
     test_agent_launcher
+    test_agent_env_check
     test_agent_conversation_view
     test_builtin_agent
 )

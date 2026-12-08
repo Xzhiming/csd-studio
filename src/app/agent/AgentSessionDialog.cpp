@@ -34,6 +34,7 @@
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentActivity.h"
 #include "app/agent/AgentConversationView.h"
+#include "app/agent/AgentEnvCheck.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
 #include "app/agent/BuiltinAgent.h"
@@ -226,6 +227,19 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
         QStringLiteral("启动前为 settings.json 的默认模型，启动后为 CLI 实际使用的模型。"));
     cliForm->addRow(QStringLiteral("CLI 模型"), cliModelCombo_);
     cliForm->addRow(QStringLiteral("本次模型"), cliModelLabel_);
+    // Environment self-check: reports executable / version / settings / proxy
+    // into the log, so a broken setup is diagnosed before a turn times out.
+    auto* envRow = new QHBoxLayout();
+    envCheckButton_ = new QPushButton(QStringLiteral("环境自检"), cliBox_);
+    envCheckButton_->setToolTip(QStringLiteral(
+        "检查 claude 可执行文件、版本、settings.json 与代理连通性；不发起对话。"));
+    envCheckLabel_ = new QLabel(QStringLiteral("尚未检查"), cliBox_);
+    envCheckLabel_->setWordWrap(true);
+    envRow->addWidget(envCheckButton_);
+    envRow->addWidget(envCheckLabel_, 1);
+    cliForm->addRow(QStringLiteral("环境"), envRow);
+    connect(envCheckButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::runEnvCheck);
     // Keep the label honest while the user browses the list: the value sent to
     // the CLI only changes on the next launch, so show it as a pending request.
     connect(cliModelCombo_, &QComboBox::currentTextChanged, this,
@@ -941,6 +955,9 @@ void AgentSessionDialog::refreshContext() {
 void AgentSessionDialog::stopSession() {
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
     if (builtin_ && builtin_->isRunning()) builtin_->cancel();
+    // An in-flight self-check belongs to the session too; cancel() still emits
+    // checkFinished, which restores the button and writes the skipped report.
+    if (envCheck_ && envCheck_->isRunning()) envCheck_->cancel();
     // Ending the session also ends the built-in conversation: reopening the
     // panel starts clean instead of continuing a session the UI just declared
     // over. (The model-side history is internal, not the visible transcript.)
@@ -1251,6 +1268,40 @@ void AgentSessionDialog::reloadCliModelCatalog() {
     cliModelCombo_->setToolTip(tip);
 
     updateCliModelLabel();
+}
+
+void AgentSessionDialog::runEnvCheck() {
+    if (!envCheckButton_) return;
+    if (envCheck_ && envCheck_->isRunning()) return;
+    if (!envCheck_) {
+        envCheck_ = new AgentEnvCheck(this);
+        connect(envCheck_, &AgentEnvCheck::checkFinished, this,
+                [this](const QList<AgentEnvCheck::Item>& items) {
+                    int fails = 0;
+                    int warns = 0;
+                    appendLog(QStringLiteral("[%1] 环境自检结果：").arg(timestamp()));
+                    for (const AgentEnvCheck::Item& item : items) {
+                        if (item.status == AgentEnvCheck::Status::Fail) ++fails;
+                        if (item.status == AgentEnvCheck::Status::Warn) ++warns;
+                        appendLog(QStringLiteral("  [%1] %2：%3")
+                                      .arg(AgentEnvCheck::statusName(item.status),
+                                           item.name, item.detail));
+                    }
+                    const QString summary =
+                        fails > 0 ? QStringLiteral("%1 项异常").arg(fails)
+                        : warns > 0 ? QStringLiteral("通过（%1 项提醒）").arg(warns)
+                                    : QStringLiteral("全部通过");
+                    if (envCheckLabel_) envCheckLabel_->setText(summary);
+                    if (envCheckButton_) envCheckButton_->setEnabled(true);
+                    // The check may have read a changed settings.json; keep the
+                    // model list in sync with what it just reported.
+                    reloadCliModelCatalog();
+                });
+    }
+    envCheckButton_->setEnabled(false);
+    if (envCheckLabel_) envCheckLabel_->setText(QStringLiteral("检查中…"));
+    appendLog(QStringLiteral("[%1] 开始环境自检…").arg(timestamp()));
+    envCheck_->run();
 }
 
 void AgentSessionDialog::updateCliModelLabel() {
