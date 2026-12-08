@@ -201,6 +201,43 @@ int pruneFirstImage(QJsonArray& messages, const QString& note) {
     return 0;
 }
 
+QJsonObject cacheControl() {
+    QJsonObject control;
+    control.insert(QStringLiteral("type"), QStringLiteral("ephemeral"));
+    return control;
+}
+
+// Adds a cache breakpoint to the last content block of the message array. The
+// marker lives on a copy: history_ must never accumulate breakpoints, or a long
+// conversation would exceed the API's four-breakpoint limit.
+QJsonArray messagesForRequest(const QJsonArray& messages, bool withCache) {
+    QJsonArray copy = messages;
+    if (!withCache || copy.isEmpty()) return copy;
+    const int lastIndex = copy.size() - 1;
+    QJsonObject message = copy.last().toObject();
+    QJsonArray content = message.value(QStringLiteral("content")).toArray();
+    if (content.isEmpty()) return copy;
+    QJsonObject block = content.last().toObject();
+    if (block.isEmpty()) return copy;
+    block.insert(QStringLiteral("cache_control"), cacheControl());
+    content.replace(content.size() - 1, block);
+    message.insert(QStringLiteral("content"), content);
+    copy.replace(lastIndex, message);
+    return copy;
+}
+
+// A 400 whose text points at prompt caching usually means the endpoint (often a
+// proxy in front of the API) rejects cache_control or block-array system
+// prompts. Dropping caching is safe and keeps the session usable.
+bool isCachePolicyError(const QString& message) {
+    const QString lower = message.toLower();
+    return lower.contains(QStringLiteral("cache_control")) ||
+           lower.contains(QStringLiteral("cache control")) ||
+           lower.contains(QStringLiteral("prompt caching")) ||
+           (lower.contains(QStringLiteral("cache")) &&
+            lower.contains(QStringLiteral("system")));
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -246,7 +283,15 @@ void NetworkAgentApiTransport::post(const QUrl& endpoint, const QByteArray& apiK
         const QString error = reply->error() == QNetworkReply::NoError
                                   ? QString()
                                   : reply->errorString();
-        emit finished(requestId, status, body, error);
+        int retryAfterMs = -1;
+        const QByteArray retryAfter = reply->rawHeader("retry-after");
+        if (!retryAfter.isEmpty()) {
+            bool ok = false;
+            const int seconds = retryAfter.toInt(&ok);
+            // Bound the wait so a header like "3600" cannot stall a turn forever.
+            if (ok && seconds >= 0) retryAfterMs = qMin(seconds, 60) * 1000;
+        }
+        emit finished(requestId, status, body, error, retryAfterMs);
     });
 }
 
@@ -269,6 +314,11 @@ BuiltinAgent::BuiltinAgent(QObject* parent)
     timeoutTimer_->setSingleShot(true);
     connect(timeoutTimer_, &QTimer::timeout, this, [this]() {
         fail(Error::Timeout, QStringLiteral("请求超时，未收到模型响应。"));
+    });
+    retryTimer_ = new QTimer(this);
+    retryTimer_->setSingleShot(true);
+    connect(retryTimer_, &QTimer::timeout, this, [this]() {
+        if (running_) sendRequest(true);
     });
 }
 
@@ -422,6 +472,18 @@ void BuiltinAgent::setMaxRequestBytes(qint64 bytes) {
     maxRequestBytes_ = bytes < 0 ? 0 : bytes;
 }
 
+void BuiltinAgent::setMaxRetries(int retries) {
+    maxRetries_ = retries < 0 ? 0 : retries;
+}
+
+void BuiltinAgent::setRetryBaseDelayMs(int milliseconds) {
+    retryBaseDelayMs_ = milliseconds < 0 ? 0 : milliseconds;
+}
+
+void BuiltinAgent::setPromptCachingEnabled(bool enabled) {
+    promptCaching_ = enabled;
+}
+
 void BuiltinAgent::resetConversation() {
     history_ = QJsonArray();
     messages_ = QJsonArray();
@@ -432,6 +494,8 @@ void BuiltinAgent::resetConversation() {
     sessionCostUsd_ = 0.0;
     turnPriced_ = true;
     sessionPriced_ = true;
+    retryAttempt_ = 0;
+    if (retryTimer_) retryTimer_->stop();
     contextTrimNotified_ = false;
 }
 
@@ -454,7 +518,8 @@ void BuiltinAgent::connectTransport() {
             });
     connect(transport_, &AgentApiTransport::finished, this,
             [this](const QString& requestId, int httpStatus,
-                   const QByteArray& body, const QString& networkError) {
+                   const QByteArray& body, const QString& networkError,
+                   int retryAfterMs) {
                 if (!running_ || requestId != requestId_) return;
                 // Qt reports HTTP 4xx/5xx as QNetworkReply errors too, so inspect
                 // the status first: the API's JSON body carries the useful message.
@@ -472,11 +537,28 @@ void BuiltinAgent::connectTransport() {
                                 .toString();
                         if (!detail.isEmpty()) message = detail;
                     }
+                    // Some proxies reject cache breakpoints or block-array system
+                    // prompts with a 400; fall back once without caching.
+                    if (httpStatus == 400 && promptCaching_ &&
+                        isCachePolicyError(message)) {
+                        promptCaching_ = false;
+                        commitRequestUsage();
+                        resetRequestStateForRetry();
+                        emit promptCachingDisabled(message);
+                        retryTimer_->start(0);
+                        return;
+                    }
+                    const bool transient = httpStatus == 408 || httpStatus == 429 ||
+                                           httpStatus >= 500;
+                    if (transient && maybeRetryRequest(message, retryAfterMs)) {
+                        return;
+                    }
                     fail(Error::ApiError, message);
                     return;
                 }
                 // No HTTP response at all (DNS, TLS, connection reset, timeout).
                 if (!networkError.isEmpty()) {
+                    if (maybeRetryRequest(networkError)) return;
                     fail(Error::NetworkError, networkError);
                     return;
                 }
@@ -526,6 +608,8 @@ bool BuiltinAgent::start(const QString& turnId, Profile profile,
     requestUsage_ = AgentUsage{};
     turnCostUsd_ = 0.0;
     turnPriced_ = true;
+    retryAttempt_ = 0;
+    retryTimer_->stop();
     contextTrimNotified_ = false;
     blocks_.clear();
     textBlocks_.clear();
@@ -546,17 +630,63 @@ void BuiltinAgent::cancel() {
     if (!running_) return;
     running_ = false;
     timeoutTimer_->stop();
+    retryTimer_->stop();
     if (transport_) transport_->cancel(requestId_);
     requestId_.clear();
     // Drop the half-written turn; the next start() resumes from the last turn
     // that completed successfully.
     messages_ = history_;
-    resetRequestUsage();
+    // Tokens the server already billed for a partial response are still real
+    // usage; only the conversation rollback is automatic.
+    commitRequestUsage();
     emit canceled();
 }
 
-void BuiltinAgent::sendRequest() {
+bool BuiltinAgent::maybeRetryRequest(const QString& reason, int retryAfterMs) {
+    if (!running_ || maxRetries_ <= 0 || retryAttempt_ >= maxRetries_) return false;
+    // Once text has been shown to the user a retry would duplicate it; let the
+    // error surface instead. Tools only run after message_stop, so a failure
+    // before that point has no side effects worth replaying.
+    if (!textBlocks_.isEmpty()) return false;
+
+    // A failed attempt is still billed when the server got far enough to report
+    // usage (e.g. an error after message_start), so account for it before reset.
+    commitRequestUsage();
+
+    ++retryAttempt_;
+    qint64 delay = retryBaseDelayMs_;
+    for (int i = 1; i < retryAttempt_; ++i) {
+        delay = delay > 15000 ? 30000 : delay * 2;
+    }
+    if (delay > 30000) delay = 30000;
+    // The server's Retry-After wins over the client's backoff, but a huge value
+    // must not stall the turn indefinitely.
+    if (retryAfterMs >= 0) {
+        delay = qBound<qint64>(Q_INT64_C(0), static_cast<qint64>(retryAfterMs),
+                               Q_INT64_C(60000));
+    }
+
+    resetRequestStateForRetry();
+    emit retryScheduled(retryAttempt_, maxRetries_, static_cast<int>(delay), reason);
+    retryTimer_->start(static_cast<int>(delay));
+    return true;
+}
+
+void BuiltinAgent::resetRequestStateForRetry() {
+    if (timeoutTimer_) timeoutTimer_->stop();
+    blocks_.clear();
+    textBlocks_.clear();
+    stopReason_.clear();
+    refusalMessage_.clear();
+    sseBuffer_.clear();
+    rawBuffer_.clear();
+    streamCompleted_ = false;
+    requestId_.clear();
+}
+
+void BuiltinAgent::sendRequest(bool isRetry) {
     if (!running_) return;
+    if (!isRetry) retryAttempt_ = 0;
 
     // Screenshots from earlier turns are not re-sent; only the current turn's
     // captures stay, which is where the model can still act on them.
@@ -572,11 +702,29 @@ void BuiltinAgent::sendRequest() {
     // the default transport.
     body.insert(QStringLiteral("fallbacks"), QStringLiteral("default"));
     const QString instructions = instructions_ ? instructions_() : QString();
-    if (!instructions.isEmpty()) body.insert(QStringLiteral("system"), instructions);
-    const QJsonArray tools =
+    if (!instructions.isEmpty()) {
+        if (promptCaching_) {
+            // The system prompt is stable across requests, so the breakpoint sits
+            // on it and caches the tool list plus instructions.
+            body.insert(QStringLiteral("system"),
+                        QJsonArray{QJsonObject{
+                            {QStringLiteral("type"), QStringLiteral("text")},
+                            {QStringLiteral("text"), instructions},
+                            {QStringLiteral("cache_control"), cacheControl()}}});
+        } else {
+            body.insert(QStringLiteral("system"), instructions);
+        }
+    }
+    QJsonArray tools =
         toolDefinitions_ ? messagesApiTools(toolDefinitions_(profile_)) : QJsonArray();
+    if (promptCaching_ && !tools.isEmpty()) {
+        QJsonObject last = tools.last().toObject();
+        last.insert(QStringLiteral("cache_control"), cacheControl());
+        tools.replace(tools.size() - 1, last);
+    }
     if (!tools.isEmpty()) body.insert(QStringLiteral("tools"), tools);
-    body.insert(QStringLiteral("messages"), messages_);
+    body.insert(QStringLiteral("messages"),
+                messagesForRequest(messages_, promptCaching_));
 
     QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
 
@@ -597,7 +745,8 @@ void BuiltinAgent::sendRequest() {
                 return;
             }
             ++removed;
-            body.insert(QStringLiteral("messages"), messages_);
+            body.insert(QStringLiteral("messages"),
+                        messagesForRequest(messages_, promptCaching_));
             payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
         }
         if (removed > 0) emit imagesPruned(removed);
@@ -752,6 +901,14 @@ void BuiltinAgent::handleEvent(const QString& type, const QJsonObject& payload) 
         const QJsonObject error = payload.value(QStringLiteral("error")).toObject();
         QString message = error.value(QStringLiteral("message")).toString();
         if (message.isEmpty()) message = QStringLiteral("模型接口返回错误。");
+        // Overload/rate-limit failures can also arrive as a stream event after
+        // a 200 response; treat the retryable types like their HTTP equivalents.
+        const QString errorType = error.value(QStringLiteral("type")).toString();
+        const bool transient = errorType == QLatin1String("overloaded_error") ||
+                               errorType == QLatin1String("api_error") ||
+                               errorType == QLatin1String("rate_limit_error") ||
+                               errorType == QLatin1String("timeout_error");
+        if (transient && maybeRetryRequest(message)) return;
         fail(Error::ApiError, message);
     }
 }
@@ -1070,8 +1227,11 @@ void BuiltinAgent::finish(bool ok, const QString& resultText) {
     if (!running_) return;
     running_ = false;
     timeoutTimer_->stop();
+    retryTimer_->stop();
     requestId_.clear();
-    resetRequestUsage();
+    // Normally a no-op: handleMessageFinished commits the response's usage. It
+    // still catches a response that ended without the usual finish path.
+    commitRequestUsage();
     if (ok) {
         // The completed turn becomes the history the next turn continues from.
         history_ = messages_;
@@ -1088,9 +1248,11 @@ void BuiltinAgent::fail(Error error, const QString& message) {
     if (!running_) return;
     running_ = false;
     timeoutTimer_->stop();
+    retryTimer_->stop();
     requestId_.clear();
     messages_ = history_;
-    resetRequestUsage();
+    // A request that ended in an error may still have consumed input tokens.
+    commitRequestUsage();
     const qint64 durationMs = elapsed_.isValid() ? elapsed_.elapsed() : -1;
     emitUsageReport();
     emit errorOccurred(error, message);

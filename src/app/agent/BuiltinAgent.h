@@ -36,8 +36,11 @@ public:
 
 signals:
     void chunk(const QString& requestId, const QByteArray& data);
+    // retryAfterMs mirrors the server's Retry-After header (typically on 429);
+    // -1 means the header was absent or unparseable.
     void finished(const QString& requestId, int httpStatus,
-                  const QByteArray& errorBody, const QString& networkError);
+                  const QByteArray& errorBody, const QString& networkError,
+                  int retryAfterMs = -1);
 };
 
 class NetworkAgentApiTransport : public AgentApiTransport {
@@ -156,6 +159,14 @@ public:
     // first when it is exceeded; a body still too large fails with
     // REQUEST_TOO_LARGE. Defaults to 24 MiB (the API caps requests at ~32 MiB).
     void setMaxRequestBytes(qint64 bytes);
+    // Transient failures (429, 408, 5xx, network errors, and retryable stream
+    // error events) are retried with exponential backoff while the stream has
+    // not produced visible text. Defaults: 2 retries starting at 1 s.
+    void setMaxRetries(int retries);
+    void setRetryBaseDelayMs(int milliseconds);
+    // Marks tools/system/latest message with ephemeral cache breakpoints so the
+    // growing conversation prefix is billed as cache reads. On by default.
+    void setPromptCachingEnabled(bool enabled);
 
     const QString& model() const { return model_; }
     bool isRunning() const { return running_; }
@@ -187,6 +198,13 @@ signals:
     // panel can show live usage without waiting for the turn.
     void usageUpdated(
         const csdstudio::app::agent::BuiltinAgent::UsageReport& report);
+    // Emitted when a transient failure is being retried after the delay.
+    void retryScheduled(int attempt, int maxAttempts, int delayMs,
+                        const QString& reason);
+    // Emitted once when a 400 response indicates the endpoint rejects cache
+    // breakpoints; caching is then disabled for the rest of the session and the
+    // request is retried immediately.
+    void promptCachingDisabled(const QString& reason);
     // Emitted when screenshots were dropped to keep the request body under the
     // byte ceiling: all images outside the current turn are pruned before each
     // request, then current-turn images oldest-first only if the body is still
@@ -213,7 +231,14 @@ private:
 
     AgentApiTransport* transport();
     void connectTransport();
-    void sendRequest();
+    void sendRequest(bool isRetry = false);
+    // Schedules a bounded retry for a transient failure; false means the caller
+    // should surface the error instead. retryAfterMs, when >= 0, overrides the
+    // exponential backoff (bounded to a minute so a turn cannot stall forever).
+    bool maybeRetryRequest(const QString& reason, int retryAfterMs = -1);
+    // Clears per-attempt stream state and stops the inactivity timer while a
+    // retry or a cache-policy fallback is pending.
+    void resetRequestStateForRetry();
     void handleChunk(const QByteArray& data);
     void handleFrame(const QByteArray& frame);
     void handleEvent(const QString& type, const QJsonObject& payload);
@@ -251,8 +276,13 @@ private:
     int requestTimeoutMs_ = 180000;
     int contextBudgetTokens_ = 200000;
     qint64 maxRequestBytes_ = 24 * 1024 * 1024;
+    int maxRetries_ = 2;
+    int retryBaseDelayMs_ = 1000;
+    int retryAttempt_ = 0;
+    bool promptCaching_ = true;
 
     QTimer* timeoutTimer_ = nullptr;
+    QTimer* retryTimer_ = nullptr;
     QElapsedTimer elapsed_;
 
     bool running_ = false;

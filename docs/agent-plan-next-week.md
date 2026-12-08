@@ -179,3 +179,15 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `REQUEST_TOO_LARGE`。结束会话同样清空内置历史。「用量」行与 token 显示边界
   一并修正。`test_builtin_agent` 已补跨轮历史、取消回滚、裁剪、价格估算、
   旧截图清理与请求体超限覆盖。
+- 12-08 续二十九（P3 稳定性与成本）：内置 Agent 对 408 / 429 / 5xx 与网络错误
+  指数退避重试（默认 2 次，1s 起、上限 30s），已展示流式文本后不再重试；
+  重试写入日志与对话页。请求加 prompt caching：tools 末尾 / system / 最后一条
+  消息共 3 个 `ephemeral` 断点，仅作用于请求副本，历史不累积；缓存读写已计入
+  用量与费用。`test_builtin_agent` 已补重试、重试耗尽、不重复文本与缓存开关。
+- 12-08 续三十（P3 重试 / 缓存健壮性）：失败或被重试的请求只要已上报 `usage` 就结算
+  token 与费用（取消、失败路径同样结算）；429 的 `Retry-After` 优先于指数退避，
+  限幅 0–60s；工具循环内每次请求各自拥有重试预算；流式 `error` 事件中的
+  `overloaded_error` / `rate_limit_error` / `api_error` / `timeout_error` 也按瞬时错误
+  重试；400 且报错指向缓存策略时自动关闭 prompt caching 并立即重试一次，本会话保持
+  关闭且不消耗重试预算。会话页新增对应日志与系统行。`test_builtin_agent` 已补网络
+  错误重试、`Retry-After`、逐请求预算、失败请求用量、流式错误事件与缓存回退覆盖。

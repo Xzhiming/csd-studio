@@ -472,6 +472,35 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                         QStringLiteral("截图省略 · %1 张（仅保留本轮截图）")
                             .arg(removedImages));
             });
+    connect(builtin_, &BuiltinAgent::retryScheduled, this,
+            [this](int attempt, int maxAttempts, int delayMs,
+                   const QString& reason) {
+                const QString line =
+                    QStringLiteral("[%1] 请求失败（%2），将在 %3 ms 后第 %4/%5 次重试。")
+                        .arg(timestamp(), reason.left(120))
+                        .arg(delayMs)
+                        .arg(attempt)
+                        .arg(maxAttempts);
+                appendLog(line);
+                if (conversationView_) {
+                    conversationView_->addSystemLine(
+                        QStringLiteral("请求重试 %1/%2 · %3")
+                            .arg(attempt)
+                            .arg(maxAttempts)
+                            .arg(reason.left(120)));
+                }
+            });
+    connect(builtin_, &BuiltinAgent::promptCachingDisabled, this,
+            [this](const QString& reason) {
+                const QString line =
+                    QStringLiteral("[%1] 接口不接受 prompt caching（%2），"
+                                   "本次会话已关闭缓存并立即重试。")
+                        .arg(timestamp(), reason.left(120));
+                appendLog(line);
+                if (conversationView_)
+                    conversationView_->addSystemLine(
+                        QStringLiteral("已关闭 prompt caching · 立即重试"));
+            });
 
     // The panel stays open while the user edits, so refresh its context instead
     // of snapshotting it once. Only rewrite the text when the JSON actually

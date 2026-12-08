@@ -3,6 +3,7 @@
 // round limit and cancellation. A fake transport keeps the suite offline.
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -59,6 +60,11 @@ struct Signals {
     bool priced = false;
     int trimmedMessages = 0;
     int prunedImages = 0;
+    int retries = 0;
+    int lastRetryDelay = -1;
+    QString retryReason;
+    int cachingDisabled = 0;
+    QString cacheDisableReason;
 };
 
 void connectAll(BuiltinAgent& agent, Signals& seen) {
@@ -103,6 +109,17 @@ void connectAll(BuiltinAgent& agent, Signals& seen) {
                      });
     QObject::connect(&agent, &BuiltinAgent::imagesPruned,
                      [&seen](int removedImages) { seen.prunedImages += removedImages; });
+    QObject::connect(&agent, &BuiltinAgent::retryScheduled,
+                     [&seen](int, int, int delayMs, const QString& reason) {
+                         ++seen.retries;
+                         seen.lastRetryDelay = delayMs;
+                         seen.retryReason = reason;
+                     });
+    QObject::connect(&agent, &BuiltinAgent::promptCachingDisabled,
+                     [&seen](const QString& reason) {
+                         ++seen.cachingDisabled;
+                         seen.cacheDisableReason = reason;
+                     });
 }
 
 void pushEvent(QByteArray& output, const QString& name, const QJsonObject& payload) {
@@ -158,6 +175,53 @@ QByteArray sseText(const QString& text, int inputTokens = -1,
     pushEvent(output, QStringLiteral("message_stop"),
               QJsonObject{{QStringLiteral("type"), QStringLiteral("message_stop")}});
     return output;
+}
+
+// Text is shown but the stream never completes: used to prove that a late
+// failure is not retried (that would duplicate the visible text).
+QByteArray ssePartialText(const QString& text) {
+    QByteArray output = sseStart();
+    pushEvent(output, QStringLiteral("content_block_start"),
+              QJsonObject{{QStringLiteral("type"), QStringLiteral("content_block_start")},
+                          {QStringLiteral("index"), 0},
+                          {QStringLiteral("content_block"),
+                           QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                       {QStringLiteral("text"), QString()}}}});
+    pushEvent(output, QStringLiteral("content_block_delta"),
+              QJsonObject{{QStringLiteral("type"), QStringLiteral("content_block_delta")},
+                          {QStringLiteral("index"), 0},
+                          {QStringLiteral("delta"),
+                           QJsonObject{{QStringLiteral("type"), QStringLiteral("text_delta")},
+                                       {QStringLiteral("text"), text}}}});
+    pushEvent(output, QStringLiteral("content_block_stop"),
+              QJsonObject{{QStringLiteral("type"), QStringLiteral("content_block_stop")},
+                          {QStringLiteral("index"), 0}});
+    return output;
+}
+
+// A 200 response whose stream turns into an error event (e.g. overloaded).
+QByteArray sseError(const QString& type, const QString& message) {
+    QByteArray output;
+    pushEvent(output, QStringLiteral("error"),
+              QJsonObject{{QStringLiteral("type"), QStringLiteral("error")},
+                          {QStringLiteral("error"),
+                           QJsonObject{{QStringLiteral("type"), type},
+                                       {QStringLiteral("message"), message}}}});
+    return output;
+}
+
+void spinEvents() {
+    QCoreApplication::processEvents();
+}
+
+// Keeps the event loop alive long enough for a delayed retry timer to fire.
+void waitEvents(int milliseconds) {
+    QElapsedTimer timer;
+    timer.start();
+    do {
+        QCoreApplication::processEvents();
+    } while (timer.elapsed() < milliseconds);
+    QCoreApplication::processEvents();
 }
 
 QByteArray sseToolUse(const QString& id, const QString& name,
@@ -249,11 +313,30 @@ void testTextTurnWithSplitChunks() {
     assert(body.value(QStringLiteral("max_tokens")).toInt() == 64000);
     assert(body.value(QStringLiteral("fallbacks")).toString() ==
            QStringLiteral("default"));
-    assert(body.value(QStringLiteral("system")).toString() ==
+    // Caching: system is a block array with a breakpoint; the latest message
+    // carries one too.
+    const QJsonArray system = body.value(QStringLiteral("system")).toArray();
+    assert(system.size() == 1);
+    const QJsonObject systemBlock = system.at(0).toObject();
+    assert(systemBlock.value(QStringLiteral("text")).toString() ==
            QStringLiteral("You are test."));
+    assert(systemBlock.value(QStringLiteral("cache_control"))
+               .toObject()
+               .value(QStringLiteral("type"))
+               .toString() == QStringLiteral("ephemeral"));
     assert(!body.contains(QStringLiteral("tools")));
     const QJsonArray messages = body.value(QStringLiteral("messages")).toArray();
     assert(messages.size() == 1);
+    assert(messages.at(0)
+               .toObject()
+               .value(QStringLiteral("content"))
+               .toArray()
+               .at(0)
+               .toObject()
+               .value(QStringLiteral("cache_control"))
+               .toObject()
+               .value(QStringLiteral("type"))
+               .toString() == QStringLiteral("ephemeral"));
     assert(messages.at(0).toObject().value(QStringLiteral("role")).toString() ==
            QStringLiteral("user"));
     assert(messages.at(0)
@@ -325,6 +408,10 @@ void testToolLoop() {
     assert(tool.value(QStringLiteral("name")).toString() ==
            QStringLiteral("get_project_info"));
     assert(tool.value(QStringLiteral("input_schema")).isObject());
+    assert(tool.value(QStringLiteral("cache_control"))
+               .toObject()
+               .value(QStringLiteral("type"))
+               .toString() == QStringLiteral("ephemeral"));
     assert(!tool.contains(QStringLiteral("inputSchema")));
     assert(!tool.contains(QStringLiteral("annotations")));
     assert(!tool.contains(QStringLiteral("title")));
@@ -409,6 +496,7 @@ void testApiError() {
     assert(!seen.finishedOk);
     assert(seen.errorName == QStringLiteral("API_ERROR"));
     assert(seen.errorMessage == QStringLiteral("bad model"));
+    assert(seen.retries == 0); // 400 is not transient
 }
 
 void testToolLoopLimit() {
@@ -715,6 +803,349 @@ void testRequestTooLargeWithoutImages() {
     assert(transport.bodies.isEmpty());
 }
 
+void testRetriesTransientErrors() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(2);
+    agent.setRetryBaseDelayMs(0);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_r1"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    assert(transport.bodies.size() == 1);
+
+    const QJsonObject apiError{
+        {QStringLiteral("error"),
+         QJsonObject{{QStringLiteral("message"), QStringLiteral("rate limited")}}}};
+    transport.finished(transport.lastId(), 429,
+                       QJsonDocument(apiError).toJson(QJsonDocument::Compact),
+                       QString());
+    assert(seen.retries == 1);
+    assert(seen.lastRetryDelay == 0);
+    assert(seen.retryReason == QStringLiteral("rate limited"));
+    spinEvents();
+    assert(transport.bodies.size() == 2);
+
+    transport.finished(transport.lastId(), 503, QByteArray(), QString());
+    assert(seen.retries == 2);
+    spinEvents();
+    assert(transport.bodies.size() == 3);
+
+    // The third failure exhausts the two allowed retries.
+    transport.finished(transport.lastId(), 500, QByteArray(), QString());
+    assert(!agent.isRunning());
+    assert(seen.finished);
+    assert(!seen.finishedOk);
+    assert(seen.errorName == QStringLiteral("API_ERROR"));
+    assert(transport.bodies.size() == 3);
+}
+
+void testNoRetryAfterVisibleText() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(3);
+    agent.setRetryBaseDelayMs(0);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_r2"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    transport.chunk(transport.lastId(), ssePartialText(QStringLiteral("partial")));
+    assert(seen.texts.size() == 1);
+    transport.finished(transport.lastId(), 500, QByteArray(), QString());
+
+    assert(seen.retries == 0);
+    assert(!agent.isRunning());
+    assert(seen.finished);
+    assert(!seen.finishedOk);
+    assert(seen.errorName == QStringLiteral("API_ERROR"));
+    spinEvents();
+    assert(transport.bodies.size() == 1);
+}
+
+void testRetriesNetworkError() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(1);
+    agent.setRetryBaseDelayMs(0);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_n1"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    transport.finished(transport.lastId(), 0, QByteArray(),
+                       QStringLiteral("connection reset"));
+    assert(seen.retries == 1);
+    assert(seen.retryReason == QStringLiteral("connection reset"));
+    spinEvents();
+    assert(transport.bodies.size() == 2);
+
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("recovered"), 5, 2));
+    assert(!agent.isRunning());
+    assert(seen.finished);
+    assert(seen.finishedOk);
+    assert(seen.result == QStringLiteral("recovered"));
+    assert(seen.turnInput == 5);
+    assert(seen.turnOutput == 2);
+}
+
+void testRetryAfterOverridesBackoff() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(1);
+    // 1 s backoff would be used if the header were ignored.
+    agent.setRetryBaseDelayMs(1000);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_n2"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    transport.finished(transport.lastId(), 429, QByteArray(), QString(), 7);
+    assert(seen.retries == 1);
+    assert(seen.lastRetryDelay == 7);
+    waitEvents(20);
+    assert(transport.bodies.size() == 2);
+
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("ok")));
+    assert(seen.finishedOk);
+}
+
+void testRetryBudgetPerRequest() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(1);
+    agent.setRetryBaseDelayMs(0);
+    agent.setToolDefinitions([](Profile) {
+        return QJsonArray{QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("run_lint")},
+            {QStringLiteral("description"), QStringLiteral("lint")},
+            {QStringLiteral("inputSchema"),
+             QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}}};
+    });
+    agent.setToolInvoker([](const QString&, const QString&, const QJsonObject&,
+                            QString*) { return ToolResult{}; });
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_n3"), Profile::Read,
+                       QStringLiteral("loop"), &error));
+    // First request fails once, then succeeds with a tool call.
+    transport.finished(transport.lastId(), 503, QByteArray(), QString());
+    assert(seen.retries == 1);
+    spinEvents();
+    assert(transport.bodies.size() == 2);
+    transport.chunk(transport.lastId(),
+                    sseToolUse(QStringLiteral("toolu_x"), QStringLiteral("run_lint"),
+                               QStringLiteral("{}")));
+    assert(seen.toolStarts.size() == 1);
+    // The follow-up request after the tool result has its own retry budget.
+    assert(transport.bodies.size() == 3);
+    transport.finished(transport.lastId(), 503, QByteArray(), QString());
+    assert(seen.retries == 2);
+    spinEvents();
+    assert(transport.bodies.size() == 4);
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("done")));
+    assert(seen.finishedOk);
+    assert(seen.result == QStringLiteral("done"));
+}
+
+void testFailedAttemptUsageCounted() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(1);
+    agent.setRetryBaseDelayMs(0);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_n4"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    // The server reported usage before the connection failed; those input
+    // tokens were billed even though the attempt was retried.
+    transport.chunk(transport.lastId(), sseStart(100, 1));
+    transport.finished(transport.lastId(), 500, QByteArray(), QString());
+    assert(seen.retries == 1);
+    assert(seen.turnInput == 100);
+    assert(seen.turnOutput == 1);
+    spinEvents();
+    assert(transport.bodies.size() == 2);
+
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("ok"), 50, 5));
+    assert(seen.finishedOk);
+    assert(seen.turnInput == 150);
+    assert(seen.turnOutput == 6);
+    assert(seen.sessionInput == 150);
+    assert(seen.sessionOutput == 6);
+}
+
+void testRetriesStreamErrorEvent() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(1);
+    agent.setRetryBaseDelayMs(0);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_n7"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    transport.chunk(transport.lastId(),
+                    sseError(QStringLiteral("overloaded_error"),
+                             QStringLiteral("Overloaded")));
+    assert(seen.retries == 1);
+    assert(seen.retryReason == QStringLiteral("Overloaded"));
+    spinEvents();
+    assert(transport.bodies.size() == 2);
+
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("ok")));
+    assert(seen.finishedOk);
+    assert(seen.result == QStringLiteral("ok"));
+}
+
+void testDoesNotRetryStreamInvalidRequest() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRetries(2);
+    agent.setRetryBaseDelayMs(0);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_n8"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    transport.chunk(transport.lastId(),
+                    sseError(QStringLiteral("invalid_request_error"),
+                             QStringLiteral("bad input")));
+    assert(seen.retries == 0);
+    assert(!agent.isRunning());
+    assert(seen.errorName == QStringLiteral("API_ERROR"));
+    assert(seen.errorMessage == QStringLiteral("bad input"));
+}
+
+void testCachePolicyFallback() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setInstructions([]() { return QStringLiteral("sys"); });
+    agent.setToolDefinitions([](Profile) {
+        return QJsonArray{QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("get_project_info")},
+            {QStringLiteral("description"), QStringLiteral("info")},
+            {QStringLiteral("inputSchema"),
+             QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}}};
+    });
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_n5"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    // Caching is on by default: the first request carries breakpoints.
+    assert(transport.bodies.first()
+               .value(QStringLiteral("system"))
+               .toArray()
+               .at(0)
+               .toObject()
+               .contains(QStringLiteral("cache_control")));
+
+    const QJsonObject apiError{
+        {QStringLiteral("error"),
+         QJsonObject{{QStringLiteral("message"),
+                      QStringLiteral("prompt caching is not supported")}}}};
+    transport.finished(transport.lastId(), 400,
+                       QJsonDocument(apiError).toJson(QJsonDocument::Compact),
+                       QString());
+    // The fallback is immediate and does not consume the retry budget.
+    assert(seen.cachingDisabled == 1);
+    assert(seen.retries == 0);
+    assert(seen.cacheDisableReason.contains(QStringLiteral("not supported")));
+    spinEvents();
+    assert(transport.bodies.size() == 2);
+    const QJsonObject retried = transport.bodies.last();
+    assert(retried.value(QStringLiteral("system")).isString());
+    assert(!retried.value(QStringLiteral("tools"))
+                .toArray()
+                .at(0)
+                .toObject()
+                .contains(QStringLiteral("cache_control")));
+    assert(!retried.value(QStringLiteral("messages"))
+                .toArray()
+                .at(0)
+                .toObject()
+                .value(QStringLiteral("content"))
+                .toArray()
+                .at(0)
+                .toObject()
+                .contains(QStringLiteral("cache_control")));
+
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("ok")));
+    assert(seen.finishedOk);
+
+    // The fallback sticks for the rest of the session.
+    assert(agent.start(QStringLiteral("turn_n6"), Profile::Read,
+                       QStringLiteral("again"), &error));
+    assert(transport.bodies.last().value(QStringLiteral("system")).isString());
+    agent.cancel();
+}
+
+void testPromptCachingCanBeDisabled() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setPromptCachingEnabled(false);
+    agent.setInstructions([]() { return QStringLiteral("sys"); });
+    agent.setToolDefinitions([](Profile) {
+        return QJsonArray{QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("get_project_info")},
+            {QStringLiteral("description"), QStringLiteral("info")},
+            {QStringLiteral("inputSchema"),
+             QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}}};
+    });
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_c1"), Profile::Read,
+                       QStringLiteral("hi"), &error));
+    const QJsonObject body = transport.bodies.first();
+    assert(body.value(QStringLiteral("system")).isString());
+    const QJsonArray tools = body.value(QStringLiteral("tools")).toArray();
+    assert(!tools.at(0).toObject().contains(QStringLiteral("cache_control")));
+    const QJsonArray messages = body.value(QStringLiteral("messages")).toArray();
+    assert(!messages.at(0)
+                .toObject()
+                .value(QStringLiteral("content"))
+                .toArray()
+                .at(0)
+                .toObject()
+                .contains(QStringLiteral("cache_control")));
+    agent.cancel();
+}
+
 void testBufferedNonStreamResponse() {
     FakeTransport transport;
     BuiltinAgent agent;
@@ -785,6 +1216,16 @@ int main(int argc, char** argv) {
     testOldTurnScreenshotsPruned();
     testOversizedRequestStripsImages();
     testRequestTooLargeWithoutImages();
+    testRetriesTransientErrors();
+    testNoRetryAfterVisibleText();
+    testRetriesNetworkError();
+    testRetryAfterOverridesBackoff();
+    testRetryBudgetPerRequest();
+    testFailedAttemptUsageCounted();
+    testRetriesStreamErrorEvent();
+    testDoesNotRetryStreamInvalidRequest();
+    testCachePolicyFallback();
+    testPromptCachingCanBeDisabled();
     testBufferedNonStreamResponse();
     testMissingApiKey();
     std::cout << "test_builtin_agent passed\n";
