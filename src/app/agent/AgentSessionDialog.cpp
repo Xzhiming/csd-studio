@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -527,19 +528,27 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             &AgentSessionDialog::onReviewItemActivated);
     connect(reviewTree_, &QTreeWidget::itemSelectionChanged, this,
             &AgentSessionDialog::updateUndoDocumentButton);
-    // The profile is baked into the turn token. Switching it rotates the token
-    // for the next turn but keeps the conversation: the profile applies per
-    // turn, not per session (design 5.3), so the agent does not lose everything
-    // it already read just because the user opened up write tools.
+    // The profile is baked into the turn token, and the CLI's MCP tool list
+    // changes with it. Resuming a CLI conversation into a different tool list
+    // makes Claude Code add/remove tools mid-conversation; the proxy-backed
+    // model only sees the names and cannot call them. So a profile switch drops
+    // the CLI conversation for the next send (the visible transcript stays).
     connect(profileCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
                 QSettings().setValue(QStringLiteral("agent/profile"),
                                      profileName(selectedProfile()));
+                const bool hadConversation = !cliResumeSessionId_.isEmpty();
+                cliResumeSessionId_.clear();
+                cliSessionToolFingerprint_.clear();
+                if (launcher_) launcher_->setResumeSessionId(QString());
+                if (hadConversation && conversationView_) {
+                    conversationView_->addSystemLine(QStringLiteral(
+                        "权限档位已切换 · 工具集变化无法在旧 CLI 会话中热加载，"
+                        "下一轮将开始新的会话（面板记录保留）"));
+                }
                 if (!bridge_ || !bridge_->isRunning() || turnId_.isEmpty()) return;
                 if (agentRunning()) return;
                 prepareTurn();
-                // Record the new profile for the next app start; the CLI session
-                // id stays so the restored conversation can continue.
                 persistConversationMeta();
                 updateUi();
             });
@@ -980,6 +989,7 @@ void AgentSessionDialog::restartAgent() {
     // continuation must not bring the old one back after a restart.
     forgetResumableConversation();
     cliResumeSessionId_.clear();
+    cliSessionToolFingerprint_.clear();
     if (launcher_) launcher_->setResumeSessionId(QString());
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
     resetCliUsage();
@@ -1048,6 +1058,7 @@ void AgentSessionDialog::stopSession() {
     // over. (The model-side history is internal, not the visible transcript.)
     if (builtin_) builtin_->resetConversation();
     cliResumeSessionId_.clear();
+    cliSessionToolFingerprint_.clear();
     if (launcher_) launcher_->setResumeSessionId(QString());
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
     resetCliUsage();
@@ -1338,6 +1349,14 @@ bool AgentSessionDialog::agentRunning() const {
 Profile AgentSessionDialog::selectedProfile() const {
     return profileCombo_ ? static_cast<Profile>(profileCombo_->currentData().toInt())
                          : Profile::Read;
+}
+
+QString AgentSessionDialog::toolSurfaceFingerprint(Profile profile) const {
+    if (!bridge_) return QString();
+    const QByteArray json =
+        QJsonDocument(bridge_->tools().toolsJson(profile)).toJson(QJsonDocument::Compact);
+    return QString::fromLatin1(
+        QCryptographicHash::hash(json, QCryptographicHash::Sha256).toHex());
 }
 
 void AgentSessionDialog::updateRunModeUi() {
@@ -1712,13 +1731,21 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     // success clears it so the button cannot replay an old turn by accident.
     retryAvailable_ = !ok;
     if (!builtinMode() && launcher_) {
+        // Was this process started without --resume? Then it established a new
+        // CLI conversation under the current tool surface.
+        const bool freshConversation = cliResumeSessionId_.isEmpty();
         // Only a clean finish earns continuity: a failed/crashed turn may have
         // left the stored CLI session half-written, so the next launch starts a
         // new conversation instead of resuming into it.
         if (ok && !launcher_->sessionId().isEmpty()) {
+            if (freshConversation) {
+                cliSessionToolFingerprint_ =
+                    toolSurfaceFingerprint(selectedProfile());
+            }
             cliResumeSessionId_ = launcher_->sessionId();
         } else if (!ok) {
             cliResumeSessionId_.clear();
+            cliSessionToolFingerprint_.clear();
             launcher_->setResumeSessionId(QString());
         }
     }
@@ -1855,23 +1882,45 @@ void AgentSessionDialog::restorePreviousConversation() {
     const QJsonArray entries = AgentTranscriptStore::readEntries(saved.sessionDir);
     if (entries.isEmpty()) return;
 
-    // Point the next launch at the stored CLI conversation and show its
-    // transcript as the live one; the first new turn appends to that view and
-    // snapshots it into the new audit session directory.
-    cliResumeSessionId_ = saved.cliSessionId;
-    launcher_->setResumeSessionId(saved.cliSessionId);
+    // A CLI conversation can only be resumed while the tool definitions stay the
+    // same: otherwise Claude Code adds/removes tools mid-conversation (an API
+    // beta the proxy does not implement), and the model sees names without
+    // definitions. Replay a stale conversation for context, but start a new CLI
+    // session on the next send.
+    const bool resumable =
+        !saved.toolFingerprint.isEmpty() &&
+        saved.toolFingerprint == toolSurfaceFingerprint(selectedProfile());
     restoredSessionDir_ = saved.sessionDir;
+    if (resumable) {
+        // Point the next launch at the stored CLI conversation and show its
+        // transcript as the live one; the first new turn appends to that view and
+        // snapshots it into the new audit session directory.
+        cliResumeSessionId_ = saved.cliSessionId;
+        cliSessionToolFingerprint_ = saved.toolFingerprint;
+        launcher_->setResumeSessionId(saved.cliSessionId);
+    }
     const int shown = conversationView_->replayEntries(
         entries, QStringLiteral("上次保存时该调用尚未结束"));
-    conversationView_->addSystemLine(
-        QStringLiteral("已恢复上次会话 · %1 · %2 条 · 下一轮将继续此对话（session %3）")
-            .arg(QFileInfo(saved.sessionDir).fileName())
-            .arg(shown)
-            .arg(saved.cliSessionId.left(8)));
-    appendLog(QStringLiteral("[%1] 已恢复上次会话 %2（%3 条），"
-                             "下一轮将带 --resume 继续。")
-                  .arg(timestamp(), QFileInfo(saved.sessionDir).fileName())
-                  .arg(shown));
+    if (resumable) {
+        conversationView_->addSystemLine(
+            QStringLiteral("已恢复上次会话 · %1 · %2 条 · 下一轮将继续此对话（session %3）")
+                .arg(QFileInfo(saved.sessionDir).fileName())
+                .arg(shown)
+                .arg(saved.cliSessionId.left(8)));
+        appendLog(QStringLiteral("[%1] 已恢复上次会话 %2（%3 条），"
+                                 "下一轮将带 --resume 继续。")
+                      .arg(timestamp(), QFileInfo(saved.sessionDir).fileName())
+                      .arg(shown));
+    } else {
+        conversationView_->addSystemLine(
+            QStringLiteral("已恢复上次会话记录 · %1 · %2 条 · "
+                           "权限档位或工具集已变化，下一轮将开始新的 CLI 会话")
+                .arg(QFileInfo(saved.sessionDir).fileName())
+                .arg(shown));
+        appendLog(QStringLiteral("[%1] 上次会话的工具集与当前档位不一致，"
+                                 "不自动 --resume；下一轮新建 CLI 会话。")
+                      .arg(timestamp()));
+    }
     updateCliModelLabel();
 }
 
@@ -1885,10 +1934,14 @@ void AgentSessionDialog::persistConversationMeta() {
     meta.insert(QStringLiteral("runMode"),
                 builtin ? QStringLiteral("builtin") : QStringLiteral("cli"));
     // Empty means "the next app start must not continue this conversation"
-    // (failed / canceled turn, or explicit end). A profile switch keeps the
-    // session: the new profile only affects the next turn's token.
+    // (failed / canceled turn, profile switch, or explicit end).
     meta.insert(QStringLiteral("cliSessionId"),
                 builtin ? QString() : cliResumeSessionId_);
+    // Fingerprint of the tool definitions the CLI conversation was created with.
+    // A missing/different value means --resume would change the tool surface
+    // mid-conversation, which the proxy-backed model cannot consume.
+    meta.insert(QStringLiteral("toolFingerprint"),
+                builtin ? QString() : cliSessionToolFingerprint_);
     const QString model =
         builtin ? (modelEdit_ ? modelEdit_->text().trimmed() : QString())
                 : (cliReportedModel_.isEmpty() ? selectedCliModel()
@@ -1924,6 +1977,7 @@ void AgentSessionDialog::reportAgentError(const QString& message) {
     // resume into its possibly half-written stored session on the next launch.
     if (!builtinMode()) {
         cliResumeSessionId_.clear();
+        cliSessionToolFingerprint_.clear();
         if (launcher_) launcher_->setResumeSessionId(QString());
         // A crashed CLI session may be half-written; the next app start must
         // not resume into it automatically.
@@ -1942,6 +1996,7 @@ void AgentSessionDialog::reportCanceled(const QString& message) {
     // new conversation rather than resuming into it.
     if (!builtinMode()) {
         cliResumeSessionId_.clear();
+        cliSessionToolFingerprint_.clear();
         if (launcher_) launcher_->setResumeSessionId(QString());
         persistConversationMeta();
     }

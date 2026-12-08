@@ -174,6 +174,8 @@ ResumableConversation resumableCliConversation(const QString& auditDirectory,
         out.sessionDir = dir;
         out.model = meta.value(QStringLiteral("model")).toString();
         out.updatedAt = meta.value(QStringLiteral("updatedAt")).toString();
+        out.toolFingerprint =
+            meta.value(QStringLiteral("toolFingerprint")).toString();
         return out;
     }
     return ResumableConversation();

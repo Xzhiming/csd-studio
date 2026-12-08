@@ -284,6 +284,7 @@ int main(int argc, char* argv[]) {
     meta.insert(QStringLiteral("cliSessionId"), QStringLiteral("cli-123"));
     meta.insert(QStringLiteral("projectRoot"), QStringLiteral("/proj/a"));
     meta.insert(QStringLiteral("model"), QStringLiteral("provider/model"));
+    meta.insert(QStringLiteral("toolFingerprint"), QStringLiteral("fp-abc123"));
     AgentTranscriptStore::saveSessionMeta(cliSession, meta);
 
     bool metaFound = false;
@@ -299,6 +300,8 @@ int main(int argc, char* argv[]) {
               resumable.cliSessionId == QStringLiteral("cli-123"),
           "newest CLI conversation of the project is resumable");
     check(!resumable.model.isEmpty(), "resumable entry carries the model");
+    check(resumable.toolFingerprint == QStringLiteral("fp-abc123"),
+          "resumable entry carries the tool fingerprint");
     check(AgentTranscriptStore::resumableCliConversation(
               auditRoot, QStringLiteral("/proj/b"), 10)
               .sessionDir.isEmpty(),

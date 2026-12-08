@@ -820,7 +820,7 @@ revision: 1
   - `export`：+ CSB/JSON 导出 + 图集生成。
   - `full`：+ 自定义导出目录 + 批量覆盖 + 更高写入上限。
 - 危险操作（删除节点、覆盖导出文件、保存未命名文档）默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝或超时返回 `PERMISSION_DENIED` / `NEEDS_CONFIRMATION`。调用方必须把 MCP 客户端超时配置得大于该值；不要要求 Agent 通过重复调用来“碰运气”。
-- 权限档位在 Turn 开始时绑定到 token，Turn 进行中不可切换；面板上的档位切换对**下一轮**生效（每轮新 token 自带新档位），不需要新建会话。
+- 权限档位在 Turn 开始时绑定到 token，Turn 进行中不可切换；面板上的档位切换对**下一轮**生效（每轮新 token 自带新档位）。工具集随档位变化，而 Claude Code 只能通过 API beta 在会话中途增删工具定义，代理模型无法消费；因此切换档位会**丢弃 CLI 会话续接**（`--resume`），下一轮新建 CLI 会话，面板上的对话记录保留。
 - 单轮最多写入次数/节点数设上限（如 500 次工具调用、2000 个节点变更），超出终止并提示用户拆分任务。
 - 所有写入必须带 `expectedRevision`；不匹配返回 `STALE_REVISION`，避免覆盖用户并行修改。
 
@@ -1576,8 +1576,7 @@ P3 进度（12-08）续二十：设计图读取与档位记忆——新增只读
 超大图解码时先限制到 4096 内，路径经规范化后必须落在 csd/res 根内。
 `get_resources` 的 `path` 改为统一相对资源根（此前带 `dir` 时省略了目录前缀），
 结果可直接回传给 `read_asset_image`。权限档位写入 `QSettings`（`agent/profile`），
-重启后保留上次选择；切档位不再清空 CLI resume id——按设计 5.3 档位只对下一轮生效，
-保留同一会话，避免用户为了开写权限而丢掉 Agent 已读到的上下文。
+重启后保留上次选择。（续二十二修正：切档位仍需新建 CLI 会话。）
 `csd-design-to-ui` Skill 升到 revision 2：前置检查加入「get_resources 定位 →
 read_asset_image 看图」和「工具列表没有写工具时先请用户切到可编辑」，manifest
 revision 3 增补 `read_asset_image`。`test_agent_bridge` 断言 20 个只读工具、
@@ -1589,6 +1588,19 @@ P3 进度（12-08）续二十一：工具卡默认折叠——工具调用卡片
 `toolDetails` 容器里默认隐藏；展开后左侧缩进一级，状态（运行中 / OK · ms / 失败）
 始终留在头部。回放与实时卡片一致，都从折叠开始，不持久化展开状态。
 `test_agent_conversation_view` 断言默认折叠、点击展开、再次点击收起与开关状态。
+
+P3 进度（12-08）续二十二：工具集指纹与续接守卫——真实会话证明「切档位保留 CLI
+会话」（续二十）不可行：`--resume` 复用一个工具列表已变化的 Claude Code 会话时，
+CLI 会在会话中途发出 `deferred_tools_delta`，通过 API beta 动态增删工具定义；代理
+模型只拿到工具名、拿不到定义（`toolSearchAbsent: true`），于是开了可编辑档位却仍
+只能读。同一会话后续「继续」也沿用已写入存储记录的错误工具集，持续失败。修复：
+`turn` 成功时把当前档位 `toolsJson()` 的 SHA-256 写入面板状态与
+`session-meta.json` 的 `toolFingerprint`；只有指纹一致才 `--resume`，否则回放
+transcript 但下一轮新建 CLI 会话（面板记录保留），并提示「权限档位或工具集已变化」。
+切档位立即清空 resume id 与指纹；失败 / 取消 / 重新开始 / 结束会话同样清空。
+这同时覆盖未来应用升级增删工具后旧会话不可续的情形。旧版本 meta 没有
+`toolFingerprint`，一律按不兼容处理——用户当前卡住的会话在升级后首轮即新建会话。
+`test_agent_conversation_view` 覆盖指纹随 meta 往返。
 
 ---
 

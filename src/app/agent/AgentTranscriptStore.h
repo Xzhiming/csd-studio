@@ -59,6 +59,9 @@ struct ResumableConversation {
     QString cliSessionId;
     QString model;
     QString updatedAt;
+    // Hash of the tool definitions the CLI conversation was created with. The
+    // caller resumes only when it still matches the current tool surface.
+    QString toolFingerprint;
 };
 // Newest session for `projectRoot` that can be continued: it must have a
 // session-meta.json, be a CLI conversation, and carry a non-empty CLI session

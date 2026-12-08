@@ -285,3 +285,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   容器，展开后缩进一级；运行中 / OK · ms / 失败状态始终留在头部。实时与回放
   卡片都默认折叠，不保存展开状态。`test_agent_conversation_view` 覆盖默认折叠、
   点击展开、再次收起与开关状态。
+- 12-08 续四十七（P3 工具集指纹）：真实会话发现切档位保留 `--resume` 会让 Claude
+  Code 在会话中途用 `deferred_tools_delta` 增删工具定义（API beta），代理模型只
+  拿到名字、没有定义，开了可编辑仍只能读。现在 turn 成功时把当前档位
+  `toolsJson()` 的 SHA-256 存入面板状态与 `session-meta.json` 的
+  `toolFingerprint`；恢复会话时指纹不一致只回放 transcript，不设 `--resume`，
+  下一轮新建 CLI 会话并在对话里说明。切档位、失败、取消、重新开始、结束会话
+  都清空指纹；旧 meta 无指纹按不兼容处理。`test_agent_conversation_view` 覆盖
+  指纹往返。

@@ -100,6 +100,10 @@ private:
     // Empty means "let the CLI pick its configured default"; otherwise the combo's
     // current text is passed as `--model` (an alias like "opus" or a full ID).
     QString selectedCliModel() const;
+    // Hash of the MCP tool definitions the CLI sees for `profile`. A CLI session
+    // can only be resumed while this stays the same: changing the tool surface
+    // mid-conversation goes through an API beta the proxy may not implement.
+    QString toolSurfaceFingerprint(Profile profile) const;
     void handleAssistantText(const QString& text);
     void handleAssistantTextDelta(const QString& text);
     void handleToolCallStarted(const QString& toolName, const QString& callId,
@@ -187,6 +191,10 @@ private:
     // cleared on restart / session end / profile change / failed turn. Each turn
     // still gets a fresh MCP token; --resume only carries the conversation.
     QString cliResumeSessionId_;
+    // Tool surface the CLI conversation was created with. A resumed process must
+    // see exactly the same tool definitions or Claude Code tries to add/remove
+    // them mid-conversation, which the proxy model cannot consume.
+    QString cliSessionToolFingerprint_;
     // Session directory whose transcript was restored at panel creation; an
     // explicit end/restart must clear its metadata too, before the first new
     // turn writes a fresh directory.
