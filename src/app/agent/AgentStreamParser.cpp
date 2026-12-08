@@ -238,6 +238,15 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
         }
         out.sessionId = event.value(QStringLiteral("session_id")).toString();
         out.durationMs = event.value(QStringLiteral("duration_ms")).toInteger(-1);
+        const QJsonObject usage = event.value(QStringLiteral("usage")).toObject();
+        out.inputTokens = usage.value(QStringLiteral("input_tokens")).toInteger(-1);
+        out.outputTokens = usage.value(QStringLiteral("output_tokens")).toInteger(-1);
+        out.cacheReadTokens =
+            usage.value(QStringLiteral("cache_read_input_tokens")).toInteger(-1);
+        out.cacheWriteTokens =
+            usage.value(QStringLiteral("cache_creation_input_tokens")).toInteger(-1);
+        const QJsonValue cost = event.value(QStringLiteral("total_cost_usd"));
+        if (cost.isDouble()) out.costUsd = cost.toDouble();
         out.raw = event;
         events.append(out);
         return events;

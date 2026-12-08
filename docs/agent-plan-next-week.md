@@ -259,3 +259,9 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `test_agent_stream_parser` / `test_agent_conversation_view` / `test_agent_launcher`
   补增量解析、气泡合并与假 CLI 顺序用例；真实 CLI（代理模型）探针实测 156 个增量
   在约 20 秒内陆续到达。
+- 12-08 续四十三（P3 CLI 用量与费用）：`result` 事件的 `usage` 与
+  `total_cost_usd` 解析进 `AgentEvent`，`AgentLauncher` 新增 `turnUsage` 信号；
+  CLI 表单加「用量」行（本轮 token / 缓存 / 美元估算 + 会话累计），回合日志同步
+  输出一行用量，重新开始 / 结束会话清零。未上报字段保持 -1，无报价的代理不显示
+  费用。`test_agent_stream_parser` 覆盖有/无 usage，`test_agent_launcher` 断言
+  信号值与假 CLI 往返。

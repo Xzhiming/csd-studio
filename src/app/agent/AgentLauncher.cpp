@@ -503,6 +503,13 @@ void AgentLauncher::handleEvent(const AgentEvent& event) {
                      "Claude Code 认证失败。请先在终端运行 `claude` 并完成登录，"
                      "然后重试。"));
         }
+        if (event.inputTokens >= 0 || event.outputTokens >= 0 ||
+            event.cacheReadTokens >= 0 || event.cacheWriteTokens >= 0 ||
+            event.costUsd >= 0.0) {
+            emit turnUsage(event.inputTokens, event.outputTokens,
+                           event.cacheReadTokens, event.cacheWriteTokens,
+                           event.costUsd);
+        }
         emit turnFinished(event.ok, event.text, event.durationMs);
         break;
 

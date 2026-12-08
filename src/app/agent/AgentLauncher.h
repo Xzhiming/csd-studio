@@ -103,6 +103,11 @@ signals:
     void toolCallFinished(const QString& toolName, const QString& callId,
                           bool ok, const QString& summary, qint64 durationMs);
     void turnFinished(bool ok, const QString& resultText, qint64 durationMs);
+    // Token usage and the CLI's own cost estimate for the turn that just ended.
+    // -1 marks a field the CLI did not report (e.g. a proxy without pricing).
+    void turnUsage(qint64 inputTokens, qint64 outputTokens,
+                   qint64 cacheReadTokens, qint64 cacheWriteTokens,
+                   double costUsd);
     void stderrText(const QString& text);
     void errorOccurred(Error error, const QString& message);
     void canceled();

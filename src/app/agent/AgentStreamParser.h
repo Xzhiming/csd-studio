@@ -33,6 +33,13 @@ struct AgentEvent {
     bool ok = true;      // ToolCallFinished / TurnFinished
     QString summary;     // ToolCallFinished
     qint64 durationMs = -1; // TurnFinished when reported by the CLI
+    // TurnFinished token usage. -1 means the CLI did not report that field.
+    qint64 inputTokens = -1;
+    qint64 outputTokens = -1;
+    qint64 cacheReadTokens = -1;
+    qint64 cacheWriteTokens = -1;
+    // total_cost_usd for this turn; -1 when the CLI/proxy did not price it.
+    double costUsd = -1.0;
     QJsonObject raw;     // Original event for diagnostics
 };
 

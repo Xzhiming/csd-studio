@@ -107,6 +107,10 @@ private:
     void handleToolCallFinished(const QString& toolName, const QString& callId,
                                 bool ok, const QString& summary, qint64 durationMs);
     void handleTurnFinished(bool ok, const QString& resultText, qint64 durationMs);
+    void handleTurnUsage(qint64 inputTokens, qint64 outputTokens,
+                         qint64 cacheReadTokens, qint64 cacheWriteTokens,
+                         double costUsd);
+    void resetCliUsage();
     void updateUsageDisplay(const BuiltinAgent::UsageReport& report);
     void reportAgentError(const QString& message);
     void reportCanceled(const QString& message);
@@ -180,6 +184,15 @@ private:
     QPushButton* envCheckButton_ = nullptr;
     QLabel* envCheckLabel_ = nullptr;
     AgentEnvCheck* envCheck_ = nullptr;
+    QLabel* cliUsageLabel_ = nullptr;
+    // Summed CLI usage since the current conversation started (each per-turn
+    // process reports only its own turn).
+    qint64 cliSessionInputTokens_ = 0;
+    qint64 cliSessionOutputTokens_ = 0;
+    qint64 cliSessionCacheReadTokens_ = 0;
+    qint64 cliSessionCacheWriteTokens_ = 0;
+    double cliSessionCostUsd_ = 0.0;
+    bool cliSessionCostPriced_ = false;
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
     QCheckBox* rememberKeyCheck_ = nullptr;

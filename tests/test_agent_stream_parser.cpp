@@ -192,6 +192,37 @@ void testPartialMessages() {
     }
 }
 
+// The CLI reports token usage and its own USD estimate in the result event;
+// absent fields stay -1 so the panel can omit them instead of showing 0.
+void testResultUsage() {
+    AgentStreamParser parser;
+    const QList<AgentEvent> events = parser.feed(
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+        "\"result\":\"完成\",\"duration_ms\":1234,"
+        "\"usage\":{\"input_tokens\":1748,\"output_tokens\":2,"
+        "\"cache_read_input_tokens\":640,\"cache_creation_input_tokens\":32},"
+        "\"total_cost_usd\":0.007032}\n");
+    const AgentEvent* result = firstOfType(events, AgentEventType::TurnFinished);
+    assert(result);
+    assert(result->inputTokens == 1748);
+    assert(result->outputTokens == 2);
+    assert(result->cacheReadTokens == 640);
+    assert(result->cacheWriteTokens == 32);
+    assert(result->costUsd > 0.007031 && result->costUsd < 0.007033);
+
+    AgentStreamParser bare;
+    const QList<AgentEvent> plain = bare.feed(
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+        "\"result\":\"完成\"}\n");
+    const AgentEvent* plainResult = firstOfType(plain, AgentEventType::TurnFinished);
+    assert(plainResult);
+    assert(plainResult->inputTokens == -1);
+    assert(plainResult->outputTokens == -1);
+    assert(plainResult->cacheReadTokens == -1);
+    assert(plainResult->cacheWriteTokens == -1);
+    assert(plainResult->costUsd < 0.0);
+}
+
 } // namespace
 
 int main() {
@@ -201,6 +232,7 @@ int main() {
     testImageSummaryDoesNotLeakPayload();
     testErrorResult();
     testPartialMessages();
+    testResultUsage();
     std::cout << "test_agent_stream_parser passed\n";
     return 0;
 }

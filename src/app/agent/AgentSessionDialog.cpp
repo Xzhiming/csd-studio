@@ -94,6 +94,12 @@ QString formatTokenCount(qint64 tokens) {
     return QStringLiteral("%1M").arg(tokens / 1000000.0, 0, 'f', 2);
 }
 
+// Small per-turn costs are common (fractions of a cent), so keep enough digits
+// to show a real difference instead of "$0.00".
+QString formatCostUsd(double cost) {
+    return QString::number(cost, 'f', cost < 0.01 ? 6 : 4);
+}
+
 // Compact one-line rendering of a property value for the Review tree.
 QString formatJsonValue(const QJsonValue& value) {
     if (value.isDouble()) {
@@ -230,6 +236,16 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
         QStringLiteral("启动前为 settings.json 的默认模型，启动后为 CLI 实际使用的模型。"));
     cliForm->addRow(QStringLiteral("CLI 模型"), cliModelCombo_);
     cliForm->addRow(QStringLiteral("本次模型"), cliModelLabel_);
+    // The CLI reports per-turn usage and its own cost estimate in the result
+    // event; show them where CLI users look instead of hiding them in the
+    // built-in form. Across turns the values are summed in the panel.
+    cliUsageLabel_ = new QLabel(QStringLiteral("尚未调用模型。"), cliBox_);
+    cliUsageLabel_->setWordWrap(true);
+    cliUsageLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    cliUsageLabel_->setToolTip(
+        QStringLiteral("CLI 自报的 token 用量与费用估算（total_cost_usd），"
+                       "实际以服务商账单为准。"));
+    cliForm->addRow(QStringLiteral("用量"), cliUsageLabel_);
     // Environment self-check: reports executable / version / settings / proxy
     // into the log, so a broken setup is diagnosed before a turn times out.
     auto* envRow = new QHBoxLayout();
@@ -591,6 +607,13 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             [this](bool ok, const QString& resultText, qint64 durationMs) {
                 handleTurnFinished(ok, resultText, durationMs);
             });
+    connect(launcher_, &AgentLauncher::turnUsage, this,
+            [this](qint64 inputTokens, qint64 outputTokens,
+                   qint64 cacheReadTokens, qint64 cacheWriteTokens,
+                   double costUsd) {
+                handleTurnUsage(inputTokens, outputTokens, cacheReadTokens,
+                                cacheWriteTokens, costUsd);
+            });
     connect(launcher_, &AgentLauncher::stderrText, this,
             [this](const QString& text) {
                 appendLog(QStringLiteral("[%1] [stderr] %2").arg(timestamp(), text));
@@ -935,6 +958,7 @@ void AgentSessionDialog::restartAgent() {
     cliResumeSessionId_.clear();
     if (launcher_) launcher_->setResumeSessionId(QString());
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
+    resetCliUsage();
     if (conversationView_) conversationView_->clearConversation();
     lastError_.clear();
     turnConsumed_ = true; // force a fresh turn/token even if the bridge stays up
@@ -1002,6 +1026,7 @@ void AgentSessionDialog::stopSession() {
     cliResumeSessionId_.clear();
     if (launcher_) launcher_->setResumeSessionId(QString());
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
+    resetCliUsage();
     // Un-sent attachments belonged to the session that just ended.
     promptImages_.clear();
     refreshAttachmentUi();
@@ -1715,6 +1740,79 @@ void AgentSessionDialog::updateUsageDisplay(
         text += QStringLiteral(" · 费用估算不可用（模型价格未内置）");
     }
     usageLabel_->setText(text);
+}
+
+void AgentSessionDialog::handleTurnUsage(qint64 inputTokens,
+                                         qint64 outputTokens,
+                                         qint64 cacheReadTokens,
+                                         qint64 cacheWriteTokens,
+                                         double costUsd) {
+    const bool hasIn = inputTokens >= 0;
+    const bool hasOut = outputTokens >= 0;
+    const bool hasCacheRead = cacheReadTokens >= 0;
+    const bool hasCacheWrite = cacheWriteTokens >= 0;
+    const bool hasCost = costUsd >= 0.0;
+
+    // Each CLI process covers one turn, so the panel keeps the running total
+    // for this conversation. Unreported fields count as zero there.
+    cliSessionInputTokens_ += hasIn ? inputTokens : 0;
+    cliSessionOutputTokens_ += hasOut ? outputTokens : 0;
+    cliSessionCacheReadTokens_ += hasCacheRead ? cacheReadTokens : 0;
+    cliSessionCacheWriteTokens_ += hasCacheWrite ? cacheWriteTokens : 0;
+    if (hasCost) {
+        cliSessionCostUsd_ += costUsd;
+        cliSessionCostPriced_ = true;
+    }
+
+    QString line = QStringLiteral("[%1] 用量 · 输入 %2 / 输出 %3")
+                       .arg(timestamp(),
+                            formatTokenCount(hasIn ? inputTokens : 0),
+                            formatTokenCount(hasOut ? outputTokens : 0));
+    if ((hasCacheRead && cacheReadTokens > 0) ||
+        (hasCacheWrite && cacheWriteTokens > 0)) {
+        line += QStringLiteral(" · 缓存 读 %1 / 写 %2")
+                    .arg(formatTokenCount(hasCacheRead ? cacheReadTokens : 0),
+                         formatTokenCount(hasCacheWrite ? cacheWriteTokens : 0));
+    }
+    if (hasCost) {
+        line += QStringLiteral(" · 费用 $%1").arg(formatCostUsd(costUsd));
+    }
+    appendLog(line);
+
+    if (!cliUsageLabel_) return;
+    QString text = QStringLiteral("本轮 输入 %1 / 输出 %2")
+                       .arg(formatTokenCount(hasIn ? inputTokens : 0),
+                            formatTokenCount(hasOut ? outputTokens : 0));
+    if ((hasCacheRead && cacheReadTokens > 0) ||
+        (hasCacheWrite && cacheWriteTokens > 0)) {
+        text += QStringLiteral(" · 缓存 读 %1 / 写 %2")
+                    .arg(formatTokenCount(hasCacheRead ? cacheReadTokens : 0),
+                         formatTokenCount(hasCacheWrite ? cacheWriteTokens : 0));
+    }
+    if (hasCost) text += QStringLiteral(" · $%1").arg(formatCostUsd(costUsd));
+
+    text += QStringLiteral("\n会话 输入 %1 / 输出 %2")
+                .arg(formatTokenCount(cliSessionInputTokens_),
+                     formatTokenCount(cliSessionOutputTokens_));
+    if (cliSessionCacheReadTokens_ > 0 || cliSessionCacheWriteTokens_ > 0) {
+        text += QStringLiteral(" · 缓存 读 %1 / 写 %2")
+                    .arg(formatTokenCount(cliSessionCacheReadTokens_),
+                         formatTokenCount(cliSessionCacheWriteTokens_));
+    }
+    if (cliSessionCostPriced_) {
+        text += QStringLiteral(" · $%1").arg(formatCostUsd(cliSessionCostUsd_));
+    }
+    cliUsageLabel_->setText(text);
+}
+
+void AgentSessionDialog::resetCliUsage() {
+    cliSessionInputTokens_ = 0;
+    cliSessionOutputTokens_ = 0;
+    cliSessionCacheReadTokens_ = 0;
+    cliSessionCacheWriteTokens_ = 0;
+    cliSessionCostUsd_ = 0.0;
+    cliSessionCostPriced_ = false;
+    if (cliUsageLabel_) cliUsageLabel_->setText(QStringLiteral("尚未调用模型。"));
 }
 
 void AgentSessionDialog::reportAgentError(const QString& message) {

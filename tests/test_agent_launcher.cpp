@@ -58,6 +58,12 @@ struct RunResult {
     bool turnOk = false;
     bool timedOut = false;
     bool authError = false;
+    bool sawUsage = false;
+    qint64 inputTokens = -1;
+    qint64 outputTokens = -1;
+    qint64 cacheReadTokens = -1;
+    qint64 cacheWriteTokens = -1;
+    double costUsd = -1.0;
     QString sessionId;
     QString resultText;
     QList<AgentLauncher::Error> errors;
@@ -78,6 +84,17 @@ RunResult runLauncher(const QString& configPath) {
                      [&](bool ok, const QString& text, qint64) {
                          result.turnOk = ok;
                          result.resultText = text;
+                     });
+    QObject::connect(&launcher, &AgentLauncher::turnUsage,
+                     [&](qint64 inputTokens, qint64 outputTokens,
+                         qint64 cacheReadTokens, qint64 cacheWriteTokens,
+                         double costUsd) {
+                         result.sawUsage = true;
+                         result.inputTokens = inputTokens;
+                         result.outputTokens = outputTokens;
+                         result.cacheReadTokens = cacheReadTokens;
+                         result.cacheWriteTokens = cacheWriteTokens;
+                         result.costUsd = costUsd;
                      });
     QObject::connect(&launcher, &AgentLauncher::errorOccurred,
                      [&](AgentLauncher::Error error, const QString&) {
@@ -126,7 +143,10 @@ void testHappyPath(const QString& dir) {
         "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
         "{\"type\":\"text\",\"text\":\"已读取工程\"}]}}'\n"
         "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
-        "\"result\":\"完成\",\"duration_ms\":12}'\n"
+        "\"result\":\"完成\",\"duration_ms\":12,"
+        "\"usage\":{\"input_tokens\":100,\"output_tokens\":20,"
+        "\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3},"
+        "\"total_cost_usd\":0.0123}'\n"
         "exit 0\n";
     assert(writeExecutable(exePath, body));
 
@@ -144,6 +164,13 @@ void testHappyPath(const QString& dir) {
     assert(result.turnOk);
     assert(result.resultText == QStringLiteral("完成"));
     assert(result.finished);
+    // The result event's usage reaches the panel for its "用量" row.
+    assert(result.sawUsage);
+    assert(result.inputTokens == 100);
+    assert(result.outputTokens == 20);
+    assert(result.cacheReadTokens == 7);
+    assert(result.cacheWriteTokens == 3);
+    assert(result.costUsd > 0.01229 && result.costUsd < 0.01231);
 
     const QStringList args = readDump(dumpPath);
     assert(args.contains(QStringLiteral("--strict-mcp-config")));

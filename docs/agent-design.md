@@ -1548,6 +1548,16 @@ P3 进度（12-08）续十七：CLI 真流式输出——启动参数加入
 `test_agent_launcher` 断言参数并新增假 CLI 增量顺序用例；真实 CLI 探针（代理模型）
 观察到 156 个 1–3 字增量在约 20 秒内陆续到达，最终文本与拼接结果一致。
 
+P3 进度（12-08）续十八：CLI 用量与费用显示——`result` 事件里的 `usage`
+（输入 / 输出 / 缓存读 / 缓存写）与 `total_cost_usd` 解析进 `AgentEvent`，
+`AgentLauncher` 新增 `turnUsage` 信号（未上报字段保留 -1，代理不报价时不显示费用）。
+CLI 表单新增「用量」行：本轮 token、非零缓存与美元估算，并按会话累计（每个 CLI
+进程只覆盖一轮）；回合结束日志同步写一行「用量 · 输入 … / 输出 … · 费用 $…」，
+重新开始 / 结束会话时清零。`test_agent_stream_parser` 覆盖有/无 usage 两种 result，
+`test_agent_launcher` 断言信号值与假 CLI 往返；真实代理 CLI 的输出已确认包含
+`total_cost_usd` 与四类 token 字段，假 CLI 探针验证了从解析到 `turnUsage` 信号的
+完整链路。
+
 ---
 
 ## 16. 风险与开放问题
