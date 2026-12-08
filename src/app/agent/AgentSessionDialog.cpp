@@ -321,16 +321,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     headerControls->addWidget(profileLabel);
     headerControls->addWidget(profileCombo_, 1);
     headerLayout->addLayout(headerControls);
-
-    // Model selection stays visible: it is the single biggest lever on cost, and
-    // hiding it under 设置 made users think the panel had dropped the choice.
-    // The runtime-specific combos share this row; updateRunModeUi() shows one.
-    auto* headerModelRow = new QHBoxLayout();
-    headerModelRow->setSpacing(8);
-    auto* modelLabel = new QLabel(QStringLiteral("模型"), header);
-    modelLabel->setObjectName(QStringLiteral("fieldLabel"));
-    headerModelRow->addWidget(modelLabel);
-    headerLayout->addLayout(headerModelRow);
+    layout->addWidget(header);
 
     // CLI models are chosen here and pinned per launch with `--model`. The list is
     // read from the CLI's own settings.json (modelPicker), so it matches what this
@@ -339,7 +330,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     cliBox_ = new QWidget(this);
     auto* cliForm = new QFormLayout(cliBox_);
     cliForm->setContentsMargins(0, 0, 0, 0);
-    cliModelCombo_ = new QComboBox(header);
+    cliModelCombo_ = new QComboBox(this);
     cliModelCombo_->setEditable(true);
     cliModelCombo_->setInsertPolicy(QComboBox::NoInsert);
     // Labels carry "name · provider/model"; sizing to contents would let one long
@@ -423,10 +414,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     connect(rememberKeyCheck_, &QCheckBox::toggled, this, [](bool checked) {
         if (!checked && AgentKeyStore::isAvailable()) AgentKeyStore::clear();
     });
-    // The built-in runtime's model picker lives in the header with the CLI one.
-    // Labels carry the cost/quality trade-off so the choice is self-explanatory;
-    // the combo stays editable for proxied or unlisted model IDs.
-    builtinModelCombo_ = new QComboBox(header);
+    // The built-in runtime's model picker shares the composer row with the CLI
+    // one. Labels carry the cost/quality trade-off so the choice is
+    // self-explanatory; the combo stays editable for proxied or unlisted IDs.
+    builtinModelCombo_ = new QComboBox(this);
     builtinModelCombo_->setEditable(true);
     builtinModelCombo_->setInsertPolicy(QComboBox::NoInsert);
     builtinModelCombo_->setMinimumContentsLength(28);
@@ -466,9 +457,6 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                 QSettings().setValue(QStringLiteral("agent/builtinModel"),
                                      selectedBuiltinModel());
             });
-    headerModelRow->addWidget(cliModelCombo_, 1);
-    headerModelRow->addWidget(builtinModelCombo_, 1);
-    layout->addWidget(header);
     // The context budget is the second cost lever: every request re-sends the
     // kept history, so a very high ceiling makes long sessions expensive. Older
     // complete turns are dropped first; the current turn is never trimmed.
@@ -695,13 +683,18 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     composerLayout->setContentsMargins(10, 8, 10, 8);
     composerLayout->setSpacing(4);
     composerLayout->addWidget(promptEdit_);
-    auto* composerBottom = new QHBoxLayout();
-    composerBottom->setSpacing(6);
-    composerBottom->addLayout(attachmentRow, 1);
-    composerBottom->addWidget(cancelButton_);
-    composerBottom->addWidget(retryButton_);
-    composerBottom->addWidget(sendButton_);
-    composerLayout->addLayout(composerBottom);
+    composerLayout->addLayout(attachmentRow);
+    // Model picker sits in the composer, immediately left of the send button, the
+    // way Claude / ChatGPT / Cursor arrange it. 停止 replaces 发送 while a turn
+    // runs; 重试 only appears after a failed turn.
+    auto* composerActions = new QHBoxLayout();
+    composerActions->setSpacing(6);
+    composerActions->addWidget(cliModelCombo_, 1);
+    composerActions->addWidget(builtinModelCombo_, 1);
+    composerActions->addWidget(cancelButton_);
+    composerActions->addWidget(retryButton_);
+    composerActions->addWidget(sendButton_);
+    composerLayout->addLayout(composerActions);
     layout->addWidget(composerCard);
 
     commandLabel_ = new QLabel(this);
@@ -1441,11 +1434,14 @@ void AgentSessionDialog::updateUi() {
     if (runModeCombo_) runModeCombo_->setEnabled(!running);
     // Starting also restarts a stopped bridge, so the send button stays usable
     // after 结束会话; it only requires some content and no running turn.
+    // One primary action at a time: 发送 while idle, 停止 while a turn runs.
     sendButton_->setText(QStringLiteral("发送"));
     sendButton_->setToolTip(QStringLiteral("发送本轮指令（回车）"));
+    sendButton_->setVisible(!running);
     updateSendState();
-    cancelButton_->setEnabled(running);
+    cancelButton_->setVisible(running);
     // Retry only exists after a failed turn and never while one is running.
+    retryButton_->setVisible(retryAvailable_ && !running);
     retryButton_->setEnabled(retryAvailable_ && !running);
     // Restart stays available while a turn runs: it cancels the current process
     // and relaunches with the prompt in the edit box.
