@@ -2074,7 +2074,8 @@ void AgentSessionDialog::refreshReview() {
         }
         QTreeWidgetItem*& docItem = docItems[docId];
         if (!docItem) {
-            QString docLabel = docId;
+            // File-level changes (e.g. pack_atlas) have no owning document.
+            QString docLabel = docId.isEmpty() ? QStringLiteral("文件 / 资源") : docId;
             for (const auto& change : set.documents) {
                 if (change.key == docId.toStdString()) {
                     if (change.undone) {

@@ -473,7 +473,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 
 ### 6.5 工具清单（首批）
 
-> 范围说明：下表是目标工具集，按阶段逐步启用。P0/P1 覆盖 `.csd` 文档的读写；`.csi` 与图集在 P1 仅只读（`get_resources` / `get_atlas_frames`），`.csi` 编辑、Spine/Particle 的运行时数据不在首期范围。Spine/Particle 节点的序列化属性可以读写，但其内部动画/粒子数据只读。P2 已补齐 `get_layout_bounds`、`duplicate_nodes` 目标位置、`align_nodes`/`distribute_nodes` 的 `relativeTo`、`set_layout` 的 `percent`/`edge`/`stretch`，以及时间轴写入/预览、导出、Skill、Activity、分页、九宫格与可见性工具；下表全部工具均已注册。
+> 范围说明：下表是目标工具集，按阶段逐步启用。P0/P1 覆盖 `.csd` 文档的读写；`.csi` 与图集在 P1 仅只读（`get_resources` / `get_atlas_frames`），后续补了 `pack_atlas` 合图（写 `.csi` 与 res 输出，见续二十三），不做 `.csi` 的逐字段编辑。Spine/Particle 节点的序列化属性可以读写，但其内部动画/粒子数据只读。P2 已补齐 `get_layout_bounds`、`duplicate_nodes` 目标位置、`align_nodes`/`distribute_nodes` 的 `relativeTo`、`set_layout` 的 `percent`/`edge`/`stretch`，以及时间轴写入/预览、导出、Skill、Activity、分页、九宫格与可见性工具；下表全部工具均已注册。
 
 #### 只读
 
@@ -517,6 +517,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `set_node_text` | 文本内容/字号/对齐/描边/阴影 | `nodeId`, `text?`, `fontSize?`, `align?`, `outline?`, `shadow?` |
 | `set_layout` | 边距/百分比/贴边/拉伸 | `nodeId`, `margins?`, `percent?`, `edge?`, `stretch?` |
 | `set_scale9` | 九宫格边界；需小于图片尺寸 | `nodeId`, `left`, `right`, `top`, `bottom` |
+| `pack_atlas` | 新建/更新 `.csi` 图集工程并生成 res png/plist（合图） | `csiPath`, `images?`, `side?`, `exportType?`, `padding?`, `allowRotation?`, `allowTrim?`, `overwrite?` |
 | `set_timeline_keyframes` | 属性轨道关键帧；要求节点有唯一 ActionTag | `nodeId`, `property`, `keys[]` |
 | `set_animation_clip` | 新建/重命名/删除片段、时长、速度 | `docId`, `action`, ... |
 | `set_animation_events` | FrameEvent 轨道 | `nodeId`, `events[]` |
@@ -544,7 +545,8 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > 时间轴写入已开放：`set_timeline_keyframes` 按 `property` 的取值类型 upsert 关键帧（`{x,y}` / 数字 / 布尔 / `{r,g,b,a}`，可选 `tween` 与 `easing`），一次调用写成一个 undo step；`set_animation_events` 整体替换 FrameEvent 轨道（空数组表示删除）；`set_animation_clip` 处理片段的 create/rename/remove 以及文档级 `duration` / `speed`。节点没有 `ActionTag` 时由前两个工具分配唯一正值并返回 `assignedActionTag=true`，Review 记录该属性变化。支持的属性轨道为 Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor；重复写入相同值不产生修改。
 >
-> `open_document` 只允许打开项目内的 `.csd`（P1）；`.csi` 通过资源/图集只读工具访问，不开放编辑。`create_node` 只接受 P1 验证过的 ctype 白名单（使用完整 ctype 值：`SpriteObjectData` / `ImageViewObjectData` / `TextObjectData` / `ButtonObjectData` / `PanelObjectData` / `ScrollViewObjectData` / `ListViewObjectData` / `PageViewObjectData` / `LoadingBarObjectData` / `SliderObjectData` / `CheckBoxObjectData` / `TextFieldObjectData` / `SingleNodeObjectData`；不接受 `Text` 这类短名，避免与控件库键名混淆），未知 ctype 返回 `UNSUPPORTED`。
+> `open_document` 只允许打开项目内的 `.csd`（P1）；`.csi` 通过资源/图集只读工具访问，
+> 合图走 `pack_atlas`（`AtlasWrite` 效果，可编辑档位起），不开放 `.csi` 的逐字段编辑。`create_node` 只接受 P1 验证过的 ctype 白名单（使用完整 ctype 值：`SpriteObjectData` / `ImageViewObjectData` / `TextObjectData` / `ButtonObjectData` / `PanelObjectData` / `ScrollViewObjectData` / `ListViewObjectData` / `PageViewObjectData` / `LoadingBarObjectData` / `SliderObjectData` / `CheckBoxObjectData` / `TextFieldObjectData` / `SingleNodeObjectData`；不接受 `Text` 这类短名，避免与控件库键名混淆），未知 ctype 返回 `UNSUPPORTED`。
 >
 > `duplicate_nodes` 默认复制为源节点之后的下一个同级；传入 `parentNodeId` 时复制到该父节点下（`index` 指定插入位置，必须同时给 `parentNodeId`，且不能超过目标子节点数）。深拷贝整棵子树，Name/Tag/ActionTag 唯一化；禁止复制场景根，禁止目标落在源子树内，禁止同批包含祖先与后代；批量失败回退已应用的复制。
 >
@@ -704,8 +706,9 @@ bool undoTurn(const std::vector<std::string>& stepIds, std::string* err);
 | `csd-ui-composition` | 层级、坐标、锚点、尺寸、边距、百分比、z-order、九宫格、按钮/容器结构 |
 | `csd-text-and-fonts` | Text / TextField / BMFont / TextAtlas 的区别，字体资源，描边与阴影 |
 | `csd-atlas-and-resources` | `.csi`、plist、`MarkedSubImage`、散图、图集子图选择、资源缺失 |
+| `csd-atlas-packing` | 散图合图：新建/更新 `.csi`、图集边长与格式、生成 png/plist、读回帧并绑定 |
 | `csd-timeline` | ActionTag、属性轨道、关键帧、缓动、FrameEvent、片段管理 |
-| `csd-export-and-diagnostics` | 保存、Lint、CSB 导出、图集生成、常见失败与验证 |
+| `csd-export-and-diagnostics` | 保存、Lint、CSB 导出、常见失败与验证（合图见 `csd-atlas-packing`） |
 | `csd-preview-verification` | 适配预览、设备切换、布局 bounds、截图、时间轴播放 |
 
 每个 Skill 的结构：
@@ -816,8 +819,8 @@ revision: 1
 
 - 工具档位：
   - `read`：只读 + 截图 + lint。
-  - `edit`：+ 文档/场景/动画写入 + 保存 + 删除节点（需确认）。
-  - `export`：+ CSB/JSON 导出 + 图集生成。
+  - `edit`：+ 文档/场景/动画写入 + 图集合图（`pack_atlas`，写 `.csi` 与 res 输出）+ 保存 + 删除节点（需确认）。
+  - `export`：+ CSB/JSON 导出 + 导出时补齐引用图集。
   - `full`：+ 自定义导出目录 + 批量覆盖 + 更高写入上限。
 - 危险操作（删除节点、覆盖导出文件、保存未命名文档）默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝或超时返回 `PERMISSION_DENIED` / `NEEDS_CONFIRMATION`。调用方必须把 MCP 客户端超时配置得大于该值；不要要求 Agent 通过重复调用来“碰运气”。
 - 权限档位在 Turn 开始时绑定到 token，Turn 进行中不可切换；面板上的档位切换对**下一轮**生效（每轮新 token 自带新档位）。工具集随档位变化，而 Claude Code 只能通过 API beta 在会话中途增删工具定义，代理模型无法消费；因此切换档位会**丢弃 CLI 会话续接**（`--resume`），下一轮新建 CLI 会话，面板上的对话记录保留。
@@ -1601,6 +1604,18 @@ transcript 但下一轮新建 CLI 会话（面板记录保留），并提示「�
 这同时覆盖未来应用升级增删工具后旧会话不可续的情形。旧版本 meta 没有
 `toolFingerprint`，一律按不兼容处理——用户当前卡住的会话在升级后首轮即新建会话。
 `test_agent_conversation_view` 覆盖指纹随 meta 往返。
+
+P3 进度（12-08）续二十三：合图工具与 Skill——Agent 之前只能读取图集帧，不能把散图
+打成图集。新增 `pack_atlas`（`AtlasWrite` 效果，可编辑档位起）：`AtlasAuthoring`
+校验 `csiPath`（cocosstudio 根内、必须 `.csi`）与每张 `images`（资源根内、必须存在），
+新建时写入 `.csi` 模板，按需替换图集列表/边长/格式/间隔/旋转/裁剪，再通过
+`AtlasExporter` 输出 res 下的 png/jpg + plist；路径越界、缺图、输出冲突分别返回
+`OUT_OF_SCOPE` / `NOT_FOUND` / `CONFLICT`。写文件前先校验全部输入，避免留下半成品
+`.csi`。宿主（`MainWindow::packAgentAtlas`）先刷新已打开的图集编辑器，生成后清理
+资源缓存、刷新资源面板并重载同路径编辑器。新增 `csd-atlas-packing` Skill（manifest
+revision 4），`csd-design-to-ui` 升 revision 3 指向它，导出 Skill 说明合图不在其范围。
+`test_agent_bridge` 覆盖新建、重打包、读回帧、`overwrite=false`、越界与缺图。
+`csd-atlas-and-resources` 升 revision 2，只负责绑定、把合图指向新 Skill。
 
 ---
 

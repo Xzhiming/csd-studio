@@ -23,12 +23,15 @@
 #include <utility>
 
 #include "app/EditorDocument.h"
+#include "app/PathUtils.h"
 #include "app/agent/AgentActivity.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTypes.h"
 #include "app/agent/LiveContext.h"
+#include "app/atlas/AtlasAuthoring.h"
+#include "core/workspace/WorkspacePaths.h"
 
 using namespace csdstudio::app;
 using namespace csdstudio::app::agent;
@@ -329,6 +332,12 @@ public:
             *outPath = root + QStringLiteral("/out.") + format;
         }
         return true;
+    }
+
+    AtlasAuthorResult packAtlas(const AtlasAuthorRequest& request) override {
+        const csdstudio::core::WorkspacePaths paths(
+            csdstudio::pathFromQString(projectRoot_));
+        return authorAtlas(paths, request);
     }
 
     EditorDocument document;
@@ -908,7 +917,7 @@ int main(int argc, char** argv) {
                                       .toObject()
                                       .value(QStringLiteral("skills"))
                                       .toArray();
-        assert(skills.size() == 7);
+        assert(skills.size() == 8);
         assert(!listed.value(QStringLiteral("data"))
                     .toObject()
                     .value(QStringLiteral("sourceDir"))
@@ -916,6 +925,7 @@ int main(int argc, char** argv) {
                     .isEmpty());
         bool sawTimeline = false;
         bool sawDesignToUi = false;
+        bool sawAtlasPacking = false;
         for (const QJsonValue& value : skills) {
             const QJsonObject skill = value.toObject();
             assert(skill.value(QStringLiteral("available")).toBool());
@@ -930,9 +940,17 @@ int main(int argc, char** argv) {
                 QStringLiteral("csd-design-to-ui")) {
                 sawDesignToUi = true;
             }
+            if (skill.value(QStringLiteral("name")).toString() ==
+                QStringLiteral("csd-atlas-packing")) {
+                sawAtlasPacking = true;
+                assert(skill.value(QStringLiteral("tools"))
+                           .toArray()
+                           .contains(QJsonValue(QStringLiteral("pack_atlas"))));
+            }
         }
         assert(sawTimeline);
         assert(sawDesignToUi);
+        assert(sawAtlasPacking);
 
         // The design-image template points at the Skill, the target document
         // and the verification loop; an empty doc id falls back to "当前活动文档".
@@ -1689,8 +1707,133 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("set_node_visible")));
         assert(names.contains(QStringLiteral("set_timeline_frame")));
         assert(names.contains(QStringLiteral("play_timeline")));
+        assert(names.contains(QStringLiteral("pack_atlas")));
         assert(!names.contains(QStringLiteral("export_document")));
         assert(sawTransform);
+    }
+
+    // ---- Atlas authoring (合图): .csi creation + packing -------------------
+    {
+        assert(QDir().mkpath(csbRoot + QStringLiteral("/ui/atlas")));
+        QImage button(64, 32, QImage::Format_ARGB32);
+        button.fill(Qt::green);
+        assert(button.save(csbRoot + QStringLiteral("/ui/atlas/btn.png"), "PNG"));
+        QImage icon(24, 24, QImage::Format_ARGB32);
+        icon.fill(Qt::yellow);
+        assert(icon.save(csbRoot + QStringLiteral("/ui/atlas/icon.png"), "PNG"));
+
+        auto callAtlas = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, editTurn.token.toLatin1(), editSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto errorCode = [](const QJsonObject& result) {
+            return result.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        // A new .csi has no image list to keep, so images are required.
+        QJsonObject noImages;
+        noImages.insert(QStringLiteral("csiPath"), QStringLiteral("ui/atlas/common.csi"));
+        assert(errorCode(callAtlas(QStringLiteral("pack_atlas"), noImages)) ==
+               QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject create;
+        create.insert(QStringLiteral("csiPath"), QStringLiteral("ui/atlas/common.csi"));
+        create.insert(QStringLiteral("images"),
+                      QJsonArray{QStringLiteral("ui/atlas/btn.png"),
+                                 QStringLiteral("ui/atlas/icon.png")});
+        create.insert(QStringLiteral("side"), 256);
+        const QJsonObject created = callAtlas(QStringLiteral("pack_atlas"), create);
+        assert(created.value(QStringLiteral("ok")).toBool());
+        const QJsonObject createdData = created.value(QStringLiteral("data")).toObject();
+        assert(createdData.value(QStringLiteral("created")).toBool());
+        assert(createdData.value(QStringLiteral("wroteCsi")).toBool());
+        assert(createdData.value(QStringLiteral("spriteCount")).toInt() == 2);
+        assert(createdData.value(QStringLiteral("side")).toInt() == 256);
+        assert(createdData.value(QStringLiteral("csiPath")).toString() ==
+               QStringLiteral("ui/atlas/common.csi"));
+        assert(createdData.value(QStringLiteral("plistPath")).toString() ==
+               QStringLiteral("ui/atlas/common.plist"));
+        assert(QFile::exists(csdRoot + QStringLiteral("/ui/atlas/common.csi")));
+        assert(QFile::exists(csbRoot + QStringLiteral("/ui/atlas/common.plist")));
+        assert(QFile::exists(csbRoot + QStringLiteral("/ui/atlas/common.png")));
+
+        QJsonObject framesArgs;
+        framesArgs.insert(QStringLiteral("plistPath"),
+                          QStringLiteral("ui/atlas/common.plist"));
+        const QJsonObject frames =
+            callAtlas(QStringLiteral("get_atlas_frames"), framesArgs);
+        assert(frames.value(QStringLiteral("ok")).toBool());
+        assert(frames.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("frameCount"))
+                   .toInt() == 2);
+
+        // Repacking an existing .csi keeps its image list unless images are given.
+        QJsonObject repack;
+        repack.insert(QStringLiteral("csiPath"), QStringLiteral("ui/atlas/common.csi"));
+        repack.insert(QStringLiteral("side"), 512);
+        const QJsonObject repacked = callAtlas(QStringLiteral("pack_atlas"), repack);
+        assert(repacked.value(QStringLiteral("ok")).toBool());
+        const QJsonObject repackedData = repacked.value(QStringLiteral("data")).toObject();
+        assert(!repackedData.value(QStringLiteral("created")).toBool());
+        assert(repackedData.value(QStringLiteral("side")).toInt() == 512);
+        assert(repackedData.value(QStringLiteral("spriteCount")).toInt() == 2);
+        assert(repackedData.value(QStringLiteral("images")).toArray().size() == 2);
+
+        // overwrite=false refuses to replace the generated plist/texture.
+        QJsonObject noOverwrite;
+        noOverwrite.insert(QStringLiteral("csiPath"),
+                           QStringLiteral("ui/atlas/common.csi"));
+        noOverwrite.insert(QStringLiteral("overwrite"), false);
+        assert(errorCode(callAtlas(QStringLiteral("pack_atlas"), noOverwrite)) ==
+               QStringLiteral("CONFLICT"));
+
+        QJsonObject outsideCsi;
+        outsideCsi.insert(QStringLiteral("csiPath"),
+                          QStringLiteral("../outside/evil.csi"));
+        outsideCsi.insert(QStringLiteral("images"),
+                          QJsonArray{QStringLiteral("ui/atlas/btn.png")});
+        assert(errorCode(callAtlas(QStringLiteral("pack_atlas"), outsideCsi)) ==
+               QStringLiteral("OUT_OF_SCOPE"));
+
+        QJsonObject outsideImage;
+        outsideImage.insert(QStringLiteral("csiPath"),
+                            QStringLiteral("ui/atlas/bad.csi"));
+        outsideImage.insert(QStringLiteral("images"),
+                            QJsonArray{QStringLiteral("../outside/secret.png")});
+        assert(errorCode(callAtlas(QStringLiteral("pack_atlas"), outsideImage)) ==
+               QStringLiteral("OUT_OF_SCOPE"));
+
+        QJsonObject missingImage;
+        missingImage.insert(QStringLiteral("csiPath"),
+                            QStringLiteral("ui/atlas/bad.csi"));
+        missingImage.insert(QStringLiteral("images"),
+                            QJsonArray{QStringLiteral("ui/atlas/missing.png")});
+        assert(errorCode(callAtlas(QStringLiteral("pack_atlas"), missingImage)) ==
+               QStringLiteral("NOT_FOUND"));
+        assert(!QFile::exists(csdRoot + QStringLiteral("/ui/atlas/bad.csi")));
+
+        // Invalid packing properties are rejected before the .csi is created.
+        QJsonObject badSide;
+        badSide.insert(QStringLiteral("csiPath"), QStringLiteral("ui/atlas/side.csi"));
+        badSide.insert(QStringLiteral("images"),
+                       QJsonArray{QStringLiteral("ui/atlas/btn.png")});
+        badSide.insert(QStringLiteral("side"), 100);
+        assert(errorCode(callAtlas(QStringLiteral("pack_atlas"), badSide)) ==
+               QStringLiteral("INVALID_ARGS"));
+        QJsonObject badType;
+        badType.insert(QStringLiteral("csiPath"), QStringLiteral("ui/atlas/type.csi"));
+        badType.insert(QStringLiteral("images"),
+                       QJsonArray{QStringLiteral("ui/atlas/btn.png")});
+        badType.insert(QStringLiteral("exportType"), QStringLiteral("gif"));
+        assert(errorCode(callAtlas(QStringLiteral("pack_atlas"), badType)) ==
+               QStringLiteral("INVALID_ARGS"));
+        assert(!QFile::exists(csdRoot + QStringLiteral("/ui/atlas/side.csi")));
+        assert(!QFile::exists(csdRoot + QStringLiteral("/ui/atlas/type.csi")));
     }
 
     // open_document forwards to the host and maps host failures to MCP codes.
@@ -1982,10 +2125,18 @@ int main(int argc, char** argv) {
         assert(errorCodes == (QStringList{QStringLiteral("STALE_NODE"),
                                           QStringLiteral("INVALID_ARGS"),
                                           QStringLiteral("STALE_REVISION")}));
-        assert(review.nodeChanges.size() == 1);
-        const QJsonObject change = review.nodeChanges.at(0).toObject();
-        assert(change.value(QStringLiteral("nodeId")).toString() ==
-               QStringLiteral("tag:1001"));
+        // Node-level changes: the transform write, plus the two successful
+        // pack_atlas file changes recorded in this same turn.
+        assert(review.nodeChanges.size() == 3);
+        QJsonObject change;
+        for (const QJsonValue& value : review.nodeChanges) {
+            const QJsonObject entry = value.toObject();
+            if (entry.value(QStringLiteral("nodeId")).toString() ==
+                QStringLiteral("tag:1001")) {
+                change = entry;
+            }
+        }
+        assert(!change.isEmpty());
         const QJsonArray properties = change.value(QStringLiteral("changes")).toArray();
         assert(properties.size() == 2);
         const QJsonObject position = properties.at(0).toObject();

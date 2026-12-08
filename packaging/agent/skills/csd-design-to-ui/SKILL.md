@@ -1,7 +1,7 @@
 ---
 name: csd-design-to-ui
 description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
-revision: 2
+revision: 3
 ---
 
 # 适用场景
@@ -23,7 +23,8 @@ revision: 2
 - `get_preview_state`：记录当前预览设备与设计分辨率。附图比例与设备差异较大时按附图比例
   换算尺寸，不强行套用现有设备。
 - `get_resources` / `get_atlas_frames`：确认可用图片资源。没有对应素材时用纯色占位，
-  并在汇报里列出缺少的素材，绝不引用不存在的路径。
+  并在汇报里列出缺少的素材，绝不引用不存在的路径。只有散图、需要合图时读
+  `csd-atlas-packing`，用 `pack_atlas` 生成 `.csi` + plist 后再绑定。
 
 # 标准流程（看 → 搭 → 拍 → 修）
 

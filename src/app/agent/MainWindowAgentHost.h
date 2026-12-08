@@ -59,6 +59,7 @@ public:
                         const QString& outDir, QString* outPath,
                         QString* errorOut,
                         QString* errorCodeOut = nullptr) override;
+    AtlasAuthorResult packAtlas(const AtlasAuthorRequest& request) override;
 
 private:
     MainWindow* window_ = nullptr;

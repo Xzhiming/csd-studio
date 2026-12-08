@@ -9,6 +9,8 @@
 #include <QStringList>
 #include <vector>
 
+#include "app/atlas/AtlasAuthoring.h"
+
 namespace csdstudio::app {
 class EditorDocument;
 }
@@ -180,6 +182,16 @@ public:
         Q_UNUSED(errorCodeOut);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持导出。");
         return false;
+    }
+
+    // Creates/updates a .csi atlas project and packs it into the res root. The
+    // host flushes open atlas editors first so the pack reads the user's edits.
+    virtual AtlasAuthorResult packAtlas(const AtlasAuthorRequest& request) {
+        Q_UNUSED(request);
+        AtlasAuthorResult result;
+        result.errorCode = QStringLiteral("UNSUPPORTED");
+        result.error = QStringLiteral("当前宿主不支持生成图集。");
+        return result;
     }
 };
 

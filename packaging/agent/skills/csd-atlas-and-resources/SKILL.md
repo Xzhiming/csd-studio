@@ -1,12 +1,13 @@
 ---
 name: csd-atlas-and-resources
 description: Bind images, .csi atlases and sub-frames to Cocos Studio nodes without breaking resource references, using read-before-write checks.
-revision: 1
+revision: 2
 ---
 
 # 适用场景
 
 给 Sprite/Button/ImageView 绑定散图、图集子图或子 CSD；排查缺失资源；选择 `.plist` 帧。
+需要新建或重建图集（合图）时读 `csd-atlas-packing` 并用 `pack_atlas`；本 Skill 负责绑定已有资源。
 
 # 前置检查
 

@@ -10,6 +10,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge);
 void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge);
 void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge);
 void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge);
+void registerAtlasTools(ToolRegistry& registry, AgentBridge& bridge);
 void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge);
 void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge);
 void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge);

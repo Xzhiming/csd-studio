@@ -117,4 +117,8 @@ bool MainWindowAgentHost::exportDocument(const QString& docId, const QString& fo
                                         errorOut, errorCodeOut);
 }
 
+AtlasAuthorResult MainWindowAgentHost::packAtlas(const AtlasAuthorRequest& request) {
+    return window_->packAgentAtlas(request);
+}
+
 } // namespace csdstudio::app::agent

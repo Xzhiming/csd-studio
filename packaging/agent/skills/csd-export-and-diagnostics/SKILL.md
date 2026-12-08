@@ -1,7 +1,7 @@
 ---
 name: csd-export-and-diagnostics
 description: Save, lint and export Cocos Studio documents to CSB or JSON with correct preconditions and actionable diagnostics.
-revision: 1
+revision: 2
 ---
 
 # 适用场景
@@ -13,6 +13,8 @@ revision: 1
 - `get_editor_state` / `get_documents` 确认文档 revision 与 dirty 状态。
 - 需要写入前的最后一次 revision：所有写工具带 `expectedRevision`。
 - 导出前先 `run_lint(docId)`，确认没有缺失资源或非法引用。
+- 需要新建/重建 `.csi` 图集或生成 png/plist 时，读 `csd-atlas-packing` 并用 `pack_atlas`；
+  本 Skill 只负责文档导出，不直接合图。
 
 # 标准流程
 

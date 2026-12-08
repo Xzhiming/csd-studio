@@ -11,6 +11,7 @@
 #include "app/agent/AgentSessionDialog.h"
 #include "app/agent/MainWindowAgentHost.h"
 #include "app/atlas/AtlasBatch.h"
+#include "app/atlas/AtlasAuthoring.h"
 #include "app/atlas/AtlasSourceIndex.h"
 #include "app/atlas/SpriteSheetEditorDialog.h"
 
@@ -536,6 +537,41 @@ void MainWindow::onGenerateAllAtlases() {
     } else {
         statusBar()->showMessage(summary, 5000);
     }
+}
+
+AtlasAuthorResult MainWindow::packAgentAtlas(const AtlasAuthorRequest& request) {
+    // The pack reads the .csi from disk, so flush open atlas editors first (same
+    // rule as 批量生成图集); otherwise the agent would pack stale content.
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        if (!dialog->isValid()) continue;
+        if (!dialog->saveIfDirty()) {
+            AtlasAuthorResult result;
+            result.errorCode = QStringLiteral("CONFLICT");
+            result.error =
+                QStringLiteral("图集编辑器有未保存修改，且保存失败，已取消生成。");
+            return result;
+        }
+    }
+
+    AtlasAuthorResult result = authorAtlas(paths_, request);
+    if (!result.ok) return result;
+
+    assetCache_->clear();
+    viewport_->update();
+    resourcePanel_->refresh();
+    const QString csiPath = QFileInfo(result.csiPath).absoluteFilePath();
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        if (dialog->isValid() &&
+            QFileInfo(dialog->filePath()).absoluteFilePath() == csiPath) {
+            dialog->reloadFromDisk();
+        }
+    }
+    outputPanel_->appendLog(
+        QStringLiteral("Agent 生成图集 %1（%2 张子图，%3 × %3）")
+            .arg(QDir::toNativeSeparators(result.plistPath))
+            .arg(result.spriteCount)
+            .arg(result.side));
+    return result;
 }
 
 void MainWindow::onChooseExportCsbDir() {

@@ -160,6 +160,7 @@ add_executable(CSDStudio
     src/app/agent/AgentToolsSelection.cpp
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
+    src/app/agent/AgentToolsAtlas.cpp
 
     src/app/agent/AgentToolsTimeline.cpp
 
@@ -208,6 +209,8 @@ add_executable(CSDStudio
     src/app/atlas/AtlasSourceIndex.cpp
     src/app/atlas/AtlasBatch.h
     src/app/atlas/AtlasBatch.cpp
+    src/app/atlas/AtlasAuthoring.h
+    src/app/atlas/AtlasAuthoring.cpp
     src/app/atlas/AtlasPreviewWidget.h
     src/app/atlas/AtlasPreviewWidget.cpp
     src/app/atlas/SpriteSheetEditorDialog.h
@@ -605,6 +608,7 @@ add_executable(test_agent_bridge
     src/app/agent/AgentToolsSelection.cpp
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
+    src/app/agent/AgentToolsAtlas.cpp
 
     src/app/agent/AgentToolsTimeline.cpp
 
@@ -617,6 +621,12 @@ add_executable(test_agent_bridge
     src/app/agent/AgentActivity.cpp
     src/app/services/NodeEditService.cpp
     src/app/atlas/AtlasSourceIndex.cpp
+    src/app/atlas/AtlasAuthoring.h
+    src/app/atlas/AtlasAuthoring.cpp
+    src/app/atlas/AtlasExporter.cpp
+    src/app/atlas/AtlasImage.cpp
+    src/app/atlas/AtlasPacker.cpp
+    src/app/atlas/SpriteSheetDocument.cpp
     src/renderer/PlistAtlas.cpp
     src/app/agent/LiveContext.h
     src/app/agent/LiveContext.cpp

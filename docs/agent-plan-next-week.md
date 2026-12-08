@@ -293,3 +293,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   下一轮新建 CLI 会话并在对话里说明。切档位、失败、取消、重新开始、结束会话
   都清空指纹；旧 meta 无指纹按不兼容处理。`test_agent_conversation_view` 覆盖
   指纹往返。
+- 12-08 续四十八（P3 合图）：新增 `pack_atlas`（`AtlasWrite`，可编辑档位起）与
+  `AtlasAuthoring`：校验 csiPath/images 在工程根内且存在，新建 `.csi` 模板或更新
+  已有列表/边长/格式/间隔/旋转/裁剪，再由 `AtlasExporter` 生成 res png/plist；
+  越界、缺图、输出冲突分别映射 `OUT_OF_SCOPE` / `NOT_FOUND` / `CONFLICT`，写文件前
+  先校验全部输入。`MainWindow::packAgentAtlas` 先刷新打开的图集编辑器，生成后清
+  资源缓存、刷新资源面板并重载编辑器。新增 `csd-atlas-packing` Skill，manifest
+  revision 4；`csd-design-to-ui` revision 3 指向合图流程。`test_agent_bridge` 覆盖
+  新建、重打包、读回帧、overwrite=false、越界与缺图。

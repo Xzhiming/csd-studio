@@ -1,5 +1,5 @@
 {
-  "revision": 3,
+  "revision": 4,
   "skills": [
     {
       "name": "csd-ui-composition",
@@ -39,8 +39,8 @@
     },
     {
       "name": "csd-atlas-and-resources",
-      "revision": 1,
-      "sha256": "17ff6c3d6a43992880a6303ef81cb6f14bb7a4f1e8a762f7ec068bab2e280dcd",
+      "revision": 2,
+      "sha256": "ffb4df3ecb259f5e431baf8f5273e57423634a4d9423060d2309141a8c2ad178",
       "description": "Bind images, .csi atlases and sub-frames to Cocos Studio nodes without breaking resource references, using read-before-write checks.",
       "tools": [
         "get_resources",
@@ -51,6 +51,23 @@
         "run_lint"
       ],
       "requires": ["ProjectRead", "NodePropertyWrite"]
+    },
+    {
+      "name": "csd-atlas-packing",
+      "revision": 1,
+      "sha256": "75c3ebf739c93762ea21974821c7434a064403388c5ff3521145ff1bfb515015",
+      "description": "Pack loose project images into a Cocos Studio .csi SpriteSheet atlas, generate the res PNG/JPG + plist, then verify frames and bind them to nodes.",
+      "tools": [
+        "get_resources",
+        "pack_atlas",
+        "get_atlas_frames",
+        "get_node",
+        "set_node_resource",
+        "set_scale9",
+        "run_lint",
+        "get_lint_issues"
+      ],
+      "requires": ["ProjectRead", "AtlasWrite", "NodePropertyWrite"]
     },
     {
       "name": "csd-timeline",
@@ -68,8 +85,8 @@
     },
     {
       "name": "csd-export-and-diagnostics",
-      "revision": 1,
-      "sha256": "f268018317e8683fa70aeed0c239798ddabb9e0a99d0853e28ed2065e7746c68",
+      "revision": 2,
+      "sha256": "4e2aa04ed44c5419e025f00beae0df17ac80ca9055f12131be96f7b847bd356d",
       "description": "Save, lint and export Cocos Studio documents to CSB or JSON with correct preconditions and actionable diagnostics.",
       "tools": [
         "get_editor_state",
@@ -98,8 +115,8 @@
     },
     {
       "name": "csd-design-to-ui",
-      "revision": 2,
-      "sha256": "2e68bd90132380c53b2d4b9f61b156b5402e2a3ceb77e82044f642a263acf75f",
+      "revision": 3,
+      "sha256": "c97cc86502ae6aa43d2f564a2aac0085a1ca4f227132819e1439936078d6e293",
       "description": "Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy and properties, then verify with a viewport capture.",
       "tools": [
         "read_skill",
@@ -110,6 +127,7 @@
         "get_resources",
         "read_asset_image",
         "get_atlas_frames",
+        "pack_atlas",
         "get_hierarchy",
         "get_node",
         "get_nodes",

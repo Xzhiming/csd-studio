@@ -84,6 +84,9 @@ public:
     bool exportAgentDocument(const QString& docId, const QString& format, bool saveFirst,
                              const QString& outDir, QString* outPath, QString* errorOut,
                              QString* errorCodeOut = nullptr);
+    // Dialog-free atlas authoring used by the Agent bridge: flushes open atlas
+    // editors, writes the .csi via AtlasAuthoring and refreshes resources.
+    AtlasAuthorResult packAgentAtlas(const AtlasAuthorRequest& request);
     // Dialog-free open used by the Agent bridge. Only .csd files inside csdRoot
     // are accepted; relative paths resolve against csdRoot.
     bool openAgentDocument(const QString& filePath, QString* docIdOut, QString* errorOut,
