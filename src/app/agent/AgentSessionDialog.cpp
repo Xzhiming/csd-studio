@@ -249,6 +249,37 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     builtinHint->setWordWrap(true);
     builtinForm->addRow(builtinHint);
 
+    // Prompt image attachments live in the built-in box: the CLI runs without
+    // image input, so showing the controls there would only invite dead clicks.
+    // (Screenshots of the scene still come from the capture_viewport tool.)
+    auto* attachmentRow = new QHBoxLayout();
+    addImageButton_ = new QPushButton(QStringLiteral("添加图片…"), builtinBox_);
+    pasteImageButton_ = new QPushButton(QStringLiteral("粘贴图片"), builtinBox_);
+    clearImagesButton_ = new QPushButton(QStringLiteral("清除图片"), builtinBox_);
+    attachmentsLabel_ = new QLabel(builtinBox_);
+    attachmentsLabel_->setWordWrap(true);
+    attachmentsLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    const QString attachmentHint =
+        QStringLiteral("图片作为本轮 user 消息的 image block 上传；"
+                       "最多 4 张，单张压缩后不超过 3 MB。");
+    addImageButton_->setToolTip(attachmentHint);
+    pasteImageButton_->setToolTip(
+        QStringLiteral("从剪贴板读取图片；也可以直接在指令框里按 Cmd/Ctrl+V。"));
+    clearImagesButton_->setToolTip(QStringLiteral("移除所有未发送的图片附件。"));
+    attachmentsLabel_->setToolTip(attachmentHint);
+    attachmentRow->addWidget(addImageButton_);
+    attachmentRow->addWidget(pasteImageButton_);
+    attachmentRow->addWidget(clearImagesButton_);
+    attachmentRow->addWidget(attachmentsLabel_, 1);
+    builtinForm->addRow(QStringLiteral("图片附件"), attachmentRow);
+    connect(addImageButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::chooseImageAttachments);
+    connect(pasteImageButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::pasteImageAttachment);
+    connect(clearImagesButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::clearImageAttachments);
+    refreshAttachmentUi();
+
     form->addRow(QStringLiteral("运行方式"), runModeCombo_);
     form->addRow(QStringLiteral("MCP 端点"), endpointEdit_);
     form->addRow(QStringLiteral("本轮 token"), tokenEdit_);
@@ -265,37 +296,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     promptEdit_->setPlaceholderText(
         QStringLiteral("输入本轮要交给 Agent 的指令"));
     layout->addWidget(promptEdit_);
-
-    // Prompt image attachments: screenshots of the scene still come from the
-    // capture_viewport tool; these are user-supplied references (mock-ups).
-    auto* attachmentRow = new QHBoxLayout();
-    addImageButton_ = new QPushButton(QStringLiteral("添加图片…"), this);
-    pasteImageButton_ = new QPushButton(QStringLiteral("粘贴图片"), this);
-    clearImagesButton_ = new QPushButton(QStringLiteral("清除图片"), this);
-    attachmentsLabel_ = new QLabel(this);
-    attachmentsLabel_->setWordWrap(true);
-    attachmentsLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    const QString attachmentHint =
-        QStringLiteral("图片作为本轮 user 消息的 image block 上传（仅内置 Agent）；"
-                       "最多 4 张，单张压缩后不超过 3 MB。");
-    addImageButton_->setToolTip(attachmentHint);
-    pasteImageButton_->setToolTip(
-        QStringLiteral("从剪贴板读取图片；也可以直接在指令框里按 Cmd/Ctrl+V。"));
-    clearImagesButton_->setToolTip(QStringLiteral("移除所有未发送的图片附件。"));
-    attachmentsLabel_->setToolTip(attachmentHint);
-    attachmentRow->addWidget(addImageButton_);
-    attachmentRow->addWidget(pasteImageButton_);
-    attachmentRow->addWidget(clearImagesButton_);
-    attachmentRow->addWidget(attachmentsLabel_, 1);
-    layout->addLayout(attachmentRow);
     promptEdit_->installEventFilter(this);
-    connect(addImageButton_, &QPushButton::clicked, this,
-            &AgentSessionDialog::chooseImageAttachments);
-    connect(pasteImageButton_, &QPushButton::clicked, this,
-            &AgentSessionDialog::pasteImageAttachment);
-    connect(clearImagesButton_, &QPushButton::clicked, this,
-            &AgentSessionDialog::clearImageAttachments);
-    refreshAttachmentUi();
 
     commandLabel_ = new QLabel(this);
     commandLabel_->setWordWrap(true);
@@ -1058,9 +1059,9 @@ void AgentSessionDialog::clearImageAttachments() {
 
 void AgentSessionDialog::refreshAttachmentUi() {
     if (!attachmentsLabel_) return;
-    // Attachments are only meaningful for the in-process runtime; the CLI gets
-    // a text prompt and nothing else.
-    const bool canAttach = builtinMode() && !agentRunning();
+    // The row lives in the built-in box, so the only reason to disable it is a
+    // run in progress. CLI mode hides the whole box instead.
+    const bool canAttach = !agentRunning();
     if (addImageButton_) addImageButton_->setEnabled(canAttach);
     if (pasteImageButton_) pasteImageButton_->setEnabled(canAttach);
     if (clearImagesButton_) {
@@ -1068,9 +1069,7 @@ void AgentSessionDialog::refreshAttachmentUi() {
     }
     if (promptImages_.isEmpty()) {
         attachmentsLabel_->setText(
-            builtinMode()
-                ? QStringLiteral("图片附件：无（最多 %1 张）").arg(kMaxPromptImages)
-                : QStringLiteral("图片附件：无（仅内置 Agent 支持）"));
+            QStringLiteral("无（最多 %1 张）").arg(kMaxPromptImages));
         return;
     }
     QStringList names;
@@ -1078,7 +1077,7 @@ void AgentSessionDialog::refreshAttachmentUi() {
         names.append(image.name);
     }
     attachmentsLabel_->setText(
-        QStringLiteral("图片附件 %1 张：%2")
+        QStringLiteral("%1 张：%2")
             .arg(static_cast<int>(promptImages_.size()))
             .arg(names.join(QStringLiteral("、"))));
 }
