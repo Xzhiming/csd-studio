@@ -662,6 +662,7 @@ int main(int argc, char** argv) {
             result.value(QStringLiteral("instructions")).toString();
         assert(instructions.contains(QStringLiteral("Skills (read full text with read_skill)")));
         assert(instructions.contains(QStringLiteral("csd-ui-composition")));
+        assert(instructions.contains(QStringLiteral("csd-design-to-ui")));
     }
 
     // An authenticated notification after initialize is acknowledged with 202
@@ -895,13 +896,14 @@ int main(int argc, char** argv) {
                                       .toObject()
                                       .value(QStringLiteral("skills"))
                                       .toArray();
-        assert(skills.size() == 6);
+        assert(skills.size() == 7);
         assert(!listed.value(QStringLiteral("data"))
                     .toObject()
                     .value(QStringLiteral("sourceDir"))
                     .toString()
                     .isEmpty());
         bool sawTimeline = false;
+        bool sawDesignToUi = false;
         for (const QJsonValue& value : skills) {
             const QJsonObject skill = value.toObject();
             assert(skill.value(QStringLiteral("available")).toBool());
@@ -912,8 +914,28 @@ int main(int argc, char** argv) {
                 sawTimeline = true;
                 assert(skill.value(QStringLiteral("revision")).toInt() == 1);
             }
+            if (skill.value(QStringLiteral("name")).toString() ==
+                QStringLiteral("csd-design-to-ui")) {
+                sawDesignToUi = true;
+            }
         }
         assert(sawTimeline);
+        assert(sawDesignToUi);
+
+        // The design-image template points at the Skill, the target document
+        // and the verification loop; an empty doc id falls back to "当前活动文档".
+        {
+            const QString templ =
+                designToUiPromptTemplate(QStringLiteral("doc_7"), 2);
+            assert(templ.contains(QStringLiteral("read_skill csd-design-to-ui")));
+            assert(templ.contains(QStringLiteral("doc_7")));
+            assert(templ.contains(QStringLiteral("2 张")));
+            assert(templ.contains(QStringLiteral("capture_viewport")));
+            assert(templ.contains(QStringLiteral("run_lint")));
+            const QString fallback = designToUiPromptTemplate(QString(), 1);
+            assert(fallback.contains(QStringLiteral("当前活动文档")));
+            assert(!fallback.contains(QStringLiteral("doc_7")));
+        }
 
         QJsonObject filter;
         filter.insert(QStringLiteral("name"), QStringLiteral("csd-timeline"));

@@ -88,6 +88,9 @@ private:
     void addImageAttachment(const QImage& image, const QString& name);
     void clearImageAttachments();
     void refreshAttachmentUi();
+    // Fills the composer with the design-image → UI workflow template, opening
+    // the image picker first when no mock-up is attached yet.
+    void applyDesignToUiWorkflow();
 
     // Both runtimes (Claude Code CLI and the in-process Messages API runner) feed
     // the transcript and Review through these shared handlers.
@@ -191,6 +194,7 @@ private:
     QPushButton* addImageButton_ = nullptr;
     QPushButton* pasteImageButton_ = nullptr;
     QPushButton* clearImagesButton_ = nullptr;
+    QPushButton* designButton_ = nullptr;
     QVector<BuiltinAgent::PromptImage> promptImages_;
     QLabel* commandLabel_ = nullptr;
     QPlainTextEdit* contextView_ = nullptr;

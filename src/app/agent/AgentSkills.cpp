@@ -221,4 +221,22 @@ QString skillIndexText() {
     return text;
 }
 
+QString designToUiPromptTemplate(const QString& docId, int imageCount) {
+    const QString target = docId.isEmpty() ? QStringLiteral("当前活动文档") : docId;
+    return QStringLiteral(
+               "按设计图生成 UI。先 read_skill csd-design-to-ui，严格按该 Skill 的流程执行。\n"
+               "目标文档：%1\n"
+               "附图：%2 张（按附件顺序；多个界面时以第一张为主）。\n"
+               "要求：\n"
+               "1. 先描述附图的结构（容器 / 文本 / 按钮 / 图标与相对位置），再开始搭建；\n"
+               "2. 在目标文档中新建节点并命名，不按名称猜测已有节点；\n"
+               "3. 图片资源只引用 get_resources / get_atlas_frames 中真实存在的项，"
+               "缺失时用占位色块并在汇报里列出；\n"
+               "4. 完成后 capture_viewport 截图对照附图，最多修正两轮；\n"
+               "5. 最后 run_lint，汇报新增节点 ID、使用的资源、无法还原的部分。\n"
+               "不要修改目标文档之外的任何内容。")
+        .arg(target)
+        .arg(imageCount);
+}
+
 } // namespace csdstudio::app::agent

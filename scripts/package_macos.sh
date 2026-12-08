@@ -48,6 +48,11 @@ rm -rf "$APP" "$DMG"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BUILD_DIR/CSDStudio" "$APP/Contents/MacOS/CSDStudio"
 cp "$ROOT/packaging/CSDStudio.icns" "$APP/Contents/Resources/CSDStudio.icns"
+# Built-in Agent Skills are read from Contents/Resources/agent/skills at run time
+# (AgentSkillLibrary's bundle candidate); without this copy a shipped build has
+# no Skills even though development builds find packaging/agent/skills.
+mkdir -p "$APP/Contents/Resources/agent"
+cp -R "$ROOT/packaging/agent/skills" "$APP/Contents/Resources/agent/skills"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -1520,6 +1520,20 @@ Review 快照与 Activity（不混入实时事件），隐藏按钮置灰；发�
 回放往返、大字段不落盘、重复 callId、快照往返与 turnId 消毒、会话列表顺序用例；
 真实面板探针跑通两轮持久化、回放与回放后继续对话。
 
+P3 进度（12-08）续十六：设计图 → UI 工作流——新增第 7 个内置 Skill
+`csd-design-to-ui`（manifest revision 2）：先描述附图结构再动手；前置读文档 / 预览
+设备 / 资源清单；按「看 → 搭 → 拍 → 修」执行（先容器后内容、坐标父空间、字号按比例、
+素材缺失用占位色块）；`capture_viewport` 对照附图，最多两轮修正；最后 `run_lint` 并
+汇报节点 ID、资源与无法还原部分；同一属性最多连改两次、STALE 重读后只重试一次。
+面板内置模式新增「设计图」行与「按设计图生成 UI」按钮：无附图时先打开图片选择器；
+已有自定义指令时确认后才替换；模板带目标文档（`activeDocId`，无文档时「当前活动文档」）、
+附图张数、Skill 引用与自查/汇报要求（`designToUiPromptTemplate`，纯函数可测）。
+`test_agent_bridge` 断言 7 个 Skill 全部可用、initialize 索引包含新 Skill、模板内容
+（文档回退、张数、验证步骤）；真实面板探针验证按钮随运行方式显隐、粘贴图片后一键
+填入模板。顺带修复打包遗漏：macOS / Windows 打包脚本此前没有把
+`packaging/agent/skills` 复制进产物，开发环境能找到 Skill 而发行版一个都没有；现在
+分别复制到 `Contents/Resources/agent/skills` 与 `<app>/agent/skills`。
+
 ---
 
 ## 16. 风险与开放问题

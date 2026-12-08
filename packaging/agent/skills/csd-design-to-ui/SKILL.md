@@ -1,0 +1,53 @@
+---
+name: csd-design-to-ui
+description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
+revision: 1
+---
+
+# 适用场景
+
+用户附了设计图 / 效果图，要求「照着做 / 还原 / 搭建」界面时。只适用于本轮实际附带的图片；
+没有附图时不要凭空发挥，先请用户提供图片或给出的文字规格。
+
+# 前置检查
+
+- 先看附图：用一两句话描述你看到的结构（容器 / 文本 / 按钮 / 图标、层级与相对位置），
+  再动手。看不清的元素按「无法确认」处理，不猜。
+- `get_documents` + `get_editor_state`：确认目标文档与 revision；用户指定了其他文档时用
+  `open_document` 切换，不要写入其他文档。
+- `get_preview_state`：记录当前预览设备与设计分辨率。附图比例与设备差异较大时按附图比例
+  换算尺寸，不强行套用现有设备。
+- `get_resources` / `get_atlas_frames`：确认可用图片资源。没有对应素材时用纯色占位，
+  并在汇报里列出缺少的素材，绝不引用不存在的路径。
+
+# 标准流程（看 → 搭 → 拍 → 修）
+
+1. 规划层级：把附图拆成 Panel（容器）→ 子控件；三层以内优先，每个节点起可读名字。
+2. 自上而下搭建：先背景与容器，再内容，最后交互控件。每个容器先定 size 与 position，
+   再放子节点（子坐标是父空间，Y 向上）。
+3. 文本与颜色：`set_node_text` / `set_node_color` / `set_node_alpha`；字号按设计稿与
+   屏幕高度的比例换算。
+4. 图片资源：`set_node_resource` 绑定 atlas 帧或散图；九宫格按钮用 `set_scale9`。
+5. 排版：同级用 `align_nodes` / `distribute_nodes`；需要贴边或百分比时用 `set_layout`。
+6. 截图自查：`capture_viewport`（默认隐藏选中框 / 网格等叠加层）与附图对照，列出差异
+   （位置、比例、颜色、缺失元素）。
+7. 修正一轮：只修差异最大的 3～5 处，再截一次；最多两轮修正，之后停止并汇报剩余差异。
+8. 收尾：`run_lint` 并修掉能修的问题；向用户汇报新增节点清单、使用的资源、无法还原的部分。
+
+# 迭代与失败预算
+
+- 同一节点同一属性连续修正不超过两次。
+- `STALE_NODE` / `STALE_REVISION`：重新读取层级与 revision 后再改一次。
+- 素材缺失不要卡住：用占位色块继续，最后统一列出。
+
+# 完成证据
+
+- 至少一张搭建后的 `capture_viewport` 截图。
+- `run_lint` 通过，或剩余问题已解释。
+- 汇报里包含新增节点的 ID 与命名。
+
+# 禁止事项
+
+- 不引用不存在的资源路径；不修改目标文档之外的节点。
+- 用户只要求「看 / 评估」时不得写入。
+- 不删除重建已有节点来完成样式修改；不按名称猜测节点。

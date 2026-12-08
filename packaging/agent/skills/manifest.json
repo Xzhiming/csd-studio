@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "skills": [
     {
       "name": "csd-ui-composition",
@@ -95,6 +95,45 @@
         "get_editor_state"
       ],
       "requires": ["DocumentRead", "ViewCapture"]
+    },
+    {
+      "name": "csd-design-to-ui",
+      "revision": 1,
+      "sha256": "e94431af24f72a71de3488aaf4494d6623a49da9abdad2a2b2d6d7b108298e4a",
+      "description": "Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy and properties, then verify with a viewport capture.",
+      "tools": [
+        "read_skill",
+        "get_documents",
+        "get_editor_state",
+        "open_document",
+        "get_preview_state",
+        "get_resources",
+        "get_atlas_frames",
+        "get_hierarchy",
+        "get_node",
+        "get_nodes",
+        "find_nodes",
+        "create_node",
+        "duplicate_nodes",
+        "set_node_transform",
+        "set_layout",
+        "align_nodes",
+        "distribute_nodes",
+        "set_node_text",
+        "set_node_resource",
+        "set_node_color",
+        "set_node_alpha",
+        "set_node_props",
+        "set_scale9",
+        "set_node_visible",
+        "rename_node",
+        "select_nodes",
+        "get_layout_bounds",
+        "capture_viewport",
+        "run_lint",
+        "get_lint_issues"
+      ],
+      "requires": ["ProjectRead", "DocumentRead", "SceneWrite", "NodePropertyWrite", "ViewCapture"]
     }
-  ]
+]
 }

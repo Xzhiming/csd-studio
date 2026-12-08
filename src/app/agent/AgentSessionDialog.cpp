@@ -38,6 +38,7 @@
 #include "app/agent/AgentEnvCheck.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
+#include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTranscriptStore.h"
 #include "app/agent/BuiltinAgent.h"
 #include "app/agent/AgentKeyStore.h"
@@ -292,6 +293,12 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     addImageButton_ = new QPushButton(QStringLiteral("添加图片…"), builtinBox_);
     pasteImageButton_ = new QPushButton(QStringLiteral("粘贴图片"), builtinBox_);
     clearImagesButton_ = new QPushButton(QStringLiteral("清除图片"), builtinBox_);
+    // One-click design-mock-up workflow: needs the attached picture, so it
+    // offers the picker when nothing is attached, then fills a template that
+    // points the model at the csd-design-to-ui Skill.
+    designButton_ = new QPushButton(QStringLiteral("按设计图生成 UI"), builtinBox_);
+    designButton_->setToolTip(QStringLiteral(
+        "附上设计图后一键填入「按设计图搭建界面」的指令模板（含自查与汇报要求）。"));
     attachmentsLabel_ = new QLabel(builtinBox_);
     attachmentsLabel_->setWordWrap(true);
     attachmentsLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -305,12 +312,17 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     attachmentRow->addWidget(clearImagesButton_);
     attachmentRow->addWidget(attachmentsLabel_, 1);
     builtinForm->addRow(QStringLiteral("图片附件"), attachmentRow);
+    // Its own row: the workflow is the main reason to attach a mock-up, and the
+    // attachment row is already full at dock width.
+    builtinForm->addRow(QStringLiteral("设计图"), designButton_);
     connect(addImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::chooseImageAttachments);
     connect(pasteImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::pasteImageAttachment);
     connect(clearImagesButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::clearImageAttachments);
+    connect(designButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::applyDesignToUiWorkflow);
     refreshAttachmentUi();
 
     form->addRow(QStringLiteral("运行方式"), runModeCombo_);
@@ -1198,6 +1210,43 @@ void AgentSessionDialog::clearImageAttachments() {
     if (promptImages_.isEmpty()) return;
     promptImages_.clear();
     refreshAttachmentUi();
+}
+
+void AgentSessionDialog::applyDesignToUiWorkflow() {
+    if (!builtinMode()) return;
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 运行中，结束后再使用设计图工作流。")
+                      .arg(timestamp()));
+        return;
+    }
+    if (promptImages_.isEmpty()) {
+        // The workflow starts from a picture: open the picker first, and only
+        // proceed when the user actually chose one.
+        chooseImageAttachments();
+        if (promptImages_.isEmpty()) {
+            appendLog(QStringLiteral("[%1] 请先添加设计图，再生成搭建指令。")
+                          .arg(timestamp()));
+            return;
+        }
+    }
+    const QString current = promptEdit_->toPlainText().trimmed();
+    const QString defaultText = QStringLiteral("总结当前工程，不要修改任何内容。");
+    if (!current.isEmpty() && current != defaultText) {
+        // Do not silently throw away a drafted instruction.
+        const auto choice = QMessageBox::question(
+            this, QStringLiteral("设计图 → UI"),
+            QStringLiteral("指令框已有内容，是否替换为设计图模板？"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (choice != QMessageBox::Yes) return;
+    }
+    const QString docId = bridge_ ? bridge_->activeDocId() : QString();
+    promptEdit_->setPlainText(
+        designToUiPromptTemplate(docId, static_cast<int>(promptImages_.size())));
+    promptEdit_->setFocus();
+    appendLog(QStringLiteral("[%1] 已填入设计图模板（%2，附图 %3 张）。")
+                  .arg(timestamp(),
+                       docId.isEmpty() ? QStringLiteral("当前活动文档") : docId)
+                  .arg(static_cast<int>(promptImages_.size())));
 }
 
 void AgentSessionDialog::refreshAttachmentUi() {

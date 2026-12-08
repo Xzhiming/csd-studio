@@ -244,3 +244,9 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   回放用私有 key 重建卡片（重复 callId 不互串），未结束调用回放为失败。
   `test_agent_conversation_view` 补往返/大字段/消毒/排序用例，真实面板探针跑通两轮
   持久化、回放与回放后继续对话。
+- 12-08 续四十一（P3 设计图 → UI）：新增内置 Skill `csd-design-to-ui`（看 → 搭 → 拍
+  → 修，含迭代预算与完成证据），manifest 升到 revision 2、共 7 个 Skill；面板内置模式
+  增加「按设计图生成 UI」按钮，无附图先选图，模板带目标文档、张数、Skill 引用与
+  自查/汇报要求（已有自定义指令需确认覆盖）。`test_agent_bridge` 补 Skill 数量/可用性、
+  initialize 索引与模板断言；真实面板探针验证显隐与模板填充。打包脚本补复制
+  `packaging/agent/skills`（此前发行版缺全部 Skill）。
