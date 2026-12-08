@@ -1478,6 +1478,20 @@ P3 进度（12-08）续十二：面板文案精简——顶部说明由四行压
 widget 留下空停靠窗；关闭后由 `MainWindow::eventFilter` 结束会话，`视图` 菜单可重新
 打开。
 
+P3 进度（12-08）续十三：CLI 多轮会话——CLI 模式此前每轮独立进程、没有上下文。现在
+一轮成功结束后，面板记录 init 事件回报的 session id，下一轮启动时通过
+`AgentLauncher::setResumeSessionId()` 以 `--resume <id>` 延续 CLI 侧对话
+（`argumentsFor` 新增第四参，为空时不生成该参数）。按 §12.1 的 resume 风险要求，
+每轮仍传入当前轮新生成的 `--mcp-config`（新端口、新 token）：实测 CLI 2.1.339 在
+resume 时以命令行 MCP 配置为准，init 事件回报 `csdstudio=connected`，两轮端到端
+验证第二轮能答出第一轮记住的内容。延续状态只在干净结束时建立：轮次失败、进程崩溃 /
+认证失败（`reportAgentError`）、取消（`reportCanceled`）、「重新开始」、结束会话、
+切换权限档位都会清空，下一轮开新会话，避免 resume 进半截写入的存储会话。「重试本轮」
+沿用失败前的延续状态（失败轮未建立延续，因此重试即新会话）。启动日志与对话页系统行
+标注「延续会话 <id 前 8 位>」。`test_agent_launcher` 新增 `--resume` 参数形状断言
+（与 `--model` 组合、空白不生成、指令仍为最后参数）与两轮生命周期用例：第二轮必须
+携带第一轮的 session id 与当前轮配置路径，且不得出现旧配置路径。
+
 ---
 
 ## 16. 风险与开放问题

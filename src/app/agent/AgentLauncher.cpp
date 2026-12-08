@@ -230,7 +230,8 @@ AgentLauncher::CliModelCatalog AgentLauncher::readCliModelCatalog(
 
 QStringList AgentLauncher::argumentsFor(const QString& configPath,
                                         const QString& prompt,
-                                        const QString& model) {
+                                        const QString& model,
+                                        const QString& resumeSessionId) {
     // Token and project path never appear here: the token is only in the 0600 MCP
     // config file. --tools "" disables every built-in tool, --strict-mcp-config
     // ignores the user's global MCP servers, and --allowedTools pre-approves only
@@ -248,6 +249,12 @@ QStringList AgentLauncher::argumentsFor(const QString& configPath,
     if (!model.trimmed().isEmpty()) {
         arguments.append(QStringLiteral("--model"));
         arguments.append(model.trimmed());
+    }
+    // Continue the CLI-side conversation. --mcp-config above still points at the
+    // current turn's config, which overrides whatever the stored session had.
+    if (!resumeSessionId.trimmed().isEmpty()) {
+        arguments.append(QStringLiteral("--resume"));
+        arguments.append(resumeSessionId.trimmed());
     }
     arguments.append(prompt);
     return arguments;
@@ -298,7 +305,7 @@ bool AgentLauncher::start(const QString& configPath, const QString& prompt,
     }
 
     process_->setProgram(program);
-    process_->setArguments(argumentsFor(configPath, prompt, model_));
+    process_->setArguments(argumentsFor(configPath, prompt, model_, resumeSessionId_));
     process_->setWorkingDirectory(QFileInfo(configPath).absolutePath());
     process_->setProcessEnvironment(minimalEnvironment(program));
 

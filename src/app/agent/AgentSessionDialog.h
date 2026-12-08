@@ -151,6 +151,10 @@ private:
     // init event (what that turn actually resolved to).
     QString cliDefaultModel_;
     QString cliReportedModel_;
+    // CLI conversation continuity: set only after a turn finished successfully,
+    // cleared on restart / session end / profile change / failed turn. Each turn
+    // still gets a fresh MCP token; --resume only carries the conversation.
+    QString cliResumeSessionId_;
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
     QCheckBox* rememberKeyCheck_ = nullptr;

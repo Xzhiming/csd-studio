@@ -39,8 +39,11 @@ public:
     static QString findClaudeExecutable();
     // `model` is passed as `--model` when non-empty (alias like "opus" or a
     // full model ID); empty leaves the CLI's own configured default in place.
+    // `resumeSessionId` is passed as `--resume` when non-empty so the CLI keeps
+    // the conversation across per-turn processes (design doc section 12.1).
     static QStringList argumentsFor(const QString& configPath, const QString& prompt,
-                                    const QString& model = QString());
+                                    const QString& model = QString(),
+                                    const QString& resumeSessionId = QString());
     static QString errorName(Error error);
 
     // One entry of the CLI's own model picker (settings.json modelPicker.options).
@@ -69,6 +72,14 @@ public:
     // init event, which the panel shows; this only pins the user's choice.
     void setModel(const QString& model) { model_ = model.trimmed(); }
     const QString& model() const { return model_; }
+
+    // CLI conversation to continue on the next launch (empty = new conversation).
+    // The panel only sets this after a successfully finished turn, and clears it
+    // on restart / session end / profile change. Every launch still passes the
+    // current turn's --mcp-config, so a resumed process uses the fresh port and
+    // token, never the previous turn's (design doc section 12.1 resume risk).
+    void setResumeSessionId(const QString& id) { resumeSessionId_ = id.trimmed(); }
+    const QString& resumeSessionId() const { return resumeSessionId_; }
 
     bool start(const QString& configPath, const QString& prompt,
                QString* errorOut = nullptr);
@@ -114,6 +125,7 @@ private:
     QString stderrAll_; // bounded; used to classify auth failures on exit
     QString sessionId_;
     QString model_;
+    QString resumeSessionId_;
     bool sawInit_ = false;
     bool sawResult_ = false;
     bool cancelRequested_ = false;

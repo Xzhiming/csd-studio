@@ -193,6 +193,93 @@ void testArgumentsForModel() {
     const QStringList blank = AgentLauncher::argumentsFor(
         QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"), QStringLiteral("  "));
     assert(!blank.contains(QStringLiteral("--model")));
+
+    // --resume carries the conversation; the fresh --mcp-config must still be
+    // present so the resumed process uses the current turn's port and token.
+    const QStringList resumed = AgentLauncher::argumentsFor(
+        QStringLiteral("/tmp/mcp2.json"), QStringLiteral("继续"), QString(),
+        QStringLiteral("sess-123"));
+    const int resumeIndex = resumed.indexOf(QStringLiteral("--resume"));
+    assert(resumeIndex >= 0 && resumeIndex + 1 < resumed.size());
+    assert(resumed.at(resumeIndex + 1) == QStringLiteral("sess-123"));
+    assert(resumed.contains(QStringLiteral("--mcp-config")));
+    assert(resumed.contains(QStringLiteral("/tmp/mcp2.json")));
+    assert(resumed.last() == QStringLiteral("继续"));
+    assert(!resumed.contains(QStringLiteral("--model")));
+
+    // Model pin and resume compose; blank resume adds no flag.
+    const QStringList both = AgentLauncher::argumentsFor(
+        QStringLiteral("/tmp/mcp.json"), QStringLiteral("继续"),
+        QStringLiteral("sonnet"), QStringLiteral("sess-123"));
+    assert(both.contains(QStringLiteral("--model")));
+    assert(both.contains(QStringLiteral("--resume")));
+    const QStringList noResume = AgentLauncher::argumentsFor(
+        QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"), QString(),
+        QStringLiteral("  "));
+    assert(!noResume.contains(QStringLiteral("--resume")));
+}
+
+// Two launches against one fake CLI: the second must pass --resume with the
+// first turn's session id, and the current turn's config path (never the old one).
+void testResumeLifecycle(const QString& dir) {
+    const QString dumpPath = dir + QStringLiteral("/args-resume.txt");
+    const QString exePath = dir + QStringLiteral("/fake-claude-resume");
+    const QByteArray body =
+        "{ for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done; } >> " +
+        shellQuote(dumpPath).toUtf8() +
+        "\n"
+        "printf '%s\\n' '---' >> " + shellQuote(dumpPath).toUtf8() + "\n"
+        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_resume_1\","
+        "\"mcp_servers\":[{\"name\":\"csdstudio\",\"status\":\"connected\"}]}'\n"
+        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+        "\"result\":\"完成\",\"duration_ms\":5}'\n"
+        "exit 0\n";
+    assert(writeExecutable(exePath, body));
+
+    const QString config1 = dir + QStringLiteral("/mcp-resume-1.json");
+    const QString config2 = dir + QStringLiteral("/mcp-resume-2.json");
+    writeConfig(config1);
+    writeConfig(config2);
+
+    qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
+    const RunResult first = runLauncher(config1);
+    assert(!first.timedOut && first.started && first.turnOk);
+    assert(first.sessionId == QStringLiteral("fake_resume_1"));
+
+    AgentLauncher launcher;
+    launcher.setResumeSessionId(first.sessionId);
+    QEventLoop loop;
+    bool secondOk = false;
+    QObject::connect(&launcher, &AgentLauncher::turnFinished,
+                     [&](bool ok, const QString&, qint64) { secondOk = ok; });
+    QObject::connect(&launcher, &AgentLauncher::finished,
+                     [&](int, QProcess::ExitStatus) { loop.quit(); });
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    QString error;
+    assert(launcher.start(config2, QStringLiteral("继续上一轮"), &error));
+    loop.exec();
+    qunsetenv("CSDSTUDIO_CLAUDE_EXECUTABLE");
+    assert(secondOk);
+
+    // Split the appended dumps on the separator and inspect the second launch.
+    QStringList lines = readDump(dumpPath);
+    const int sep = lines.indexOf(QStringLiteral("---"));
+    assert(sep > 0);
+    QStringList secondArgs = lines.mid(sep + 1);
+    // The fake CLI appends a separator after its own args, so the second dump
+    // runs up to the next "---" (or end of file), not to the end of the list.
+    const int sep2 = secondArgs.indexOf(QStringLiteral("---"));
+    if (sep2 >= 0) secondArgs = secondArgs.mid(0, sep2);
+    while (!secondArgs.isEmpty() && secondArgs.last().isEmpty()) secondArgs.removeLast();
+    assert(!secondArgs.isEmpty());
+    const int resumeIndex = secondArgs.indexOf(QStringLiteral("--resume"));
+    assert(resumeIndex >= 0 && resumeIndex + 1 < secondArgs.size());
+    assert(secondArgs.at(resumeIndex + 1) == QStringLiteral("fake_resume_1"));
+    const int configIndex = secondArgs.indexOf(QStringLiteral("--mcp-config"));
+    assert(configIndex >= 0 && configIndex + 1 < secondArgs.size());
+    assert(secondArgs.at(configIndex + 1) == config2);
+    assert(!secondArgs.contains(config1));
+    assert(secondArgs.last() == QStringLiteral("继续上一轮"));
 }
 
 // The panel's model list is read from the CLI's own settings.json, so a proxied
@@ -387,6 +474,7 @@ int main(int argc, char* argv[]) {
     testHappyPath(dir.path());
     testArgumentsForModel();
     testCliModelCatalog(dir.path());
+    testResumeLifecycle(dir.path());
     testAuthFailure(dir.path());
     testToolCallLifecycle(dir.path());
     testCancelLifecycle(dir.path());

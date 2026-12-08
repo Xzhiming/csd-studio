@@ -225,3 +225,9 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   tooltip；指令框预填与占位符、各按钮与下拉 tooltip、Review 状态文案一并缩短；
   内置模式与未启动时隐藏兜底命令行，不再显示解释性占位文字；「关闭」按钮改为关闭
   承载面板的停靠窗，避免只隐藏 widget 留下空停靠窗。
+- 12-08 续三十八（P3 CLI 多轮会话）：CLI 模式成功结束一轮后记录 session id，下一轮
+  以 `--resume` 延续对话（`AgentLauncher::setResumeSessionId` / `argumentsFor` 第四参），
+  每轮仍传当前轮的新 `--mcp-config`（新端口新 token），实测 resume 不复用旧配置。
+  失败 / 取消 / 崩溃 / 重新开始 / 结束会话 / 切换权限档位都会清空延续状态，下一轮
+  开新会话；日志与对话页标注「延续会话」。`test_agent_launcher` 补 `--resume` 参数
+  形状与两轮生命周期用例（第二轮必须带新配置路径、不带旧路径）。

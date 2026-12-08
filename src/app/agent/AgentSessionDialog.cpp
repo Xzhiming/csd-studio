@@ -457,6 +457,10 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             [this](int) {
                 if (!bridge_ || !bridge_->isRunning() || turnId_.isEmpty()) return;
                 if (agentRunning()) return;
+                // A different profile is a different tool surface; do not carry
+                // the old conversation (and its tool expectations) into it.
+                cliResumeSessionId_.clear();
+                if (launcher_) launcher_->setResumeSessionId(QString());
                 prepareTurn();
                 updateUi();
             });
@@ -832,11 +836,23 @@ void AgentSessionDialog::startAgent() {
     }
     const QString cliModel = selectedCliModel();
     launcher_->setModel(cliModel);
-    appendLog(cliModel.isEmpty()
-                  ? QStringLiteral("[%1] 正在启动 Claude Code（使用 CLI 默认模型）…")
-                        .arg(timestamp())
-                  : QStringLiteral("[%1] 正在启动 Claude Code（--model %2）…")
-                        .arg(timestamp(), cliModel));
+    // Continue the CLI conversation only after a successful turn; the fresh
+    // --mcp-config above still wins over whatever the stored session had.
+    launcher_->setResumeSessionId(cliResumeSessionId_);
+    QString launchLine =
+        cliModel.isEmpty()
+            ? QStringLiteral("[%1] 正在启动 Claude Code（使用 CLI 默认模型）…")
+                  .arg(timestamp())
+            : QStringLiteral("[%1] 正在启动 Claude Code（--model %2）…")
+                  .arg(timestamp(), cliModel);
+    if (!cliResumeSessionId_.isEmpty()) {
+        launchLine += QStringLiteral("（延续会话 %1）").arg(cliResumeSessionId_.left(8));
+    }
+    appendLog(launchLine);
+    if (!cliResumeSessionId_.isEmpty() && conversationView_) {
+        conversationView_->addSystemLine(
+            QStringLiteral("延续上一轮会话 · %1").arg(cliResumeSessionId_.left(8)));
+    }
     QString error;
     const bool started = launcher_->start(configPath_, prompt, &error);
     turnConsumed_ = true;
@@ -866,6 +882,9 @@ void AgentSessionDialog::restartAgent() {
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
     if (builtin_ && builtin_->isRunning()) builtin_->cancel();
     if (builtin_) builtin_->resetConversation();
+    // "重新开始" means a brand-new conversation on both runtimes.
+    cliResumeSessionId_.clear();
+    if (launcher_) launcher_->setResumeSessionId(QString());
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
     if (conversationView_) conversationView_->clearConversation();
     lastError_.clear();
@@ -926,6 +945,8 @@ void AgentSessionDialog::stopSession() {
     // panel starts clean instead of continuing a session the UI just declared
     // over. (The model-side history is internal, not the visible transcript.)
     if (builtin_) builtin_->resetConversation();
+    cliResumeSessionId_.clear();
+    if (launcher_) launcher_->setResumeSessionId(QString());
     if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
     // Un-sent attachments belonged to the session that just ended.
     promptImages_.clear();
@@ -1316,6 +1337,17 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     // A failed turn keeps its request available for an explicit "重试本轮";
     // success clears it so the button cannot replay an old turn by accident.
     retryAvailable_ = !ok;
+    if (!builtinMode() && launcher_) {
+        // Only a clean finish earns continuity: a failed/crashed turn may have
+        // left the stored CLI session half-written, so the next launch starts a
+        // new conversation instead of resuming into it.
+        if (ok && !launcher_->sessionId().isEmpty()) {
+            cliResumeSessionId_ = launcher_->sessionId();
+        } else if (!ok) {
+            cliResumeSessionId_.clear();
+            launcher_->setResumeSessionId(QString());
+        }
+    }
     if (conversationView_) {
         conversationView_->addSystemLine(
             QStringLiteral("本轮结束 · %1%2")
@@ -1361,6 +1393,12 @@ void AgentSessionDialog::updateUsageDisplay(
 
 void AgentSessionDialog::reportAgentError(const QString& message) {
     lastError_ = message;
+    // A crashed / auth-failed CLI process never reported a clean result; do not
+    // resume into its possibly half-written stored session on the next launch.
+    if (!builtinMode()) {
+        cliResumeSessionId_.clear();
+        if (launcher_) launcher_->setResumeSessionId(QString());
+    }
     appendLog(QStringLiteral("[%1] 错误 %2").arg(timestamp(), lastError_));
     if (conversationView_) {
         conversationView_->addSystemLine(QStringLiteral("错误 · %1").arg(message));
@@ -1369,6 +1407,12 @@ void AgentSessionDialog::reportAgentError(const QString& message) {
 }
 
 void AgentSessionDialog::reportCanceled(const QString& message) {
+    // A canceled turn is half-written on the CLI side; the next launch starts a
+    // new conversation rather than resuming into it.
+    if (!builtinMode()) {
+        cliResumeSessionId_.clear();
+        if (launcher_) launcher_->setResumeSessionId(QString());
+    }
     appendLog(QStringLiteral("[%1] %2").arg(timestamp(), message));
     if (conversationView_) conversationView_->addSystemLine(message);
     updateUi();
