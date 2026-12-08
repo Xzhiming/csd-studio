@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QVector>
 #include <cassert>
+#include <cmath>
 #include <iostream>
 
 #include "app/agent/BuiltinAgent.h"
@@ -18,6 +19,7 @@ namespace {
 using csdstudio::app::agent::AgentApiTransport;
 using csdstudio::app::agent::BuiltinAgent;
 using csdstudio::app::agent::Profile;
+using csdstudio::app::agent::ToolImage;
 using csdstudio::app::agent::ToolResult;
 
 class FakeTransport : public AgentApiTransport {
@@ -48,6 +50,15 @@ struct Signals {
     QString errorName;
     QString errorMessage;
     bool canceled = false;
+    int usageReports = 0;
+    qint64 turnInput = 0;
+    qint64 turnOutput = 0;
+    qint64 sessionInput = 0;
+    qint64 sessionOutput = 0;
+    qint64 estimatedContext = 0;
+    bool priced = false;
+    int trimmedMessages = 0;
+    int prunedImages = 0;
 };
 
 void connectAll(BuiltinAgent& agent, Signals& seen) {
@@ -76,6 +87,22 @@ void connectAll(BuiltinAgent& agent, Signals& seen) {
                      });
     QObject::connect(&agent, &BuiltinAgent::canceled,
                      [&seen]() { seen.canceled = true; });
+    QObject::connect(&agent, &BuiltinAgent::usageUpdated,
+                     [&seen](const BuiltinAgent::UsageReport& report) {
+                         ++seen.usageReports;
+                         seen.turnInput = report.turn.inputTokens;
+                         seen.turnOutput = report.turn.outputTokens;
+                         seen.sessionInput = report.session.inputTokens;
+                         seen.sessionOutput = report.session.outputTokens;
+                         seen.estimatedContext = report.estimatedContextTokens;
+                         seen.priced = report.priced;
+                     });
+    QObject::connect(&agent, &BuiltinAgent::contextTrimmed,
+                     [&seen](int removedMessages, qint64) {
+                         seen.trimmedMessages += removedMessages;
+                     });
+    QObject::connect(&agent, &BuiltinAgent::imagesPruned,
+                     [&seen](int removedImages) { seen.prunedImages += removedImages; });
 }
 
 void pushEvent(QByteArray& output, const QString& name, const QJsonObject& payload) {
@@ -83,16 +110,27 @@ void pushEvent(QByteArray& output, const QString& name, const QJsonObject& paylo
     output += "data: " + QJsonDocument(payload).toJson(QJsonDocument::Compact) + "\n\n";
 }
 
-QByteArray sseStart() {
+QByteArray sseStart(int inputTokens = -1, int outputTokens = -1,
+                    int cacheReadTokens = 0) {
+    QJsonObject message;
+    if (inputTokens >= 0) {
+        QJsonObject usage{
+            {QStringLiteral("input_tokens"), inputTokens},
+            {QStringLiteral("output_tokens"), outputTokens >= 0 ? outputTokens : 1},
+            {QStringLiteral("cache_read_input_tokens"), cacheReadTokens},
+            {QStringLiteral("cache_creation_input_tokens"), 0}};
+        message.insert(QStringLiteral("usage"), usage);
+    }
     QByteArray output;
     pushEvent(output, QStringLiteral("message_start"),
               QJsonObject{{QStringLiteral("type"), QStringLiteral("message_start")},
-                          {QStringLiteral("message"), QJsonObject()}});
+                          {QStringLiteral("message"), message}});
     return output;
 }
 
-QByteArray sseText(const QString& text) {
-    QByteArray output = sseStart();
+QByteArray sseText(const QString& text, int inputTokens = -1,
+                   int outputTokens = -1, int cacheReadTokens = 0) {
+    QByteArray output = sseStart(inputTokens, outputTokens, cacheReadTokens);
     pushEvent(output, QStringLiteral("content_block_start"),
               QJsonObject{{QStringLiteral("type"), QStringLiteral("content_block_start")},
                           {QStringLiteral("index"), 0},
@@ -108,11 +146,15 @@ QByteArray sseText(const QString& text) {
     pushEvent(output, QStringLiteral("content_block_stop"),
               QJsonObject{{QStringLiteral("type"), QStringLiteral("content_block_stop")},
                           {QStringLiteral("index"), 0}});
-    pushEvent(output, QStringLiteral("message_delta"),
-              QJsonObject{{QStringLiteral("type"), QStringLiteral("message_delta")},
-                          {QStringLiteral("delta"),
-                           QJsonObject{{QStringLiteral("stop_reason"),
-                                        QStringLiteral("end_turn")}}}});
+    QJsonObject delta{{QStringLiteral("type"), QStringLiteral("message_delta")},
+                      {QStringLiteral("delta"),
+                       QJsonObject{{QStringLiteral("stop_reason"),
+                                    QStringLiteral("end_turn")}}}};
+    if (outputTokens >= 0) {
+        delta.insert(QStringLiteral("usage"),
+                     QJsonObject{{QStringLiteral("output_tokens"), outputTokens}});
+    }
+    pushEvent(output, QStringLiteral("message_delta"), delta);
     pushEvent(output, QStringLiteral("message_stop"),
               QJsonObject{{QStringLiteral("type"), QStringLiteral("message_stop")}});
     return output;
@@ -147,6 +189,42 @@ QByteArray sseToolUse(const QString& id, const QString& name,
     pushEvent(output, QStringLiteral("message_stop"),
               QJsonObject{{QStringLiteral("type"), QStringLiteral("message_stop")}});
     return output;
+}
+
+QString messageText(const QJsonObject& message) {
+    const QJsonArray content = message.value(QStringLiteral("content")).toArray();
+    return content.isEmpty() ? QString()
+                             : content.first().toObject()
+                                   .value(QStringLiteral("text"))
+                                   .toString();
+}
+
+int contentImageCount(const QJsonValue& content) {
+    int count = 0;
+    for (const QJsonValue& value : content.toArray()) {
+        if (!value.isObject()) continue;
+        const QJsonObject block = value.toObject();
+        const QString type = block.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("image")) {
+            ++count;
+        } else if (type == QLatin1String("tool_result")) {
+            count += contentImageCount(block.value(QStringLiteral("content")));
+        }
+    }
+    return count;
+}
+
+int messageImageCount(const QJsonArray& messages) {
+    int count = 0;
+    for (const QJsonValue& value : messages) {
+        count += contentImageCount(
+            value.toObject().value(QStringLiteral("content")));
+    }
+    return count;
+}
+
+QJsonArray messagesOf(const QJsonObject& body) {
+    return body.value(QStringLiteral("messages")).toArray();
 }
 
 void testTextTurnWithSplitChunks() {
@@ -394,6 +472,249 @@ void testCancel() {
     assert(seen.texts.size() == textsBeforeCancel);
 }
 
+void testConversationHistoryAndUsage() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_h1"), Profile::Read,
+                       QStringLiteral("first"), &error));
+    transport.chunk(transport.lastId(),
+                    sseText(QStringLiteral("answer one"), 100, 40, 20));
+    assert(seen.finishedOk);
+    assert(seen.usageReports >= 1);
+    assert(seen.sessionInput == 100);
+    assert(seen.sessionOutput == 40);
+    assert(seen.priced);
+    assert(seen.estimatedContext > 0);
+
+    // The next turn continues the conversation instead of starting empty.
+    assert(agent.start(QStringLiteral("turn_h2"), Profile::Read,
+                       QStringLiteral("second"), &error));
+    assert(transport.bodies.size() == 2);
+    QJsonArray messages =
+        transport.bodies.at(1).value(QStringLiteral("messages")).toArray();
+    assert(messages.size() == 3);
+    assert(messageText(messages.at(0).toObject()) == QStringLiteral("first"));
+    assert(messages.at(1).toObject().value(QStringLiteral("role")).toString() ==
+           QStringLiteral("assistant"));
+    assert(messageText(messages.at(2).toObject()) == QStringLiteral("second"));
+    transport.chunk(transport.lastId(),
+                    sseText(QStringLiteral("answer two"), 150, 60));
+    assert(seen.turnInput == 150);
+    assert(seen.turnOutput == 60);
+    assert(seen.sessionInput == 250);
+    assert(seen.sessionOutput == 100);
+
+    // A cancelled turn is discarded, not committed to history.
+    assert(agent.start(QStringLiteral("turn_h3"), Profile::Read,
+                       QStringLiteral("cancelled-prompt"), &error));
+    const int bodiesBeforeCancel = transport.bodies.size();
+    agent.cancel();
+    assert(!agent.isRunning());
+    assert(transport.bodies.size() == bodiesBeforeCancel);
+
+    assert(agent.start(QStringLiteral("turn_h4"), Profile::Read,
+                       QStringLiteral("fourth"), &error));
+    messages = transport.bodies.last().value(QStringLiteral("messages")).toArray();
+    assert(messages.size() == 5); // two committed exchanges + the new prompt
+    assert(messageText(messages.at(4).toObject()) == QStringLiteral("fourth"));
+    assert(!QString::fromUtf8(QJsonDocument(transport.bodies.last())
+                                  .toJson(QJsonDocument::Compact))
+                .contains(QStringLiteral("cancelled-prompt")));
+    agent.cancel();
+
+    // resetConversation clears the transcript and the session totals.
+    agent.resetConversation();
+    assert(agent.sessionUsage().isEmpty());
+    assert(agent.start(QStringLiteral("turn_h5"), Profile::Read,
+                       QStringLiteral("fresh"), &error));
+    messages = transport.bodies.last().value(QStringLiteral("messages")).toArray();
+    assert(messages.size() == 1);
+    assert(messageText(messages.at(0).toObject()) == QStringLiteral("fresh"));
+}
+
+void testContextTrimming() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setContextBudgetTokens(80);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    const QString longAnswer(900, QLatin1Char('x'));
+    assert(agent.start(QStringLiteral("turn_t1"), Profile::Read,
+                       QStringLiteral("alpha"), &error));
+    transport.chunk(transport.lastId(), sseText(longAnswer));
+    assert(seen.finishedOk);
+    assert(seen.trimmedMessages == 0);
+
+    // The completed exchange pushes the estimate past 80, so the older turn is
+    // dropped before the new prompt is sent; the new turn itself is kept.
+    assert(agent.start(QStringLiteral("turn_t2"), Profile::Read,
+                       QStringLiteral("beta"), &error));
+    assert(seen.trimmedMessages == 2);
+    const QJsonArray messages =
+        transport.bodies.last().value(QStringLiteral("messages")).toArray();
+    assert(messages.size() == 1);
+    assert(messageText(messages.at(0).toObject()) == QStringLiteral("beta"));
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("ok")));
+    assert(seen.finishedOk);
+}
+
+void testCostEstimate() {
+    BuiltinAgent::AgentUsage usage;
+    usage.inputTokens = 1000000;
+    usage.outputTokens = 1000000;
+
+    double cost = 0.0;
+    assert(BuiltinAgent::estimateCostUsd(QStringLiteral("claude-opus-5-5"),
+                                         usage, &cost));
+    assert(std::fabs(cost - 24.0) < 1e-9);
+    // A routed id resolves to the longest contained model id (opus-5-5, not opus-5).
+    assert(BuiltinAgent::estimateCostUsd(
+        QStringLiteral("auto/claude-opus-5-5[1m]"), usage, &cost));
+    assert(std::fabs(cost - 24.0) < 1e-9);
+
+    BuiltinAgent::AgentUsage cached;
+    cached.cacheReadTokens = 1000000;
+    cached.cacheWriteTokens = 1000000;
+    assert(BuiltinAgent::estimateCostUsd(QStringLiteral("claude-opus-5-5"),
+                                         cached, &cost));
+    assert(std::fabs(cost - 5.2) < 1e-9);
+
+    // Haiku 5.5 doubles its rates above a 100K-token prompt.
+    BuiltinAgent::AgentUsage big;
+    big.inputTokens = 200000;
+    assert(BuiltinAgent::estimateCostUsd(QStringLiteral("claude-haiku-5-5"), big,
+                                         &cost));
+    assert(std::fabs(cost - 0.10) < 1e-9);
+
+    cost = -1.0;
+    assert(!BuiltinAgent::estimateCostUsd(QStringLiteral("some-unknown-model"),
+                                          usage, &cost));
+    assert(cost == -1.0);
+}
+
+void testOldTurnScreenshotsPruned() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setToolDefinitions([](Profile) {
+        return QJsonArray{QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("capture_viewport")},
+            {QStringLiteral("description"), QStringLiteral("capture")},
+            {QStringLiteral("inputSchema"),
+             QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}}};
+    });
+    agent.setToolInvoker([](const QString&, const QString&, const QJsonObject&,
+                            QString*) {
+        ToolResult result;
+        result.summary = QStringLiteral("captured");
+        ToolImage image;
+        image.data = QByteArray("fake-png-bytes");
+        image.mimeType = QStringLiteral("image/png");
+        result.images.push_back(image);
+        return result;
+    });
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_i1"), Profile::Read,
+                       QStringLiteral("capture"), &error));
+    transport.chunk(transport.lastId(),
+                    sseToolUse(QStringLiteral("toolu_img"),
+                               QStringLiteral("capture_viewport"),
+                               QStringLiteral("{}")));
+    // The follow-up request inside the same turn keeps its screenshot.
+    assert(transport.bodies.size() == 2);
+    assert(messageImageCount(messagesOf(transport.bodies.at(1))) == 1);
+    assert(seen.prunedImages == 0);
+
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("captured")));
+    assert(seen.finishedOk);
+
+    // The next turn drops the old screenshot instead of re-sending base64.
+    assert(agent.start(QStringLiteral("turn_i2"), Profile::Read,
+                       QStringLiteral("next"), &error));
+    assert(messageImageCount(messagesOf(transport.bodies.last())) == 0);
+    assert(seen.prunedImages == 1);
+    assert(QString::fromUtf8(QJsonDocument(transport.bodies.last())
+                                 .toJson(QJsonDocument::Compact))
+               .contains(QStringLiteral("较早轮次的截图已省略")));
+    agent.cancel();
+}
+
+void testOversizedRequestStripsImages() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRequestBytes(4096);
+    agent.setToolDefinitions([](Profile) {
+        return QJsonArray{QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("capture_viewport")},
+            {QStringLiteral("description"), QStringLiteral("capture")},
+            {QStringLiteral("inputSchema"),
+             QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}}};
+    });
+    agent.setToolInvoker([](const QString&, const QString&, const QJsonObject&,
+                            QString*) {
+        ToolResult result;
+        result.summary = QStringLiteral("captured");
+        ToolImage image;
+        image.data = QByteArray(6000, 'x'); // base64 alone exceeds the 4 KiB cap
+        image.mimeType = QStringLiteral("image/png");
+        result.images.push_back(image);
+        return result;
+    });
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    assert(agent.start(QStringLiteral("turn_big"), Profile::Read,
+                       QStringLiteral("capture"), &error));
+    transport.chunk(transport.lastId(),
+                    sseToolUse(QStringLiteral("toolu_big"),
+                               QStringLiteral("capture_viewport"),
+                               QStringLiteral("{}")));
+    // The guard strips even the current turn's image rather than send an
+    // oversized body, and the request still goes out.
+    assert(transport.bodies.size() == 2);
+    assert(messageImageCount(messagesOf(transport.bodies.at(1))) == 0);
+    assert(seen.prunedImages == 1);
+    transport.chunk(transport.lastId(), sseText(QStringLiteral("ok")));
+    assert(seen.finishedOk);
+}
+
+void testRequestTooLargeWithoutImages() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+    agent.setMaxRequestBytes(32);
+    Signals seen;
+    connectAll(agent, seen);
+
+    QString error;
+    const bool started = agent.start(QStringLiteral("turn_tiny"), Profile::Read,
+                                     QStringLiteral("hi"), &error);
+    assert(started);
+    assert(!agent.isRunning());
+    assert(seen.finished);
+    assert(!seen.finishedOk);
+    assert(seen.errorName == QStringLiteral("REQUEST_TOO_LARGE"));
+    assert(transport.bodies.isEmpty());
+}
+
 void testBufferedNonStreamResponse() {
     FakeTransport transport;
     BuiltinAgent agent;
@@ -413,6 +734,9 @@ void testBufferedNonStreamResponse() {
                                           {QStringLiteral("text"),
                                            QStringLiteral("buffered")}}});
     message.insert(QStringLiteral("stop_reason"), QStringLiteral("end_turn"));
+    message.insert(QStringLiteral("usage"),
+                   QJsonObject{{QStringLiteral("input_tokens"), 7},
+                               {QStringLiteral("output_tokens"), 3}});
     transport.finished(transport.lastId(), 200,
                        QJsonDocument(message).toJson(QJsonDocument::Compact),
                        QString());
@@ -421,6 +745,8 @@ void testBufferedNonStreamResponse() {
     assert(seen.finishedOk);
     assert(seen.result == QStringLiteral("buffered"));
     assert(seen.texts.size() == 1 && seen.texts.at(0) == QStringLiteral("buffered"));
+    assert(seen.sessionInput == 7);
+    assert(seen.sessionOutput == 3);
 }
 
 void testMissingApiKey() {
@@ -453,6 +779,12 @@ int main(int argc, char** argv) {
     testApiError();
     testToolLoopLimit();
     testCancel();
+    testConversationHistoryAndUsage();
+    testContextTrimming();
+    testCostEstimate();
+    testOldTurnScreenshotsPruned();
+    testOversizedRequestStripsImages();
+    testRequestTooLargeWithoutImages();
     testBufferedNonStreamResponse();
     testMissingApiKey();
     std::cout << "test_builtin_agent passed\n";

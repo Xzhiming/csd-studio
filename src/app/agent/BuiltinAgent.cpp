@@ -6,6 +6,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QTimer>
+#include <QVector>
 
 namespace csdstudio::app::agent {
 
@@ -53,6 +54,151 @@ QString toolResultText(const ToolResult& result) {
                QStringLiteral("\n…（结果过长，已截断）");
     }
     return text;
+}
+
+// Anthropic list rates per million tokens, cached from the API documentation
+// (2026-11). Cache writes assume the default 5-minute ephemeral multiplier
+// (1.25x input); cache reads are charged at the model's cache-read rate.
+struct ModelRate {
+    const char* id;
+    double inputPerM;
+    double outputPerM;
+    double cacheReadPerM;
+    double cacheWritePerM;
+};
+
+const ModelRate kModelRates[] = {
+    {"claude-fable-5-2", 8.0, 40.0, 0.20, 10.0},
+    {"claude-mythos-5-2", 8.0, 40.0, 0.20, 10.0},
+    {"claude-fable-5-1", 10.0, 50.0, 1.00, 12.5},
+    {"claude-mythos-5-1", 10.0, 50.0, 1.00, 12.5},
+    {"claude-fable-5", 10.0, 50.0, 1.00, 12.5},
+    {"claude-opus-5-5", 4.0, 20.0, 0.20, 5.0},
+    {"claude-opus-5", 5.0, 25.0, 0.50, 6.25},
+    {"claude-opus-4-8", 5.0, 25.0, 0.50, 6.25},
+    {"claude-opus-4-7", 5.0, 25.0, 0.50, 6.25},
+    {"claude-opus-4-6", 5.0, 25.0, 0.50, 6.25},
+    {"claude-sonnet-5-5", 2.0, 10.0, 0.10, 2.5},
+    {"claude-sonnet-5", 2.0, 10.0, 0.20, 2.5},
+    {"claude-sonnet-4-6", 3.0, 15.0, 0.30, 3.75},
+    {"claude-haiku-5-5", 0.10, 0.50, 0.01, 0.125},
+    {"claude-haiku-4-5", 1.0, 5.0, 0.10, 1.25},
+};
+
+// Images are sized by a flat allowance instead of their base64 length: the API
+// bills by dimensions, and encoded bytes would overstate the context badly.
+constexpr qint64 kEstimatedImageTokens = 1600;
+
+qint64 estimateContentTokens(const QJsonValue& content) {
+    if (content.isString()) {
+        return content.toString().size() / 3 + 1;
+    }
+    if (!content.isArray()) {
+        return content.isObject()
+                   ? QJsonDocument(content.toObject())
+                             .toJson(QJsonDocument::Compact)
+                             .size() /
+                         3
+                   : 0;
+    }
+    qint64 tokens = 0;
+    for (const QJsonValue& value : content.toArray()) {
+        if (!value.isObject()) continue;
+        const QJsonObject block = value.toObject();
+        const QString type = block.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("text")) {
+            tokens += block.value(QStringLiteral("text")).toString().size() / 3 + 1;
+        } else if (type == QLatin1String("image")) {
+            tokens += kEstimatedImageTokens;
+        } else if (type == QLatin1String("tool_use")) {
+            tokens += block.value(QStringLiteral("name")).toString().size() / 3;
+            tokens += QJsonDocument(block.value(QStringLiteral("input")).toObject())
+                          .toJson(QJsonDocument::Compact)
+                          .size() /
+                      3;
+        } else if (type == QLatin1String("tool_result")) {
+            tokens += estimateContentTokens(block.value(QStringLiteral("content")));
+            tokens += 8;
+        } else {
+            tokens += QJsonDocument(block).toJson(QJsonDocument::Compact).size() / 3;
+        }
+    }
+    return tokens;
+}
+
+// A turn starts at a user message that is not a tool result. Dropping whole
+// turns keeps every assistant tool_use next to its tool_result.
+QVector<int> turnStarts(const QJsonArray& messages) {
+    QVector<int> starts;
+    for (int i = 0; i < messages.size(); ++i) {
+        const QJsonObject message = messages.at(i).toObject();
+        if (message.value(QStringLiteral("role")).toString() != QLatin1String("user")) {
+            continue;
+        }
+        const QJsonArray content = message.value(QStringLiteral("content")).toArray();
+        const QString firstType =
+            content.isEmpty() ? QString()
+                              : content.first().toObject()
+                                    .value(QStringLiteral("type"))
+                                    .toString();
+        if (firstType != QLatin1String("tool_result")) starts.append(i);
+    }
+    return starts;
+}
+
+// Replaces image blocks (also inside tool_result content) with one text note.
+// maxImages = -1 means "all"; otherwise it stops after that many, which lets the
+// request-size guard strip images one at a time from the oldest message.
+int pruneContentImages(QJsonArray& content, const QString& note, int maxImages) {
+    int removed = 0;
+    QJsonArray rebuilt;
+    for (const QJsonValue& value : content) {
+        if (maxImages >= 0 && removed >= maxImages) {
+            rebuilt.append(value);
+            continue;
+        }
+        if (!value.isObject()) {
+            rebuilt.append(value);
+            continue;
+        }
+        QJsonObject block = value.toObject();
+        const QString type = block.value(QStringLiteral("type")).toString();
+        if (type == QLatin1String("image")) {
+            QJsonObject text;
+            text.insert(QStringLiteral("type"), QStringLiteral("text"));
+            text.insert(QStringLiteral("text"), note);
+            rebuilt.append(text);
+            ++removed;
+        } else if (type == QLatin1String("tool_result") &&
+                   block.value(QStringLiteral("content")).isArray()) {
+            QJsonArray inner = block.value(QStringLiteral("content")).toArray();
+            const int remaining = maxImages < 0 ? -1 : maxImages - removed;
+            const int innerRemoved = pruneContentImages(inner, note, remaining);
+            if (innerRemoved > 0) {
+                block.insert(QStringLiteral("content"), inner);
+                removed += innerRemoved;
+            }
+            rebuilt.append(block);
+        } else {
+            rebuilt.append(value);
+        }
+    }
+    content = rebuilt;
+    return removed;
+}
+
+// Removes the first image in message order; used by the request-size guard.
+int pruneFirstImage(QJsonArray& messages, const QString& note) {
+    for (int i = 0; i < messages.size(); ++i) {
+        QJsonObject message = messages.at(i).toObject();
+        if (!message.value(QStringLiteral("content")).isArray()) continue;
+        QJsonArray content = message.value(QStringLiteral("content")).toArray();
+        if (pruneContentImages(content, note, 1) == 0) continue;
+        message.insert(QStringLiteral("content"), content);
+        messages.replace(i, message);
+        return 1;
+    }
+    return 0;
 }
 
 } // namespace
@@ -137,6 +283,7 @@ QString BuiltinAgent::errorName(Error error) {
     case Error::ParseError: return QStringLiteral("PARSE_ERROR");
     case Error::ToolLoopLimit: return QStringLiteral("TOOL_LOOP_LIMIT");
     case Error::Timeout: return QStringLiteral("TIMEOUT");
+    case Error::RequestTooLarge: return QStringLiteral("REQUEST_TOO_LARGE");
     }
     return QStringLiteral("UNKNOWN");
 }
@@ -170,6 +317,57 @@ QJsonArray BuiltinAgent::messagesApiTools(const QJsonArray& registryTools) {
         tools.append(tool);
     }
     return tools;
+}
+
+bool BuiltinAgent::estimateCostUsd(const QString& model, const AgentUsage& usage,
+                                   double* costOut) {
+    const ModelRate* match = nullptr;
+    int bestLength = 0;
+    for (const ModelRate& rate : kModelRates) {
+        const QString id = QString::fromLatin1(rate.id);
+        // Routed/proxied model ids may carry a provider prefix and a suffix such
+        // as "[1m]"; the longest contained id wins (opus-5-5 over opus-5).
+        if (model.contains(id) && id.size() > bestLength) {
+            match = &rate;
+            bestLength = id.size();
+        }
+    }
+    if (!match) return false;
+
+    double inputRate = match->inputPerM;
+    double outputRate = match->outputPerM;
+    double cacheReadRate = match->cacheReadPerM;
+    double cacheWriteRate = match->cacheWritePerM;
+    // Haiku 5.5 doubles its rates above a 100K-token prompt.
+    if (bestLength == static_cast<int>(qstrlen("claude-haiku-5-5")) &&
+        usage.inputTokens > 100000) {
+        inputRate = 0.50;
+        outputRate = 2.50;
+        cacheReadRate = 0.05;
+        cacheWriteRate = 0.625;
+    }
+    const double cost =
+        usage.inputTokens / 1.0e6 * inputRate +
+        usage.outputTokens / 1.0e6 * outputRate +
+        usage.cacheReadTokens / 1.0e6 * cacheReadRate +
+        usage.cacheWriteTokens / 1.0e6 * cacheWriteRate;
+    if (costOut) *costOut = cost;
+    return true;
+}
+
+qint64 BuiltinAgent::estimateMessagesTokens(const QJsonArray& messages) {
+    qint64 tokens = 0;
+    for (const QJsonValue& value : messages) {
+        if (!value.isObject()) continue;
+        const QJsonObject message = value.toObject();
+        tokens += estimateContentTokens(message.value(QStringLiteral("content")));
+        tokens += 4; // role / framing overhead
+    }
+    return tokens;
+}
+
+qint64 BuiltinAgent::estimatedContextTokens() const {
+    return estimateMessagesTokens(messages_);
 }
 
 void BuiltinAgent::setTransport(AgentApiTransport* transport) {
@@ -214,6 +412,27 @@ void BuiltinAgent::setMaxToolRounds(int rounds) {
 
 void BuiltinAgent::setRequestTimeoutMs(int milliseconds) {
     if (milliseconds > 0) requestTimeoutMs_ = milliseconds;
+}
+
+void BuiltinAgent::setContextBudgetTokens(int tokens) {
+    contextBudgetTokens_ = tokens < 0 ? 0 : tokens;
+}
+
+void BuiltinAgent::setMaxRequestBytes(qint64 bytes) {
+    maxRequestBytes_ = bytes < 0 ? 0 : bytes;
+}
+
+void BuiltinAgent::resetConversation() {
+    history_ = QJsonArray();
+    messages_ = QJsonArray();
+    turnUsage_ = AgentUsage{};
+    sessionUsage_ = AgentUsage{};
+    requestUsage_ = AgentUsage{};
+    turnCostUsd_ = 0.0;
+    sessionCostUsd_ = 0.0;
+    turnPriced_ = true;
+    sessionPriced_ = true;
+    contextTrimNotified_ = false;
 }
 
 AgentApiTransport* BuiltinAgent::transport() {
@@ -290,7 +509,10 @@ bool BuiltinAgent::start(const QString& turnId, Profile profile,
 
     turnId_ = turnId;
     profile_ = profile;
-    messages_ = QJsonArray();
+    // Continue the conversation: the new prompt is appended to the last
+    // successfully completed history. A previous failed/cancelled turn was
+    // already discarded, so this copy is always a valid request shape.
+    messages_ = history_;
     QJsonObject textItem;
     textItem.insert(QStringLiteral("type"), QStringLiteral("text"));
     textItem.insert(QStringLiteral("text"), prompt);
@@ -300,6 +522,11 @@ bool BuiltinAgent::start(const QString& turnId, Profile profile,
     messages_.append(userMessage);
 
     rounds_ = 0;
+    turnUsage_ = AgentUsage{};
+    requestUsage_ = AgentUsage{};
+    turnCostUsd_ = 0.0;
+    turnPriced_ = true;
+    contextTrimNotified_ = false;
     blocks_.clear();
     textBlocks_.clear();
     stopReason_.clear();
@@ -309,6 +536,8 @@ bool BuiltinAgent::start(const QString& turnId, Profile profile,
     streamCompleted_ = false;
     running_ = true;
     elapsed_.start();
+    // Refresh the panel's turn/context figures as soon as the prompt is queued.
+    emitUsageReport();
     sendRequest();
     return true;
 }
@@ -319,11 +548,21 @@ void BuiltinAgent::cancel() {
     timeoutTimer_->stop();
     if (transport_) transport_->cancel(requestId_);
     requestId_.clear();
+    // Drop the half-written turn; the next start() resumes from the last turn
+    // that completed successfully.
+    messages_ = history_;
+    resetRequestUsage();
     emit canceled();
 }
 
 void BuiltinAgent::sendRequest() {
     if (!running_) return;
+
+    // Screenshots from earlier turns are not re-sent; only the current turn's
+    // captures stay, which is where the model can still act on them.
+    pruneEarlierTurnImages();
+    trimConversation();
+    resetRequestUsage();
 
     QJsonObject body;
     body.insert(QStringLiteral("model"), model_);
@@ -339,7 +578,31 @@ void BuiltinAgent::sendRequest() {
     if (!tools.isEmpty()) body.insert(QStringLiteral("tools"), tools);
     body.insert(QStringLiteral("messages"), messages_);
 
-    const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    // Hard body ceiling: the API rejects oversized requests outright. Drop the
+    // oldest remaining screenshots one at a time (they are the bulk of the
+    // bytes), then fail clearly if text alone still does not fit.
+    if (maxRequestBytes_ > 0 && payload.size() > maxRequestBytes_) {
+        const QString note =
+            QStringLiteral("（截图已省略：请求体超过大小上限）");
+        int removed = 0;
+        while (payload.size() > maxRequestBytes_) {
+            if (pruneFirstImage(messages_, note) == 0) {
+                fail(Error::RequestTooLarge,
+                     QStringLiteral("请求体约 %1 MB，超过 %2 MB 上限，"
+                                    "已无截图可省略。请缩短提示或重新开始会话。")
+                         .arg(payload.size() / (1024.0 * 1024.0), 0, 'f', 1)
+                         .arg(maxRequestBytes_ / (1024.0 * 1024.0), 0, 'f', 1));
+                return;
+            }
+            ++removed;
+            body.insert(QStringLiteral("messages"), messages_);
+            payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        }
+        if (removed > 0) emit imagesPruned(removed);
+    }
+
     requestId_ = QStringLiteral("api_%1").arg(++requestSeq_);
     blocks_.clear();
     textBlocks_.clear();
@@ -423,6 +686,10 @@ void BuiltinAgent::handleEvent(const QString& type, const QJsonObject& payload) 
         textBlocks_.clear();
         stopReason_.clear();
         refusalMessage_.clear();
+        resetRequestUsage();
+        mergeRequestUsage(
+            payload.value(QStringLiteral("message")).toObject().value(
+                QStringLiteral("usage")).toObject());
         return;
     }
     if (type == QLatin1String("content_block_start")) {
@@ -473,6 +740,8 @@ void BuiltinAgent::handleEvent(const QString& type, const QJsonObject& payload) 
         if (!details.isEmpty()) {
             refusalMessage_ = details.value(QStringLiteral("explanation")).toString();
         }
+        // The final frame carries the cumulative output token count.
+        mergeRequestUsage(payload.value(QStringLiteral("usage")).toObject());
         return;
     }
     if (type == QLatin1String("message_stop")) {
@@ -491,6 +760,9 @@ void BuiltinAgent::handleMessageFinished() {
     if (!running_) return;
     streamCompleted_ = true;
     timeoutTimer_->stop();
+    // Each API response in the tool loop is billed; fold it into the turn before
+    // any branch below can return early.
+    commitRequestUsage();
 
     QJsonArray assistantContent;
     std::vector<ToolUse> toolUses;
@@ -612,6 +884,7 @@ void BuiltinAgent::handleNonStreamResponse(const QByteArray& body) {
     const QJsonObject details =
         message.value(QStringLiteral("stop_details")).toObject();
     refusalMessage_ = details.value(QStringLiteral("explanation")).toString();
+    mergeRequestUsage(message.value(QStringLiteral("usage")).toObject());
     handleMessageFinished();
 }
 
@@ -682,12 +955,132 @@ void BuiltinAgent::executeToolUses(const std::vector<ToolUse>& calls) {
     sendRequest();
 }
 
+void BuiltinAgent::resetRequestUsage() {
+    requestUsage_ = AgentUsage{};
+}
+
+void BuiltinAgent::mergeRequestUsage(const QJsonObject& usage) {
+    if (usage.isEmpty()) return;
+    auto takeInt = [&usage](const char* key) -> qint64 {
+        const QJsonValue value = usage.value(QLatin1String(key));
+        return value.isDouble() ? static_cast<qint64>(value.toDouble()) : 0;
+    };
+    if (usage.contains(QStringLiteral("input_tokens"))) {
+        requestUsage_.inputTokens = takeInt("input_tokens");
+    }
+    if (usage.contains(QStringLiteral("output_tokens"))) {
+        requestUsage_.outputTokens = takeInt("output_tokens");
+    }
+    if (usage.contains(QStringLiteral("cache_read_input_tokens"))) {
+        requestUsage_.cacheReadTokens = takeInt("cache_read_input_tokens");
+    }
+    if (usage.contains(QStringLiteral("cache_creation_input_tokens"))) {
+        requestUsage_.cacheWriteTokens = takeInt("cache_creation_input_tokens");
+    } else if (usage.value(QStringLiteral("cache_creation")).isObject()) {
+        // Newer shape: detailed cache-write counts nested per TTL.
+        const QJsonObject creation =
+            usage.value(QStringLiteral("cache_creation")).toObject();
+        qint64 total = 0;
+        for (auto it = creation.begin(); it != creation.end(); ++it) {
+            if (it.value().isDouble()) total += static_cast<qint64>(it.value().toDouble());
+        }
+        requestUsage_.cacheWriteTokens = total;
+    }
+}
+
+void BuiltinAgent::commitRequestUsage() {
+    if (requestUsage_.isEmpty()) return;
+    turnUsage_.inputTokens += requestUsage_.inputTokens;
+    turnUsage_.outputTokens += requestUsage_.outputTokens;
+    turnUsage_.cacheReadTokens += requestUsage_.cacheReadTokens;
+    turnUsage_.cacheWriteTokens += requestUsage_.cacheWriteTokens;
+    sessionUsage_.inputTokens += requestUsage_.inputTokens;
+    sessionUsage_.outputTokens += requestUsage_.outputTokens;
+    sessionUsage_.cacheReadTokens += requestUsage_.cacheReadTokens;
+    sessionUsage_.cacheWriteTokens += requestUsage_.cacheWriteTokens;
+
+    double cost = 0.0;
+    if (estimateCostUsd(model_, requestUsage_, &cost)) {
+        turnCostUsd_ += cost;
+        sessionCostUsd_ += cost;
+    } else {
+        turnPriced_ = false;
+        sessionPriced_ = false;
+    }
+    resetRequestUsage();
+    emitUsageReport();
+}
+
+void BuiltinAgent::emitUsageReport() {
+    UsageReport report;
+    report.turn = turnUsage_;
+    report.session = sessionUsage_;
+    report.turnCostUsd = turnCostUsd_;
+    report.sessionCostUsd = sessionCostUsd_;
+    report.priced = turnPriced_ && sessionPriced_;
+    report.estimatedContextTokens = estimatedContextTokens();
+    report.contextBudgetTokens = contextBudgetTokens_;
+    emit usageUpdated(report);
+}
+
+void BuiltinAgent::trimConversation() {
+    if (contextBudgetTokens_ <= 0) return;
+    if (estimateMessagesTokens(messages_) <= contextBudgetTokens_) return;
+
+    int removed = 0;
+    for (;;) {
+        if (estimateMessagesTokens(messages_) <= contextBudgetTokens_) break;
+        const QVector<int> starts = turnStarts(messages_);
+        if (starts.size() <= 1) break; // never drop the turn being sent
+        const int dropCount = starts.at(1);
+        for (int i = 0; i < dropCount; ++i) messages_.removeAt(0);
+        removed += dropCount;
+    }
+    if (removed > 0) {
+        // Notify once per turn; later tool-loop requests may trim again silently.
+        if (!contextTrimNotified_) {
+            emit contextTrimmed(removed, estimatedContextTokens());
+        }
+        contextTrimNotified_ = true;
+    }
+}
+
+void BuiltinAgent::pruneEarlierTurnImages() {
+    const QVector<int> starts = turnStarts(messages_);
+    if (starts.size() <= 1) return; // only the turn being sent
+    const int currentStart = starts.last();
+    const QString note =
+        QStringLiteral("（较早轮次的截图已省略以控制请求体积）");
+
+    int removed = 0;
+    for (int i = 0; i < currentStart; ++i) {
+        QJsonObject message = messages_.at(i).toObject();
+        if (!message.value(QStringLiteral("content")).isArray()) continue;
+        QJsonArray content = message.value(QStringLiteral("content")).toArray();
+        const int count = pruneContentImages(content, note, -1);
+        if (count == 0) continue;
+        message.insert(QStringLiteral("content"), content);
+        messages_.replace(i, message);
+        removed += count;
+    }
+    if (removed > 0) emit imagesPruned(removed);
+}
+
 void BuiltinAgent::finish(bool ok, const QString& resultText) {
     if (!running_) return;
     running_ = false;
     timeoutTimer_->stop();
     requestId_.clear();
+    resetRequestUsage();
+    if (ok) {
+        // The completed turn becomes the history the next turn continues from.
+        history_ = messages_;
+    } else {
+        // A truncated/failed answer is not a safe base for the next turn.
+        messages_ = history_;
+    }
     const qint64 durationMs = elapsed_.isValid() ? elapsed_.elapsed() : -1;
+    emitUsageReport();
     emit turnFinished(ok, resultText, durationMs);
 }
 
@@ -696,7 +1089,10 @@ void BuiltinAgent::fail(Error error, const QString& message) {
     running_ = false;
     timeoutTimer_->stop();
     requestId_.clear();
+    messages_ = history_;
+    resetRequestUsage();
     const qint64 durationMs = elapsed_.isValid() ? elapsed_.elapsed() : -1;
+    emitUsageReport();
     emit errorOccurred(error, message);
     emit turnFinished(false, message, durationMs);
 }

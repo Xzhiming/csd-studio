@@ -70,6 +70,17 @@ QString joiningServers(const QJsonObject& initEvent) {
     return summaries.join(QStringLiteral(", "));
 }
 
+// Token counts stay readable at every scale the panel is likely to show.
+QString formatTokenCount(qint64 tokens) {
+    if (tokens < 1000) return QString::number(tokens);
+    // Round into "M" before the k value would print as "1000k".
+    if (tokens < 999500) {
+        return QStringLiteral("%1k").arg(tokens / 1000.0, 0, 'f',
+                                         tokens < 10000 ? 1 : 0);
+    }
+    return QStringLiteral("%1M").arg(tokens / 1000000.0, 0, 'f', 2);
+}
+
 // Compact one-line rendering of a property value for the Review tree.
 QString formatJsonValue(const QJsonValue& value) {
     if (value.isDouble()) {
@@ -159,6 +170,12 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     modelEdit_->setToolTip(QStringLiteral("Anthropic 模型 ID，默认 claude-opus-5-5。"));
     builtinForm->addRow(QStringLiteral("API Key"), apiKeyEdit_);
     builtinForm->addRow(QStringLiteral("模型"), modelEdit_);
+    usageLabel_ = new QLabel(QStringLiteral("尚未调用模型。"), builtinBox_);
+    usageLabel_->setWordWrap(true);
+    usageLabel_->setToolTip(QStringLiteral(
+        "跨轮保留对话历史；上下文超过预算时自动丢弃最早的整轮。"
+        "费用按内置价格表估算，实际账单以 Anthropic 为准。"));
+    builtinForm->addRow(QStringLiteral("用量"), usageLabel_);
     auto* builtinHint = new QLabel(
         QStringLiteral("内置模式直接请求 api.anthropic.com，工具、权限、审计与 Review "
                        "和 CLI 模式共用同一套实现。"),
@@ -428,6 +445,33 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     connect(builtin_, &BuiltinAgent::canceled, this, [this]() {
         reportCanceled(QStringLiteral("已取消内置 Agent 本轮请求。"));
     });
+    connect(builtin_, &BuiltinAgent::usageUpdated, this,
+            &AgentSessionDialog::updateUsageDisplay);
+    connect(builtin_, &BuiltinAgent::contextTrimmed, this,
+            [this](int removedMessages, qint64 estimatedTokens) {
+                const QString line =
+                    QStringLiteral("[%1] 上下文裁剪：移除最早 %2 条消息，当前约 %3 tokens。")
+                        .arg(timestamp())
+                        .arg(removedMessages)
+                        .arg(estimatedTokens);
+                appendLog(line);
+                if (conversationView_)
+                    conversationView_->addSystemLine(
+                        QStringLiteral("上下文裁剪 · 移除 %1 条较早消息")
+                            .arg(removedMessages));
+            });
+    connect(builtin_, &BuiltinAgent::imagesPruned, this,
+            [this](int removedImages) {
+                const QString line =
+                    QStringLiteral("[%1] 为控制请求体积，省略了 %2 张截图。")
+                        .arg(timestamp())
+                        .arg(removedImages);
+                appendLog(line);
+                if (conversationView_)
+                    conversationView_->addSystemLine(
+                        QStringLiteral("截图省略 · %1 张（仅保留本轮截图）")
+                            .arg(removedImages));
+            });
 
     // The panel stays open while the user edits, so refresh its context instead
     // of snapshotting it once. Only rewrite the text when the JSON actually
@@ -584,6 +628,8 @@ void AgentSessionDialog::restartAgent() {
     // delivered first; clearing afterwards keeps the new transcript clean.
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
     if (builtin_ && builtin_->isRunning()) builtin_->cancel();
+    if (builtin_) builtin_->resetConversation();
+    if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
     if (conversationView_) conversationView_->clearConversation();
     lastError_.clear();
     turnConsumed_ = true; // force a fresh turn/token even if the bridge stays up
@@ -616,6 +662,11 @@ void AgentSessionDialog::refreshContext() {
 void AgentSessionDialog::stopSession() {
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
     if (builtin_ && builtin_->isRunning()) builtin_->cancel();
+    // Ending the session also ends the built-in conversation: reopening the
+    // panel starts clean instead of continuing a session the UI just declared
+    // over. (The model-side history is internal, not the visible transcript.)
+    if (builtin_) builtin_->resetConversation();
+    if (usageLabel_) usageLabel_->setText(QStringLiteral("尚未调用模型。"));
     if (!bridge_) return;
 
     if (contextTimer_) contextTimer_->stop();
@@ -785,6 +836,36 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     // Review tab shows the turn's writes without waiting for a restart.
     finishTurnForReview();
     updateUi();
+}
+
+void AgentSessionDialog::updateUsageDisplay(
+    const BuiltinAgent::UsageReport& report) {
+    if (!usageLabel_) return;
+
+    QString text = QStringLiteral("本轮 输入 %1 / 输出 %2 · 会话 输入 %3 / 输出 %4")
+                       .arg(formatTokenCount(report.turn.inputTokens),
+                            formatTokenCount(report.turn.outputTokens),
+                            formatTokenCount(report.session.inputTokens),
+                            formatTokenCount(report.session.outputTokens));
+    if (report.session.cacheReadTokens > 0 || report.session.cacheWriteTokens > 0) {
+        text += QStringLiteral(" · 缓存 读 %1 / 写 %2")
+                    .arg(formatTokenCount(report.session.cacheReadTokens),
+                         formatTokenCount(report.session.cacheWriteTokens));
+    }
+    text += QStringLiteral(" · 上下文约 %1")
+                .arg(formatTokenCount(report.estimatedContextTokens));
+    if (report.contextBudgetTokens > 0) {
+        text += QStringLiteral("（预算 %1）")
+                    .arg(formatTokenCount(report.contextBudgetTokens));
+    }
+    if (report.priced) {
+        const double cost = report.sessionCostUsd;
+        text += QStringLiteral(" · 估算 $%1")
+                    .arg(QString::number(cost, 'f', cost < 0.1 ? 4 : 2));
+    } else {
+        text += QStringLiteral(" · 费用估算不可用（模型价格未内置）");
+    }
+    usageLabel_->setText(text);
 }
 
 void AgentSessionDialog::reportAgentError(const QString& message) {

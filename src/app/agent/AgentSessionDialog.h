@@ -5,6 +5,7 @@
 #include <QString>
 
 #include "app/agent/AgentTypes.h"
+#include "app/agent/BuiltinAgent.h"
 
 class QComboBox;
 class QLabel;
@@ -68,6 +69,7 @@ private:
     void handleToolCallFinished(const QString& toolName, const QString& callId,
                                 bool ok, const QString& summary, qint64 durationMs);
     void handleTurnFinished(bool ok, const QString& resultText, qint64 durationMs);
+    void updateUsageDisplay(const BuiltinAgent::UsageReport& report);
     void reportAgentError(const QString& message);
     void reportCanceled(const QString& message);
 
@@ -111,6 +113,7 @@ private:
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
     QLineEdit* modelEdit_ = nullptr;
+    QLabel* usageLabel_ = nullptr;
     QLineEdit* endpointEdit_ = nullptr;
     QLineEdit* tokenEdit_ = nullptr;
     QLineEdit* configEdit_ = nullptr;
