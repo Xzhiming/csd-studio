@@ -237,3 +237,10 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   异常计数，完成后刷新模型下拉。不发起对话；结束会话取消自检且恰好回报一次。
   `AgentLauncher::childEnvironment` 公开化供探针共用。`test_agent_env_check` 覆盖
   健康/死代理/缺失/损坏/版本超时/取消六类场景，真实 CLI 探针六项全过。
+- 12-08 续四十（P3 会话记录持久化）：`transcript.jsonl` 与 `review-<turnId>.json`
+  写入审计同目录 `sessions/<id>/`，每个 transcript 变化点整文件重写，回合结束写
+  Review 快照；工具输入只存实时卡片同款 240 字预览。面板「历史会话…」列出最近 5 个
+  有记录的会话（带首条指令摘要），只读回放对话/Review/Activity，发送即退出回放。
+  回放用私有 key 重建卡片（重复 callId 不互串），未结束调用回放为失败。
+  `test_agent_conversation_view` 补往返/大字段/消毒/排序用例，真实面板探针跑通两轮
+  持久化、回放与回放后继续对话。

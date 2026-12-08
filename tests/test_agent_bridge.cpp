@@ -1516,6 +1516,14 @@ int main(int argc, char** argv) {
         assert(toolLines >= 2);
         // The audit callId matches the one returned in structuredContent.
         assert(callIds.contains(unknownToolCallId));
+
+        // The session dir sits next to events.jsonl; the transcript store and
+        // review snapshots write there (design doc 12.3 persistence).
+        const QString sessionDir = bridge.auditSessionDir();
+        assert(!sessionDir.isEmpty());
+        assert(QFileInfo(sessionDir).isDir());
+        assert(bridge.auditFilePath() ==
+               sessionDir + QStringLiteral("/events.jsonl"));
     }
 
     // Ending the turn invalidates the token and deletes the temp config.

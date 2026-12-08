@@ -1,0 +1,48 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+
+namespace csdstudio::app::agent {
+
+// Persists the panel's transcript next to the audit trail, in the same
+// sessions/<id>/ directory (design doc 12.3): transcript.jsonl holds one entry
+// per user message / assistant text / system line / tool call, and
+// review-<turnId>.json holds the authoritative TurnReview snapshot taken when
+// the turn ends. Both runtimes (CLI and built-in) write through the same panel
+// handlers, so a session replays identically regardless of how it ran.
+//
+// Entries carry only what the transcript shows: tool inputs are compacted to
+// the same 240-char preview the live cards use, and prompt images are never
+// written (only their count, already part of the user message text).
+namespace AgentTranscriptStore {
+
+// Rewrites transcript.jsonl from a full snapshot of the view. The panel keeps
+// the file in sync by snapshotting at every transcript change: the content is
+// small (text + compact tool previews) and a rewrite cannot desync from the
+// view when a turn is canceled or retried mid-stream. Empty dir is a no-op.
+void saveTranscript(const QString& sessionDir, const QJsonArray& entries);
+
+// Reads entries in file order, oldest first, capped at maxEntries (the tail is
+// kept). Malformed or partially written lines are skipped, like the audit reader.
+QJsonArray readEntries(const QString& sessionDir, int maxEntries = 2000);
+
+// Overwrites the turn's Review snapshot. `turnId` is sanitized to a safe file
+// name; an empty id or dir is a no-op.
+void saveReview(const QString& sessionDir, const QString& turnId,
+                const QJsonObject& review);
+// Reads a previously saved snapshot; `ok` (when given) reports whether a valid
+// one was found.
+QJsonObject loadReview(const QString& sessionDir, const QString& turnId,
+                       bool* ok = nullptr);
+
+// Session directories under auditDirectory that have a transcript, newest
+// first, capped at maxSessions. The caller filters by project tag when needed.
+QStringList transcriptSessionDirs(const QString& auditDirectory,
+                                  int maxSessions = 5);
+
+} // namespace AgentTranscriptStore
+
+} // namespace csdstudio::app::agent

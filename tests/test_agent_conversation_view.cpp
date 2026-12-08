@@ -1,11 +1,18 @@
 // Widget-level regression test for the Agent transcript: tool cards must move
 // from running to OK/FAIL in place, and clearing the conversation must drop the
-// cards and bubbles so a restart starts empty.
+// cards and bubbles so a restart starts empty. Also covers the persisted
+// transcript: export → save → read → replay must round-trip the same states.
 #include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 #include <cstdio>
 
 #include "app/agent/AgentConversationView.h"
+#include "app/agent/AgentTranscriptStore.h"
 
 using namespace csdstudio::app::agent;
 
@@ -101,6 +108,100 @@ int main(int argc, char* argv[]) {
     view.addAssistantText(QStringLiteral("重新开始。"));
     check(view.assistantBubbleCount() == 1, "transcript usable after clear");
     check(view.toolCardCount() == 0, "clear stays empty for tools");
+
+    // --- Persistence round-trip -------------------------------------------
+    QTemporaryDir dir;
+    check(dir.isValid(), "temp dir for transcript store");
+    const QString sessionDir = dir.path();
+
+    view.clearConversation();
+    view.addUserMessage(QStringLiteral("总结当前工程"));
+    view.addAssistantText(QStringLiteral("工程包含 3 个节点。"));
+    view.addSystemLine(QStringLiteral("本轮结束 · 成功"));
+    QJsonObject bigInput;
+    // A base64-sized payload must not reach the persisted transcript: only the
+    // same 240-char preview the live card shows is exported.
+    bigInput.insert(QStringLiteral("image"), QString(5000, QLatin1Char('A')));
+    view.addToolCall(QStringLiteral("call_a"),
+                     QStringLiteral("mcp__csdstudio__capture_viewport"), bigInput);
+    view.finishToolCall(QStringLiteral("call_a"), true, QStringLiteral("截图完成"), 42);
+    view.addToolCall(QStringLiteral("call_b"),
+                     QStringLiteral("mcp__csdstudio__get_hierarchy"), QJsonObject());
+    // call_b stays running: a crash mid-call must replay as failed, not spinning.
+
+    const QJsonArray exported = view.exportEntries();
+    check(exported.size() == 5, "export has one entry per message/card");
+    AgentTranscriptStore::saveTranscript(sessionDir, exported);
+    const QJsonArray readBack = AgentTranscriptStore::readEntries(sessionDir);
+    check(readBack.size() == exported.size(), "save/read round-trips entry count");
+    bool sawBigPayload = false;
+    for (const QJsonValue& value : readBack) {
+        const QString compact = QString::fromUtf8(
+            QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact));
+        if (compact.contains(QString(300, QLatin1Char('A')))) sawBigPayload = true;
+    }
+    check(!sawBigPayload, "persisted transcript carries only the compact preview");
+
+    AgentConversationView replay;
+    const int shown = replay.replayEntries(readBack, QStringLiteral("保存时未结束"));
+    check(shown == 5, "replay shows every entry");
+    check(replay.assistantBubbleCount() == 1, "replay restores assistant bubble");
+    check(replay.toolCardCount() == 2, "replay restores tool cards");
+    check(replay.runningToolCount() == 0, "no card replays as running");
+    // Replay keys cards by a private serial; find them by display name.
+    QString okKey;
+    QString failedKey;
+    for (int i = 1; i <= 2; ++i) {
+        const QString key = QStringLiteral("replay-%1").arg(i);
+        if (replay.toolCardText(key) == QLatin1String("capture_viewport")) okKey = key;
+        if (replay.toolCardText(key) == QLatin1String("get_hierarchy")) failedKey = key;
+    }
+    check(!okKey.isEmpty() && !failedKey.isEmpty(), "replay cards findable by name");
+    check(replay.toolState(okKey) == AgentConversationView::ToolState::Ok,
+          "settled OK card replays OK");
+    check(replay.toolState(failedKey) == AgentConversationView::ToolState::Failed,
+          "unsettled card replays failed");
+
+    // Repeated call ids across turns must not merge into one card on replay.
+    view.addToolCall(QStringLiteral("call_a"),
+                     QStringLiteral("mcp__csdstudio__get_project_info"),
+                     QJsonObject());
+    view.finishToolCall(QStringLiteral("call_a"), false, QStringLiteral("第二次"), -1);
+    AgentTranscriptStore::saveTranscript(sessionDir, view.exportEntries());
+    AgentConversationView replay2;
+    replay2.replayEntries(AgentTranscriptStore::readEntries(sessionDir),
+                          QStringLiteral("保存时未结束"));
+    check(replay2.toolCardCount() == 3, "duplicate call ids stay separate on replay");
+
+    // Review snapshots round-trip; a missing one reports not-found.
+    QJsonObject snapshot;
+    snapshot.insert(QStringLiteral("turnId"), QStringLiteral("turn-1"));
+    snapshot.insert(QStringLiteral("status"), QStringLiteral("成功"));
+    AgentTranscriptStore::saveReview(sessionDir, QStringLiteral("turn-1"), snapshot);
+    bool found = false;
+    const QJsonObject loaded =
+        AgentTranscriptStore::loadReview(sessionDir, QStringLiteral("turn-1"), &found);
+    check(found && loaded.value(QStringLiteral("status")).toString() ==
+                       QStringLiteral("成功"),
+          "review snapshot round-trips");
+    AgentTranscriptStore::loadReview(sessionDir, QStringLiteral("nope"), &found);
+    check(!found, "missing review snapshot reports not found");
+    // Path traversal in a turn id must not escape the session directory.
+    AgentTranscriptStore::saveReview(sessionDir, QStringLiteral("../evil"), snapshot);
+    check(!QFile::exists(QDir(dir.path()).filePath(QStringLiteral("evil.json"))),
+          "turn id is sanitised for the snapshot file name");
+
+    // The picker lists only sessions that have a transcript, newest first.
+    const QString auditRoot = dir.filePath(QStringLiteral("audit"));
+    const QString older = auditRoot + QStringLiteral("/sessions/p-20260101-000000-aaaaaaaa");
+    const QString newer = auditRoot + QStringLiteral("/sessions/p-20260102-000000-bbbbbbbb");
+    AgentTranscriptStore::saveTranscript(older, exported);
+    AgentTranscriptStore::saveTranscript(newer, exported);
+    QDir(auditRoot + QStringLiteral("/sessions")).mkpath(QStringLiteral("p-20260103-empty"));
+    const QStringList listed =
+        AgentTranscriptStore::transcriptSessionDirs(auditRoot, 5);
+    check(listed.size() == 2, "picker skips sessions without a transcript");
+    check(listed.first() == newer, "picker lists newest first");
 
     if (failures == 0) {
         std::printf("test_agent_conversation_view: OK\n");

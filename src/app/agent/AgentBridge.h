@@ -121,9 +121,15 @@ public:
 
     // Tests and UI can redirect audit output away from the real app-data dir.
     void setAuditDirectory(const QString& directory);
+    // Root holding sessions/<id>/; the history picker lists transcripts under it.
+    QString auditDirectory() const { return auditDirectory_; }
     // Current audit session (bound to projectRoot) and its events.jsonl path.
     QString auditSessionId() const { return auditSessionId_; }
     QString auditFilePath() const;
+    // Directory holding the current session's events.jsonl / transcript.jsonl /
+    // review snapshots; empty until the session exists. The transcript store
+    // writes next to the audit trail so both replay from the same place.
+    QString auditSessionDir() const;
     // Event files for this project's recent audit sessions, oldest first,
     // capped at maxSessions (the current session included once it exists). The
     // Activity timeline replays these across app restarts (design doc 12.3).

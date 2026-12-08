@@ -178,6 +178,8 @@ add_executable(CSDStudio
     src/app/agent/AgentLauncher.cpp
     src/app/agent/AgentEnvCheck.h
     src/app/agent/AgentEnvCheck.cpp
+    src/app/agent/AgentTranscriptStore.h
+    src/app/agent/AgentTranscriptStore.cpp
     src/app/agent/BuiltinAgent.h
     src/app/agent/BuiltinAgent.cpp
     src/app/agent/AgentKeyStore.h
@@ -678,6 +680,8 @@ add_executable(test_agent_conversation_view
     tests/test_agent_conversation_view.cpp
     src/app/agent/AgentConversationView.h
     src/app/agent/AgentConversationView.cpp
+    src/app/agent/AgentTranscriptStore.h
+    src/app/agent/AgentTranscriptStore.cpp
 )
 target_include_directories(test_agent_conversation_view PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_conversation_view PRIVATE Qt6::Widgets)

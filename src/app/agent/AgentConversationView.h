@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QScrollArea>
 #include <QString>
@@ -44,6 +45,16 @@ public:
     QString toolCardText(const QString& callId) const;
     int assistantBubbleCount() const { return assistantBubbles_; }
 
+    // Every bubble / system line / tool card in display order, as transcript
+    // entries ({kind, text} or {kind:"tool", callId, tool, input, ok, summary,
+    // durationMs, settled}). The panel persists these to transcript.jsonl;
+    // replay feeds them back through the add* methods.
+    QJsonArray exportEntries() const;
+    // Drops a saved session's transcript into the view. Tool cards marked
+    // settled replay their OK/FAIL state; unsettled ones (a crash mid-call)
+    // replay as failed with `unsettledReason`. Returns the entry count shown.
+    int replayEntries(const QJsonArray& entries, const QString& unsettledReason);
+
 private:
     struct ToolCard {
         QLabel* statusLabel = nullptr;
@@ -59,6 +70,10 @@ private:
     QVBoxLayout* layout_ = nullptr;
     QHash<QString, ToolCard> cards_;
     QStringList anonymousKeys_;
+    // Display-order transcript log, parallel to the widgets: one entry per
+    // bubble / system line / tool card, updated in place when a card settles.
+    QJsonArray entries_;
+    QHash<QString, int> entryIndexByKey_;
     int assistantBubbles_ = 0;
     int anonymousCards_ = 0;
     bool scrollPending_ = false;

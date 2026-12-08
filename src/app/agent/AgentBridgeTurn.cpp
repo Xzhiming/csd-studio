@@ -384,6 +384,12 @@ QString AgentBridge::auditFilePath() const {
         .filePath(QStringLiteral("sessions/%1/events.jsonl").arg(auditSessionId_));
 }
 
+QString AgentBridge::auditSessionDir() const {
+    if (auditSessionId_.isEmpty() || auditDirectory_.isEmpty()) return QString();
+    return QDir(auditDirectory_)
+        .filePath(QStringLiteral("sessions/%1").arg(auditSessionId_));
+}
+
 QStringList AgentBridge::recentAuditFilePaths(int maxSessions) const {
     if (auditDirectory_.isEmpty() || maxSessions <= 0) return QStringList();
 

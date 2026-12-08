@@ -21,6 +21,12 @@ QString shortToolName(const QString& name) {
 
 QString compactInput(const QJsonObject& input) {
     if (input.isEmpty()) return QString();
+    // Replay carries the already-compacted preview under a private key; pass it
+    // through instead of re-serialising (it may be truncated JSON).
+    const QString rawKey = QStringLiteral("\x1fraw");
+    if (input.size() == 1 && input.contains(rawKey)) {
+        return input.value(rawKey).toString();
+    }
     QString text = QString::fromUtf8(
         QJsonDocument(input).toJson(QJsonDocument::Compact));
     if (text.size() > kMaxSummaryChars) {
@@ -85,6 +91,8 @@ void AgentConversationView::clearConversation() {
     }
     cards_.clear();
     anonymousKeys_.clear();
+    entries_ = QJsonArray();
+    entryIndexByKey_.clear();
     assistantBubbles_ = 0;
     anonymousCards_ = 0;
     layout_->addStretch(1);
@@ -93,6 +101,10 @@ void AgentConversationView::clearConversation() {
 void AgentConversationView::addUserMessage(const QString& text) {
     if (text.trimmed().isEmpty()) return;
     insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user")));
+    QJsonObject entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("user"));
+    entry.insert(QStringLiteral("text"), text.trimmed());
+    entries_.append(entry);
 }
 
 void AgentConversationView::addAssistantText(const QString& text) {
@@ -100,6 +112,10 @@ void AgentConversationView::addAssistantText(const QString& text) {
     insertWidget(
         makeBubble(content_, text.trimmed(), QStringLiteral("assistant")));
     ++assistantBubbles_;
+    QJsonObject entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
+    entry.insert(QStringLiteral("text"), text.trimmed());
+    entries_.append(entry);
 }
 
 void AgentConversationView::addSystemLine(const QString& text) {
@@ -110,6 +126,10 @@ void AgentConversationView::addSystemLine(const QString& text) {
         QStringLiteral("QLabel { color: #8b919d; font-size: 11px; "
                        "padding: 1px 4px; }"));
     insertWidget(label);
+    QJsonObject entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("system"));
+    entry.insert(QStringLiteral("text"), text);
+    entries_.append(entry);
 }
 
 void AgentConversationView::addToolCall(const QString& callId,
@@ -180,6 +200,18 @@ void AgentConversationView::addToolCall(const QString& callId,
     card.state = ToolState::Running;
     card.text = shortToolName(toolName);
     cards_.insert(key, card);
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("tool"));
+    entry.insert(QStringLiteral("callId"), callId);
+    entry.insert(QStringLiteral("tool"), shortToolName(toolName));
+    // Same compact preview the card shows: base64 image payloads in tool inputs
+    // must never reach the persisted transcript.
+    const QString preview = compactInput(input);
+    if (!preview.isEmpty()) entry.insert(QStringLiteral("inputText"), preview);
+    entry.insert(QStringLiteral("settled"), false);
+    entryIndexByKey_.insert(key, entries_.size());
+    entries_.append(entry);
 }
 
 void AgentConversationView::finishToolCall(const QString& callId, bool ok,
@@ -228,6 +260,19 @@ void AgentConversationView::finishToolCall(const QString& callId, bool ok,
                 : compact);
         card.summaryLabel->show();
     }
+
+    // Mirror the settled card into the transcript log so a saved session
+    // replays with the same OK/FAIL state, not a stuck "运行中".
+    const auto indexIt = entryIndexByKey_.constFind(it.key());
+    if (indexIt != entryIndexByKey_.constEnd() &&
+        indexIt.value() >= 0 && indexIt.value() < entries_.size()) {
+        QJsonObject entry = entries_.at(indexIt.value()).toObject();
+        entry.insert(QStringLiteral("settled"), true);
+        entry.insert(QStringLiteral("ok"), ok);
+        entry.insert(QStringLiteral("summary"), compact);
+        entry.insert(QStringLiteral("durationMs"), durationMs);
+        entries_.replace(indexIt.value(), entry);
+    }
     scrollToBottom();
 }
 
@@ -257,6 +302,53 @@ int AgentConversationView::runningToolCount() const {
 QString AgentConversationView::toolCardText(const QString& callId) const {
     const auto it = cards_.constFind(callId);
     return it == cards_.constEnd() ? QString() : it.value().text;
+}
+
+QJsonArray AgentConversationView::exportEntries() const {
+    return entries_;
+}
+
+int AgentConversationView::replayEntries(const QJsonArray& entries,
+                                         const QString& unsettledReason) {
+    clearConversation();
+    int shown = 0;
+    int replaySerial = 0;
+    for (const QJsonValue& value : entries) {
+        const QJsonObject entry = value.toObject();
+        const QString kind = entry.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("user")) {
+            addUserMessage(entry.value(QStringLiteral("text")).toString());
+        } else if (kind == QLatin1String("assistant")) {
+            addAssistantText(entry.value(QStringLiteral("text")).toString());
+        } else if (kind == QLatin1String("system")) {
+            addSystemLine(entry.value(QStringLiteral("text")).toString());
+        } else if (kind == QLatin1String("tool")) {
+            // Saved call ids can repeat across turns (or be empty); replay each
+            // card under a private serial so one result never settles another.
+            const QString key = QStringLiteral("replay-%1").arg(++replaySerial);
+            // The saved preview may be truncated JSON; show it verbatim under
+            // a raw key so compactInput passes it through unchanged.
+            QJsonObject input;
+            const QString inputText =
+                entry.value(QStringLiteral("inputText")).toString();
+            if (!inputText.isEmpty()) input.insert(QStringLiteral("\x1fraw"), inputText);
+            addToolCall(key, entry.value(QStringLiteral("tool")).toString(), input);
+            // addToolCall stored the entry under `key`; settle that same card.
+            if (entry.value(QStringLiteral("settled")).toBool()) {
+                finishToolCall(key, entry.value(QStringLiteral("ok")).toBool(),
+                               entry.value(QStringLiteral("summary")).toString(),
+                               entry.value(QStringLiteral("durationMs")).toInteger(-1));
+            } else {
+                // A session saved mid-call (crash / kill): the card must not
+                // replay as a live "运行中" that nothing will ever settle.
+                finishToolCall(key, false, unsettledReason, -1);
+            }
+        } else {
+            continue;
+        }
+        ++shown;
+    }
+    return shown;
 }
 
 void AgentConversationView::insertWidget(QWidget* widget) {

@@ -126,6 +126,17 @@ private:
     void refreshActivity();
     void appendActivity(const QJsonObject& entry, bool scroll = true);
 
+    // Session persistence (design doc 12.3): the transcript is snapshotted to
+    // sessions/<id>/transcript.jsonl at every turn boundary, and each ended
+    // turn's Review to review-<turnId>.json. "历史会话" replays a saved session
+    // read-only; sending exits the replay back into a live session.
+    void persistTranscript();
+    void persistReview(const QString& turnId);
+    void openHistoryPicker();
+    void replaySession(const QString& sessionDir);
+    void exitReplay();
+    void updateReplayUi();
+
     AgentBridge* bridge_ = nullptr;
     AgentLauncher* launcher_ = nullptr;
     BuiltinAgent* builtin_ = nullptr;
@@ -143,6 +154,9 @@ private:
     qint64 lastTurnDurationMs_ = -1;
     bool reviewUndone_ = false;
     bool turnConsumed_ = false;
+    // Read-only replay of a saved session; sending or restarting exits it.
+    bool replayMode_ = false;
+    QString replayDir_;
     QTimer* contextTimer_ = nullptr;
 
     QLabel* statusLabel_ = nullptr;
@@ -192,6 +206,8 @@ private:
     QPushButton* rollbackButton_ = nullptr;
     QWidget* activityPage_ = nullptr;
     QTreeWidget* activityTree_ = nullptr;
+    QPushButton* historyButton_ = nullptr;
+    QLabel* replayBanner_ = nullptr;
     QPushButton* sendButton_ = nullptr;
     QPushButton* cancelButton_ = nullptr;
     QPushButton* retryButton_ = nullptr;

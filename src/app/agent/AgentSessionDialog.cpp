@@ -13,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QImage>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -37,6 +38,7 @@
 #include "app/agent/AgentEnvCheck.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
+#include "app/agent/AgentTranscriptStore.h"
 #include "app/agent/BuiltinAgent.h"
 #include "app/agent/AgentKeyStore.h"
 #include "app/agent/LiveContext.h"
@@ -337,6 +339,14 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
 
     tabs_ = new QTabWidget(this);
     conversationView_ = new AgentConversationView(tabs_);
+    // Read-only replay banner, shown above the tabs while browsing a saved
+    // session; sending or restarting exits the replay.
+    replayBanner_ = new QLabel(this);
+    replayBanner_->setWordWrap(true);
+    replayBanner_->setStyleSheet(
+        QStringLiteral("QLabel { color: #d7a84a; padding: 2px 4px; }"));
+    replayBanner_->hide();
+    layout->addWidget(replayBanner_);
     contextView_ = new QPlainTextEdit(tabs_);
     contextView_->setReadOnly(true);
     contextView_->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -415,6 +425,9 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     layout->addWidget(commandLabel_);
 
     auto* buttons = new QHBoxLayout();
+    historyButton_ = new QPushButton(QStringLiteral("历史会话…"), this);
+    historyButton_->setToolTip(QStringLiteral(
+        "回看已保存的会话记录（对话与 Review，只读）；发送新指令即回到当前会话。"));
     auto* copyButton = new QPushButton(QStringLiteral("复制兜底命令"), this);
     cancelButton_ = new QPushButton(QStringLiteral("取消"), this);
     retryButton_ = new QPushButton(QStringLiteral("重试本轮"), this);
@@ -423,6 +436,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     stopButton_ = new QPushButton(QStringLiteral("结束会话"), this);
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
     closeButton->setToolTip(QStringLiteral("隐藏面板并结束会话"));
+    buttons->addWidget(historyButton_);
     buttons->addWidget(copyButton);
     buttons->addWidget(cancelButton_);
     buttons->addWidget(retryButton_);
@@ -436,6 +450,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
 
     connect(copyButton, &QPushButton::clicked, this,
             &AgentSessionDialog::copyFallbackCommand);
+    connect(historyButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::openHistoryPicker);
     connect(sendButton_, &QPushButton::clicked, this, &AgentSessionDialog::startAgent);
     // Enter in the composer sends the next turn, like a chat box; the key is
     // handled in eventFilter so Shift+Enter can still insert a newline.
@@ -762,6 +778,9 @@ void AgentSessionDialog::startAgent() {
         appendLog(QStringLiteral("[%1] Agent 已在运行。").arg(timestamp()));
         return;
     }
+    // Sending from a history replay returns to the live session: the saved
+    // transcript stays on disk, the view starts clean for the new turn.
+    if (replayMode_) exitReplay();
 
     lastError_.clear();
     startSession();
@@ -801,6 +820,7 @@ void AgentSessionDialog::startAgent() {
         }
         conversationView_->addUserMessage(shown);
     }
+    persistTranscript();
 
     if (builtin) {
         if (!builtin_) return;
@@ -883,6 +903,7 @@ void AgentSessionDialog::startAgent() {
 }
 
 void AgentSessionDialog::restartAgent() {
+    if (replayMode_) exitReplay();
     // Without a prompt the relaunch would fail after the transcript was already
     // cleared, leaving an empty conversation tab. Keep the current transcript.
     if (promptEdit_->toPlainText().trimmed().isEmpty() &&
@@ -953,6 +974,8 @@ void AgentSessionDialog::refreshContext() {
 }
 
 void AgentSessionDialog::stopSession() {
+    // A history replay is not the live session; ending it just leaves replay.
+    if (replayMode_) exitReplay();
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
     if (builtin_ && builtin_->isRunning()) builtin_->cancel();
     // An in-flight self-check belongs to the session too; cancel() still emits
@@ -1043,6 +1066,10 @@ void AgentSessionDialog::updateUi() {
     // and relaunches with the prompt in the edit box.
     restartButton_->setEnabled(sessionReady);
     stopButton_->setEnabled(sessionReady || running);
+    // A history replay blocks the buttons that would mutate the live session.
+    updateReplayUi();
+    // History browsing is read-only; it needs no live turn and stays available.
+    if (historyButton_) historyButton_->setEnabled(!running);
 
     if (builtinMode()) {
         fallbackCommand_.clear();
@@ -1304,6 +1331,192 @@ void AgentSessionDialog::runEnvCheck() {
     envCheck_->run();
 }
 
+void AgentSessionDialog::persistTranscript() {
+    if (replayMode_ || !bridge_ || !conversationView_) return;
+    AgentTranscriptStore::saveTranscript(bridge_->auditSessionDir(),
+                                         conversationView_->exportEntries());
+}
+
+void AgentSessionDialog::persistReview(const QString& turnId) {
+    if (replayMode_ || !bridge_ || turnId.isEmpty()) return;
+    const QString dir = bridge_->auditSessionDir();
+    if (dir.isEmpty()) return;
+    const AgentBridge::TurnReview review = bridge_->turnReview(turnId);
+    QJsonObject snapshot;
+    snapshot.insert(QStringLiteral("turnId"), turnId);
+    snapshot.insert(QStringLiteral("status"), lastTurnStatus_);
+    snapshot.insert(QStringLiteral("durationMs"), lastTurnDurationMs_);
+    snapshot.insert(QStringLiteral("toolCalls"), review.toolCalls);
+    snapshot.insert(QStringLiteral("nodeChanges"), review.nodeChanges);
+    AgentTranscriptStore::saveReview(dir, turnId, snapshot);
+}
+
+void AgentSessionDialog::openHistoryPicker() {
+    if (!bridge_) return;
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 运行中，结束本轮后再回看历史。")
+                      .arg(timestamp()));
+        return;
+    }
+    const QStringList dirs =
+        AgentTranscriptStore::transcriptSessionDirs(bridge_->auditDirectory(), 5);
+    if (dirs.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("历史会话"),
+                                 QStringLiteral("还没有已保存的会话记录。"));
+        return;
+    }
+    QStringList labels;
+    for (const QString& dir : dirs) {
+        // Show the session's first prompt so the picker is recognisable without
+        // opening each transcript; the tail-capped reader scans the whole file.
+        QString firstUser;
+        const QJsonArray all = AgentTranscriptStore::readEntries(dir, 2000);
+        for (const QJsonValue& value : all) {
+            const QJsonObject entry = value.toObject();
+            if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("user")) {
+                firstUser = entry.value(QStringLiteral("text")).toString().left(40);
+                break;
+            }
+        }
+        const QString name = QFileInfo(dir).fileName();
+        labels << (firstUser.isEmpty() ? name
+                                       : QStringLiteral("%1 · %2").arg(name, firstUser));
+    }
+    bool ok = false;
+    const QString choice = QInputDialog::getItem(
+        this, QStringLiteral("历史会话"), QStringLiteral("选择要回看的会话（只读）："),
+        labels, 0, false, &ok);
+    if (!ok) return;
+    const int index = labels.indexOf(choice);
+    if (index >= 0 && index < dirs.size()) replaySession(dirs.at(index));
+}
+
+void AgentSessionDialog::replaySession(const QString& sessionDir) {
+    if (!conversationView_ || sessionDir.isEmpty()) return;
+    const QJsonArray entries = AgentTranscriptStore::readEntries(sessionDir);
+    if (entries.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 该会话没有可回看的内容。").arg(timestamp()));
+        return;
+    }
+    replayMode_ = true;
+    replayDir_ = sessionDir;
+    const int shown = conversationView_->replayEntries(
+        entries, QStringLiteral("会话保存时该调用尚未结束"));
+    conversationView_->addSystemLine(
+        QStringLiteral("—— 历史会话回放 · %1 · %2 条 ——")
+            .arg(QFileInfo(sessionDir).fileName())
+            .arg(shown));
+    if (replayBanner_) {
+        replayBanner_->setText(
+            QStringLiteral("正在回看历史会话 %1（只读）。发送新指令即回到当前会话。")
+                .arg(QFileInfo(sessionDir).fileName()));
+        replayBanner_->show();
+    }
+    // Review: show the snapshot of the newest saved turn (file mtime order).
+    const QDir dir(sessionDir);
+    const QStringList reviews =
+        dir.entryList({QStringLiteral("review-*.json")}, QDir::Files, QDir::Time);
+    QString lastTurnId;
+    if (!reviews.isEmpty()) {
+        const QString file = reviews.first();
+        lastTurnId = file.mid(7, file.size() - 7 - 5); // strip review- / .json
+    }
+    bool found = false;
+    const QJsonObject snapshot =
+        AgentTranscriptStore::loadReview(sessionDir, lastTurnId, &found);
+    if (found && reviewTree_) {
+        reviewTree_->clear();
+        const QJsonArray calls = snapshot.value(QStringLiteral("toolCalls")).toArray();
+        if (!calls.isEmpty()) {
+            auto* root = new QTreeWidgetItem(reviewTree_, {QStringLiteral("工具调用")});
+            root->setFirstColumnSpanned(true);
+            root->setExpanded(true);
+            for (const QJsonValue& value : calls) {
+                const QJsonObject call = value.toObject();
+                const bool ok = call.value(QStringLiteral("ok")).toBool();
+                const qint64 ms = call.value(QStringLiteral("durationMs")).toInteger(-1);
+                auto* item = new QTreeWidgetItem(
+                    root,
+                    {QStringLiteral("%1 · %2")
+                         .arg(shortToolName(call.value(QStringLiteral("tool")).toString()),
+                              ok ? QStringLiteral("OK")
+                                 : QStringLiteral("失败 %1").arg(
+                                       call.value(QStringLiteral("errorCode")).toString())),
+                     ms >= 0 ? QStringLiteral("%1 ms").arg(ms) : QString(),
+                     call.value(QStringLiteral("summary")).toString()});
+                item->setToolTip(2, call.value(QStringLiteral("summary")).toString());
+            }
+        }
+        const QJsonArray changes = snapshot.value(QStringLiteral("nodeChanges")).toArray();
+        if (!changes.isEmpty()) {
+            auto* root = new QTreeWidgetItem(reviewTree_, {QStringLiteral("节点变更")});
+            root->setFirstColumnSpanned(true);
+            root->setExpanded(true);
+            for (const QJsonValue& value : changes) {
+                const QJsonObject change = value.toObject();
+                auto* node = new QTreeWidgetItem(
+                    root, {QStringLiteral("%1 · %2")
+                               .arg(change.value(QStringLiteral("nodeName")).toString(),
+                                    change.value(QStringLiteral("action")).toString())});
+                for (const QJsonValue& pv : change.value(QStringLiteral("changes")).toArray()) {
+                    const QJsonObject property = pv.toObject();
+                    new QTreeWidgetItem(
+                        node,
+                        {property.value(QStringLiteral("property")).toString(),
+                         formatJsonValue(property.value(QStringLiteral("before"))),
+                         formatJsonValue(property.value(QStringLiteral("after")))});
+                }
+                node->setExpanded(true);
+            }
+        }
+        if (reviewSummary_) {
+            reviewSummary_->setText(
+                QStringLiteral("历史轮次 %1 · 状态 %2（只读快照）")
+                    .arg(lastTurnId.left(18),
+                         snapshot.value(QStringLiteral("status")).toString()));
+        }
+    } else if (reviewTree_) {
+        reviewTree_->clear();
+        if (reviewSummary_) reviewSummary_->setText(QStringLiteral("该会话没有 Review 快照。"));
+    }
+    if (reviewStatus_) reviewStatus_->setText(QStringLiteral("历史快照，不可撤销。"));
+    if (undoButton_) undoButton_->setEnabled(false);
+    if (undoDocButton_) undoDocButton_->setEnabled(false);
+    if (rollbackButton_) rollbackButton_->setEnabled(false);
+    if (tabs_) tabs_->setCurrentWidget(conversationView_);
+    refreshActivity();
+    appendLog(QStringLiteral("[%1] 回看历史会话 %2（%3 条）。")
+                  .arg(timestamp(), QFileInfo(sessionDir).fileName())
+                  .arg(shown));
+    updateReplayUi();
+}
+
+void AgentSessionDialog::exitReplay() {
+    if (!replayMode_) return;
+    replayMode_ = false;
+    replayDir_.clear();
+    if (replayBanner_) replayBanner_->hide();
+    if (conversationView_) conversationView_->clearConversation();
+    appendLog(QStringLiteral("[%1] 已退出历史回看，回到当前会话。").arg(timestamp()));
+    refreshReview();
+    refreshActivity();
+    // updateUi() restores the buttons updateReplayUi() disabled.
+    updateUi();
+}
+
+void AgentSessionDialog::updateReplayUi() {
+    // While replaying, the action buttons that would mutate the live session
+    // are disabled; sending (startAgent) exits the replay first.
+    if (!replayMode_) return;
+    if (cancelButton_) cancelButton_->setEnabled(false);
+    if (retryButton_) retryButton_->setEnabled(false);
+    if (restartButton_) restartButton_->setEnabled(false);
+    if (stopButton_) stopButton_->setEnabled(false);
+    if (undoButton_) undoButton_->setEnabled(false);
+    if (undoDocButton_) undoDocButton_->setEnabled(false);
+    if (rollbackButton_) rollbackButton_->setEnabled(false);
+}
+
 void AgentSessionDialog::updateCliModelLabel() {
     if (!cliModelLabel_) return;
 
@@ -1346,6 +1559,7 @@ QString AgentSessionDialog::selectedCliModel() const {
 void AgentSessionDialog::handleAssistantText(const QString& text) {
     appendLog(QStringLiteral("[%1] Agent: %2").arg(timestamp(), text));
     if (conversationView_) conversationView_->addAssistantText(text);
+    persistTranscript();
 }
 
 void AgentSessionDialog::handleToolCallStarted(const QString& toolName,
@@ -1354,6 +1568,7 @@ void AgentSessionDialog::handleToolCallStarted(const QString& toolName,
     appendLog(QStringLiteral("[%1] → %2 (%3)")
                   .arg(timestamp(), shortToolName(toolName), callId));
     if (conversationView_) conversationView_->addToolCall(callId, toolName, input);
+    persistTranscript();
 }
 
 void AgentSessionDialog::handleToolCallFinished(const QString& toolName,
@@ -1371,6 +1586,7 @@ void AgentSessionDialog::handleToolCallFinished(const QString& toolName,
     if (conversationView_) {
         conversationView_->finishToolCall(callId, ok, summary, durationMs);
     }
+    persistTranscript();
 }
 
 void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
@@ -1409,6 +1625,7 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     // Build the authoritative ChangeSet now that the runtime is done, so the
     // Review tab shows the turn's writes without waiting for a restart.
     finishTurnForReview();
+    persistTranscript();
     updateUi();
 }
 
@@ -1454,6 +1671,7 @@ void AgentSessionDialog::reportAgentError(const QString& message) {
     if (conversationView_) {
         conversationView_->addSystemLine(QStringLiteral("错误 · %1").arg(message));
     }
+    persistTranscript();
     updateUi();
 }
 
@@ -1466,6 +1684,7 @@ void AgentSessionDialog::reportCanceled(const QString& message) {
     }
     appendLog(QStringLiteral("[%1] %2").arg(timestamp(), message));
     if (conversationView_) conversationView_->addSystemLine(message);
+    persistTranscript();
     updateUi();
 }
 
@@ -1476,11 +1695,14 @@ void AgentSessionDialog::finishTurnForReview() {
     if (bridge_->isTurnActive(turnId_)) bridge_->endTurn(turnId_);
     reviewTurnId_ = turnId_;
     turnId_.clear();
+    persistReview(reviewTurnId_);
     refreshReview();
 }
 
 void AgentSessionDialog::refreshReview() {
     if (!reviewTree_ || !bridge_) return;
+    // A history replay renders its saved snapshot instead of the live bridge.
+    if (replayMode_) return;
 
     // Prefer the live turn while one is running (its calls stream in); otherwise
     // show the last turn that ended, which is the one the buttons can revert.
@@ -1741,6 +1963,17 @@ void AgentSessionDialog::refreshActivity() {
     activityTree_->clear();
     if (!bridge_) return;
 
+    // A history replay shows that session's own audit trail, not the live one.
+    if (replayMode_ && !replayDir_.isEmpty()) {
+        const QJsonArray entries = readActivityEvents(
+            QDir(replayDir_).filePath(QStringLiteral("events.jsonl")), 500);
+        for (const QJsonValue& value : entries) {
+            if (value.isObject()) appendActivity(value.toObject(), false);
+        }
+        activityTree_->scrollToBottom();
+        return;
+    }
+
     QJsonArray entries;
     for (const QString& path : bridge_->recentAuditFilePaths(3)) {
         const QJsonArray part = readActivityEvents(path, 500);
@@ -1755,6 +1988,8 @@ void AgentSessionDialog::refreshActivity() {
 
 void AgentSessionDialog::appendActivity(const QJsonObject& entry, bool scroll) {
     if (!activityTree_) return;
+    // Live audit events must not leak into a history replay's timeline.
+    if (replayMode_) return;
     const QString event = entry.value(QStringLiteral("event")).toString();
     const QString rawTime = entry.value(QStringLiteral("ts")).toString();
     const QDateTime when = QDateTime::fromString(rawTime, Qt::ISODate);
