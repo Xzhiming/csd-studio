@@ -27,6 +27,13 @@ public:
 
     void clearConversation();
 
+signals:
+    // A starter suggestion on the empty transcript was clicked. The panel fills
+    // the composer with it; it never sends on the user's behalf.
+    void suggestionActivated(const QString& prompt);
+
+public:
+
     void addUserMessage(const QString& text);
     void addAssistantText(const QString& text);
     // Streaming variant: deltas extend one bubble until finishAssistantText
@@ -76,6 +83,9 @@ private:
 
     QWidget* content_ = nullptr;
     QVBoxLayout* layout_ = nullptr;
+    // Shown while the transcript is empty: a short explanation plus starter
+    // prompts, so the first screen is not a blank pane.
+    QWidget* emptyState_ = nullptr;
     QHash<QString, ToolCard> cards_;
     QStringList anonymousKeys_;
     // Display-order transcript log, parallel to the widgets: one entry per

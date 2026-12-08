@@ -4,6 +4,7 @@
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QTimer>
 #include <QToolButton>
@@ -76,7 +77,67 @@ AgentConversationView::AgentConversationView(QWidget* parent)
     layout_ = new QVBoxLayout(content_);
     layout_->setContentsMargins(8, 8, 8, 8);
     layout_->setSpacing(6);
-    layout_->addStretch(1);
+
+    // Empty state: the panel opens on this, so it has to explain what the Agent
+    // does and offer a safe first step instead of showing a blank pane. It
+    // expands to the viewport so its own stretches can centre the content; once
+    // a message arrives it is hidden and rows stack from the top.
+    emptyState_ = new QWidget(content_);
+    emptyState_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    auto* emptyLayout = new QVBoxLayout(emptyState_);
+    emptyLayout->setContentsMargins(24, 24, 24, 24);
+    emptyLayout->setSpacing(10);
+    emptyLayout->addStretch(1);
+    auto* mark = new QLabel(QStringLiteral("✦"), emptyState_);
+    mark->setAlignment(Qt::AlignCenter);
+    mark->setStyleSheet(QStringLiteral("color:#4f8cff; font-size:30px;"));
+    auto* emptyTitle = new QLabel(QStringLiteral("开始与 Agent 对话"), emptyState_);
+    emptyTitle->setAlignment(Qt::AlignCenter);
+    emptyTitle->setStyleSheet(
+        QStringLiteral("color:#eef1f6; font-size:15px; font-weight:600;"));
+    auto* emptyHint = new QLabel(
+        QStringLiteral("用自然语言描述要完成的修改。Agent 只会通过编辑器工具操作，"
+                       "写入会进入 Review，可整轮撤销。"),
+        emptyState_);
+    emptyHint->setAlignment(Qt::AlignCenter);
+    emptyHint->setWordWrap(true);
+    emptyHint->setStyleSheet(QStringLiteral("color:#9aa1ad; font-size:12px;"));
+    emptyLayout->addWidget(mark);
+    emptyLayout->addWidget(emptyTitle);
+    emptyLayout->addWidget(emptyHint);
+
+    const struct {
+        const char* label;
+        const char* prompt;
+    } suggestions[] = {
+        {"总结当前工程", "总结当前工程的结构、主要界面和资源情况，不要修改任何内容。"},
+        {"检查资源问题", "运行静态检查与资源扫描，汇总当前工程缺失或失效的资源引用，"
+                         "不要修改任何文档。"},
+        {"梳理节点命名", "检查当前文档的节点命名，列出不规范之处并给出重命名建议，"
+                         "先不要修改。"},
+    };
+    auto* chipRow = new QHBoxLayout();
+    chipRow->setSpacing(6);
+    chipRow->addStretch(1);
+    for (const auto& suggestion : suggestions) {
+        auto* chip = new QPushButton(QString::fromUtf8(suggestion.label), emptyState_);
+        chip->setCursor(Qt::PointingHandCursor);
+        chip->setStyleSheet(QStringLiteral(
+            "QPushButton { background:#23262c; border:1px solid #3a3e47;"
+            " border-radius:14px; padding:6px 14px; color:#c8ccd4; }"
+            "QPushButton:hover { border-color:#5c9dff; color:#e7eaef; }"));
+        const QString prompt = QString::fromUtf8(suggestion.prompt);
+        connect(chip, &QPushButton::clicked, this,
+                [this, prompt]() { emit suggestionActivated(prompt); });
+        chipRow->addWidget(chip);
+    }
+    chipRow->addStretch(1);
+    emptyLayout->addLayout(chipRow);
+    emptyLayout->addStretch(1);
+    layout_->addWidget(emptyState_, 1);
+    // Expanding tail so rows keep stacking from the top once the empty state is
+    // hidden (its stretch factor goes to zero when it is not visible).
+    layout_->addStretch(0);
     setWidget(content_);
 }
 
@@ -84,7 +145,13 @@ void AgentConversationView::clearConversation() {
     // Drop the stream linkage before the widgets it points at are destroyed.
     finalizeStream();
     while (QLayoutItem* item = layout_->takeAt(0)) {
-        if (QWidget* widget = item->widget()) {
+        QWidget* widget = item->widget();
+        if (widget == emptyState_) {
+            // Keep the empty state widget; it is re-added below.
+            delete item;
+            continue;
+        }
+        if (widget) {
             // A widget pulled from the layout stays a visible child until it is
             // actually destroyed, so hide it first and defer the delete.
             widget->hide();
@@ -98,7 +165,11 @@ void AgentConversationView::clearConversation() {
     entryIndexByKey_.clear();
     assistantBubbles_ = 0;
     anonymousCards_ = 0;
-    layout_->addStretch(1);
+    if (emptyState_) {
+        emptyState_->show();
+        layout_->addWidget(emptyState_, 1);
+    }
+    layout_->addStretch(0);
 }
 
 void AgentConversationView::addUserMessage(const QString& text) {
@@ -444,6 +515,8 @@ void AgentConversationView::finalizeStream() {
 }
 
 void AgentConversationView::insertWidget(QWidget* widget) {
+    // The first real item replaces the empty state; later items simply stack.
+    if (emptyState_) emptyState_->hide();
     // Keep the trailing stretch last so new items stack from the top.
     layout_->insertWidget(layout_->count() - 1, widget);
     scrollToBottom();

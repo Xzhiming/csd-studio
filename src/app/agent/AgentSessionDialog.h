@@ -88,6 +88,9 @@ private:
     void addImageAttachment(const QImage& image, const QString& name);
     void clearImageAttachments();
     void refreshAttachmentUi();
+    // Keeps 发送 disabled until there is something to send (text or an image)
+    // and no turn is running, so an empty click never just logs a complaint.
+    void updateSendState();
     // Fills the composer with the design-image → UI workflow template, opening
     // the image picker first when no mock-up is attached yet.
     void applyDesignToUiWorkflow();
@@ -243,6 +246,7 @@ private:
     QWidget* activityPage_ = nullptr;
     QTreeWidget* activityTree_ = nullptr;
     QPushButton* historyButton_ = nullptr;
+    QPushButton* copyCommandButton_ = nullptr;
     QLabel* replayBanner_ = nullptr;
     QPushButton* sendButton_ = nullptr;
     QPushButton* cancelButton_ = nullptr;

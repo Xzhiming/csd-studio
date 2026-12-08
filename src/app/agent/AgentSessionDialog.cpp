@@ -4,12 +4,14 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -31,6 +33,7 @@
 #include <QTabWidget>
 #include <QTime>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -191,26 +194,51 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     // panel size: the composer and CLI model rows need room, and the transcript
     // must not be squeezed to a strip. The dock (and the saved layout) decides
     // the final size.
-    resize(520, 720);
-
+    resize(560, 780);
+    setObjectName(QStringLiteral("agentPanel"));
+    // A thin layer of polish on top of the app's dark Fusion theme: one accent
+    // colour for the primary action, quiet secondary buttons, and cards that
+    // group the header and composer instead of a long flat settings form.
+    setStyleSheet(QStringLiteral(R"(
+QFrame#agentHeader { background:#282b31; border:1px solid #3a3e47; border-radius:6px; }
+QLabel#agentTitle { font-size:15px; font-weight:600; color:#f2f4f8; }
+QLabel#agentStatus { font-size:12px; }
+QLabel#fieldLabel { color:#8b919d; font-size:11px; }
+QToolButton#advancedToggle { background:transparent; border:none; color:#8b919d;
+                             padding:2px 2px; }
+QToolButton#advancedToggle:hover { color:#d7dae0; }
+QFrame#agentSettings { background:#24262b; border:1px solid #33363e; border-radius:6px; }
+QFrame#composerCard { background:#26292f; border:1px solid #3a3e47; border-radius:6px; }
+QFrame#composerCard QPlainTextEdit { background:transparent; border:none; padding:2px; }
+QPushButton#sendButton { background:#3d6cb9; border:1px solid #4f8cff; border-radius:4px;
+                         padding:6px 20px; font-weight:600; color:#ffffff; }
+QPushButton#sendButton:hover { background:#4a7fd4; }
+QPushButton#sendButton:disabled { background:#33363e; border-color:#434752; color:#7d838e; }
+QPushButton#toolButton { background:transparent; border:1px solid #3d414b; border-radius:4px;
+                         padding:4px 10px; color:#c8ccd4; }
+QPushButton#toolButton:hover { border-color:#5c9dff; background:#2f333b; }
+QPushButton#toolButton:disabled { color:#6a707b; border-color:#33363e; }
+QPushButton#ghostButton { background:transparent; border:none; padding:4px 8px; color:#9aa1ad; }
+QPushButton#ghostButton:hover { color:#d7dae0; background:#2f333b; border-radius:4px; }
+QPushButton#ghostButton:disabled { color:#5f656f; }
+QPushButton#dangerButton { background:transparent; border:1px solid #4a4e59; border-radius:4px;
+                           padding:4px 12px; color:#d0d4dc; }
+QPushButton#dangerButton:hover { border-color:#b9544f; color:#e8a29e; }
+QPushButton#dangerButton:disabled { color:#5f656f; border-color:#33363e; }
+QLabel#attachmentsLabel { color:#9aa1ad; font-size:11px; }
+/* Five short tabs fit the panel width without the scroll arrows the global
+   90px minimum used to force. */
+QTabBar::tab { min-width: 0px; padding: 6px 12px; }
+QTabWidget::pane { border: none; border-top: 1px solid #33363e; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #3d414b; border-radius: 5px; min-height: 28px; }
+QScrollBar::handle:vertical:hover { background: #4a4e59; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+)"));
     auto* layout = new QVBoxLayout(this);
-
-    // One short line: the details live in the tooltips and the design doc, not in
-    // a paragraph that eats the panel's height on every open.
-    auto* intro = new QLabel(QStringLiteral("Agent 仅通过注册工具操作编辑器，无 Shell / 文件工具。"),
-                             this);
-    intro->setWordWrap(true);
-    intro->setToolTip(QStringLiteral(
-        "CLI 模式经本机回环 MCP 服务，内置模式直接调用 Anthropic Messages API；"
-        "两者共用权限档位、审计与 Review。\n"
-        "面板可拖拽停靠、与「属性」合并标签页或浮动成独立窗口；隐藏或关闭即结束会话。"));
-    layout->addWidget(intro);
-
-    statusLabel_ = new QLabel(QStringLiteral("未启动"), this);
-    QFont statusFont = statusLabel_->font();
-    statusFont.setBold(true);
-    statusLabel_->setFont(statusFont);
-    layout->addWidget(statusLabel_);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
 
     auto* form = new QFormLayout();
     endpointEdit_ = new QLineEdit(this);
@@ -243,6 +271,41 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                            QStringLiteral("builtin"));
     runModeCombo_->setToolTip(
         QStringLiteral("CLI：复用本机已登录的 Claude Code。内置：App 直接调用 Anthropic API。"));
+
+    // Header card. The status is the first thing the eye lands on, with the two
+    // choices that change how a turn behaves right beside it; everything
+    // technical hides behind 设置 below.
+    auto* header = new QFrame(this);
+    header->setObjectName(QStringLiteral("agentHeader"));
+    auto* headerLayout = new QVBoxLayout(header);
+    headerLayout->setContentsMargins(12, 10, 12, 10);
+    headerLayout->setSpacing(8);
+
+    auto* headerTop = new QHBoxLayout();
+    headerTop->setSpacing(10);
+    auto* title = new QLabel(QStringLiteral("Agent"), header);
+    title->setObjectName(QStringLiteral("agentTitle"));
+    statusLabel_ = new QLabel(QStringLiteral("未启动"), header);
+    statusLabel_->setObjectName(QStringLiteral("agentStatus"));
+    statusLabel_->setToolTip(QStringLiteral(
+        "可编辑档位的写入全部进撤销栈，可在 Review 页整轮撤销；"
+        "只读档位的 token 仅本轮有效。"));
+    headerTop->addWidget(title);
+    headerTop->addWidget(statusLabel_, 1);
+    headerLayout->addLayout(headerTop);
+
+    auto* headerControls = new QHBoxLayout();
+    headerControls->setSpacing(8);
+    auto* modeLabel = new QLabel(QStringLiteral("运行方式"), header);
+    modeLabel->setObjectName(QStringLiteral("fieldLabel"));
+    auto* profileLabel = new QLabel(QStringLiteral("权限"), header);
+    profileLabel->setObjectName(QStringLiteral("fieldLabel"));
+    headerControls->addWidget(modeLabel);
+    headerControls->addWidget(runModeCombo_, 2);
+    headerControls->addWidget(profileLabel);
+    headerControls->addWidget(profileCombo_, 1);
+    headerLayout->addLayout(headerControls);
+    layout->addWidget(header);
 
     // CLI models are chosen here and pinned per launch with `--model`. The list is
     // read from the CLI's own settings.json (modelPicker), so it matches what this
@@ -337,17 +400,24 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     // model can open with read_asset_image. The CLI process itself never gets
     // image input, so the composer gains a path reference instead.
     auto* attachmentRow = new QHBoxLayout();
-    addImageButton_ = new QPushButton(QStringLiteral("添加图片…"), this);
-    pasteImageButton_ = new QPushButton(QStringLiteral("粘贴图片"), this);
-    clearImagesButton_ = new QPushButton(QStringLiteral("清除图片"), this);
+    attachmentRow->setSpacing(6);
+    addImageButton_ = new QPushButton(QStringLiteral("添加图片"), this);
+    pasteImageButton_ = new QPushButton(QStringLiteral("粘贴"), this);
+    clearImagesButton_ = new QPushButton(QStringLiteral("清除"), this);
     // One-click design-mock-up workflow: uses the attached picture(s) in either
     // runtime, and asks for a project image path when nothing is attached.
-    designButton_ = new QPushButton(QStringLiteral("按设计图生成 UI"), this);
+    designButton_ = new QPushButton(QStringLiteral("设计图 → UI"), this);
     designButton_->setToolTip(QStringLiteral(
         "填入「按设计图搭建界面」的指令模板（含自查与汇报要求）；"
         "优先使用图片附件，没有附件时填写工程内图片路径。"));
+    for (QPushButton* button :
+         {addImageButton_, pasteImageButton_, clearImagesButton_, designButton_}) {
+        button->setObjectName(QStringLiteral("toolButton"));
+        button->setCursor(Qt::PointingHandCursor);
+    }
     attachmentsLabel_ = new QLabel(this);
-    attachmentsLabel_->setWordWrap(true);
+    attachmentsLabel_->setObjectName(QStringLiteral("attachmentsLabel"));
+    attachmentsLabel_->setWordWrap(false);
     attachmentsLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     const QString attachmentHint =
         QStringLiteral("最多 4 张，单张压缩后 ≤3 MB。CLI 模式会暂存为临时文件，"
@@ -359,6 +429,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     attachmentRow->addWidget(addImageButton_);
     attachmentRow->addWidget(pasteImageButton_);
     attachmentRow->addWidget(clearImagesButton_);
+    attachmentRow->addWidget(designButton_);
     attachmentRow->addWidget(attachmentsLabel_, 1);
     connect(addImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::chooseImageAttachments);
@@ -370,24 +441,47 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             &AgentSessionDialog::applyDesignToUiWorkflow);
     refreshAttachmentUi();
 
-    form->addRow(QStringLiteral("运行方式"), runModeCombo_);
+    // 设置 stays collapsed by default: endpoints and token files are useful when
+    // debugging a launch, but they should not be the first thing on screen.
+    auto* advancedToggle = new QToolButton(this);
+    advancedToggle->setObjectName(QStringLiteral("advancedToggle"));
+    advancedToggle->setCheckable(true);
+    advancedToggle->setChecked(false);
+    advancedToggle->setText(QStringLiteral("设置"));
+    advancedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    advancedToggle->setArrowType(Qt::RightArrow);
+    advancedToggle->setCursor(Qt::PointingHandCursor);
+    layout->addWidget(advancedToggle);
+
+    auto* settingsPanel = new QFrame(this);
+    settingsPanel->setObjectName(QStringLiteral("agentSettings"));
+    auto* settingsLayout = new QVBoxLayout(settingsPanel);
+    settingsLayout->setContentsMargins(10, 8, 10, 8);
+    settingsLayout->setSpacing(6);
+    form->setContentsMargins(0, 0, 0, 0);
     form->addRow(QStringLiteral("MCP 端点"), endpointEdit_);
     form->addRow(QStringLiteral("本轮 token"), tokenEdit_);
     form->addRow(QStringLiteral("MCP 配置"), configEdit_);
-    form->addRow(QStringLiteral("权限档位"), profileCombo_);
-    form->addRow(QStringLiteral("图片附件"), attachmentRow);
-    form->addRow(QStringLiteral("设计图"), designButton_);
-    // Spanning rows: updateRunModeUi() toggles these two boxes so the settings
-    // always match the selected runtime.
+    // updateRunModeUi() toggles these two boxes so the settings always match the
+    // selected runtime.
     form->addRow(cliBox_);
     form->addRow(builtinBox_);
-    layout->addLayout(form);
+    settingsLayout->addLayout(form);
+    settingsPanel->setVisible(false);
+    layout->addWidget(settingsPanel);
+    connect(advancedToggle, &QToolButton::toggled, this,
+            [advancedToggle, settingsPanel](bool open) {
+                advancedToggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+                settingsPanel->setVisible(open);
+            });
 
     // Created here, but placed in the composer under the transcript: after the
     // first turn the same box is how the conversation continues.
     promptEdit_ = new QPlainTextEdit(this);
-    promptEdit_->setPlainText(QStringLiteral("总结当前工程，不要修改任何内容。"));
-    promptEdit_->setPlaceholderText(QStringLiteral("输入指令，回车发送，Shift+回车换行"));
+    // Blank on purpose: the empty-state chips and the placeholder carry the
+    // first step, and a pre-filled instruction looks like a command already sent.
+    promptEdit_->setPlaceholderText(
+        QStringLiteral("描述要完成的修改，回车发送，Shift+回车换行"));
     promptEdit_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     promptEdit_->setTabChangesFocus(true);
     // About four lines: wide enough to draft a real instruction without eating
@@ -395,6 +489,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     promptEdit_->setMinimumHeight(84);
     promptEdit_->setMaximumHeight(140);
     promptEdit_->installEventFilter(this);
+    connect(promptEdit_, &QPlainTextEdit::textChanged, this,
+            &AgentSessionDialog::updateSendState);
 
     tabs_ = new QTabWidget(this);
     conversationView_ = new AgentConversationView(tabs_);
@@ -465,49 +561,82 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     tabs_->addTab(conversationView_, QStringLiteral("会话"));
     tabs_->addTab(reviewPage_, QStringLiteral("Review"));
     tabs_->addTab(activityPage_, QStringLiteral("Activity"));
-    tabs_->addTab(contextView_, QStringLiteral("实时上下文"));
-    tabs_->addTab(logView_, QStringLiteral("事件日志"));
+    tabs_->addTab(contextView_, QStringLiteral("上下文"));
+    tabs_->addTab(logView_, QStringLiteral("日志"));
+    tabs_->setDocumentMode(true);
     layout->addWidget(tabs_, 1);
 
-    // Composer: the same box starts the session and continues the conversation
-    // afterwards, so there is always somewhere to type once a turn ends.
-    auto* composerRow = new QHBoxLayout();
-    composerRow->addWidget(promptEdit_, 1);
+    // Composer card: the text box and every action that applies to *this*
+    // message live together. Session-level actions sit in the quiet footer.
+    cancelButton_ = new QPushButton(QStringLiteral("停止"), this);
+    retryButton_ = new QPushButton(QStringLiteral("重试"), this);
+    retryButton_->setToolTip(QStringLiteral("以新轮次重发上一次失败的指令与附件。"));
     sendButton_ = new QPushButton(QStringLiteral("启动会话"), this);
     sendButton_->setToolTip(QStringLiteral("发送本轮指令（回车）"));
-    composerRow->addWidget(sendButton_, 0, Qt::AlignBottom);
-    layout->addLayout(composerRow);
+    for (QPushButton* button : {cancelButton_, retryButton_}) {
+        button->setObjectName(QStringLiteral("toolButton"));
+        button->setCursor(Qt::PointingHandCursor);
+    }
+    sendButton_->setObjectName(QStringLiteral("sendButton"));
+    sendButton_->setCursor(Qt::PointingHandCursor);
+    sendButton_->setMinimumHeight(30);
+
+    auto* composerCard = new QFrame(this);
+    composerCard->setObjectName(QStringLiteral("composerCard"));
+    auto* composerLayout = new QVBoxLayout(composerCard);
+    composerLayout->setContentsMargins(10, 8, 10, 8);
+    composerLayout->setSpacing(4);
+    composerLayout->addWidget(promptEdit_);
+    auto* composerBottom = new QHBoxLayout();
+    composerBottom->setSpacing(6);
+    composerBottom->addLayout(attachmentRow, 1);
+    composerBottom->addWidget(cancelButton_);
+    composerBottom->addWidget(retryButton_);
+    composerBottom->addWidget(sendButton_);
+    composerLayout->addLayout(composerBottom);
+    layout->addWidget(composerCard);
 
     commandLabel_ = new QLabel(this);
     commandLabel_->setWordWrap(true);
     commandLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(commandLabel_);
+    commandLabel_->setStyleSheet(QStringLiteral("color:#7f8590; font-size:11px;"));
+    commandLabel_->hide();
+    // Lives inside 设置: it is a debugging aid, not part of the normal flow.
+    settingsLayout->addWidget(commandLabel_);
 
-    auto* buttons = new QHBoxLayout();
-    historyButton_ = new QPushButton(QStringLiteral("历史会话…"), this);
+    historyButton_ = new QPushButton(QStringLiteral("历史会话"), this);
     historyButton_->setToolTip(QStringLiteral(
         "回看已保存的会话记录（对话与 Review，只读）；发送新指令即回到当前会话。"));
-    auto* copyButton = new QPushButton(QStringLiteral("复制兜底命令"), this);
-    cancelButton_ = new QPushButton(QStringLiteral("取消"), this);
-    retryButton_ = new QPushButton(QStringLiteral("重试本轮"), this);
-    retryButton_->setToolTip(QStringLiteral("以新轮次重发上一次失败的指令与附件。"));
+    copyCommandButton_ = new QPushButton(QStringLiteral("复制命令"), this);
+    copyCommandButton_->setToolTip(
+        QStringLiteral("复制可直接在终端运行的兜底命令。"));
     restartButton_ = new QPushButton(QStringLiteral("重新开始"), this);
     stopButton_ = new QPushButton(QStringLiteral("结束会话"), this);
+    stopButton_->setToolTip(
+        QStringLiteral("结束本轮并清除续接记录，下次打开从空白会话开始。"));
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
-    closeButton->setToolTip(QStringLiteral("隐藏面板并结束会话"));
-    buttons->addWidget(historyButton_);
-    buttons->addWidget(copyButton);
-    buttons->addWidget(cancelButton_);
-    buttons->addWidget(retryButton_);
-    buttons->addWidget(restartButton_);
-    buttons->addStretch(1);
-    buttons->addWidget(stopButton_);
-    buttons->addWidget(closeButton);
-    layout->addLayout(buttons);
+    closeButton->setToolTip(
+        QStringLiteral("隐藏面板并停止进程；会话记录保留，下次打开可继续。"));
+    for (QPushButton* button : {historyButton_, copyCommandButton_, restartButton_, closeButton}) {
+        button->setObjectName(QStringLiteral("ghostButton"));
+        button->setCursor(Qt::PointingHandCursor);
+    }
+    stopButton_->setObjectName(QStringLiteral("dangerButton"));
+    stopButton_->setCursor(Qt::PointingHandCursor);
+
+    auto* footer = new QHBoxLayout();
+    footer->setSpacing(2);
+    footer->addWidget(historyButton_);
+    footer->addWidget(restartButton_);
+    footer->addWidget(copyCommandButton_);
+    footer->addStretch(1);
+    footer->addWidget(stopButton_);
+    footer->addWidget(closeButton);
+    layout->addLayout(footer);
 
     launcher_ = new AgentLauncher(this);
 
-    connect(copyButton, &QPushButton::clicked, this,
+    connect(copyCommandButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::copyFallbackCommand);
     connect(historyButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::openHistoryPicker);
@@ -608,6 +737,15 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     });
     connect(bridge_, &AgentBridge::auditEventLogged, this,
             [this](const QJsonObject& entry) { appendActivity(entry); });
+    // Starter suggestions in the empty transcript fill the composer; the user
+    // still reviews and sends the text themselves.
+    connect(conversationView_, &AgentConversationView::suggestionActivated, this,
+            [this](const QString& prompt) {
+                if (agentRunning()) return;
+                if (replayMode_) exitReplay();
+                promptEdit_->setPlainText(prompt);
+                promptEdit_->setFocus();
+            });
 
     connect(launcher_, &AgentLauncher::started, this,
             [this](const QString& sessionId, const QJsonObject& initEvent) {
@@ -1157,9 +1295,16 @@ void AgentSessionDialog::updateUi() {
     } else {
         status = QStringLiteral("未启动");
     }
-    statusLabel_->setText(status);
-    statusLabel_->setToolTip(QStringLiteral(
-        "可编辑档位的写入全部进撤销栈，可在 Review 页整轮撤销；只读档位的 token 仅本轮有效。"));
+    // A coloured dot conveys the state before the text is read: amber while a
+    // turn runs, red on error, green when ready, grey before the first turn.
+    const QString dotColor =
+        running ? QStringLiteral("#e0b055")
+        : !lastError_.isEmpty() ? QStringLiteral("#d66b64")
+        : sessionReady ? QStringLiteral("#6ecb8b")
+                       : QStringLiteral("#8b919d");
+    statusLabel_->setText(
+        QStringLiteral("<span style='color:%1'>●</span>&nbsp;%2")
+            .arg(dotColor, status.toHtmlEscaped()));
 
     endpointEdit_->setText(
         bridgeRunning
@@ -1173,15 +1318,11 @@ void AgentSessionDialog::updateUi() {
     // changed while no run is active; changing it rotates the turn below.
     if (profileCombo_) profileCombo_->setEnabled(!running);
     if (runModeCombo_) runModeCombo_->setEnabled(!running);
-    // Starting also restarts a stopped bridge, so the send button must stay
-    // usable after 结束会话; otherwise the open panel has no way forward.
-    sendButton_->setEnabled(!running);
-    // Label reflects what the next click does: open the session, or continue it.
-    sendButton_->setText(sessionReady ? QStringLiteral("发送")
-                                      : QStringLiteral("启动会话"));
-    sendButton_->setToolTip(
-        sessionReady ? QStringLiteral("发送本轮指令（回车）")
-                     : QStringLiteral("发送指令并启动会话（回车）"));
+    // Starting also restarts a stopped bridge, so the send button stays usable
+    // after 结束会话; it only requires some content and no running turn.
+    sendButton_->setText(QStringLiteral("发送"));
+    sendButton_->setToolTip(QStringLiteral("发送本轮指令（回车）"));
+    updateSendState();
     cancelButton_->setEnabled(running);
     // Retry only exists after a failed turn and never while one is running.
     retryButton_->setEnabled(retryAvailable_ && !running);
@@ -1194,6 +1335,10 @@ void AgentSessionDialog::updateUi() {
     // History browsing is read-only; it needs no live turn and stays available.
     if (historyButton_) historyButton_->setEnabled(!running);
 
+    if (copyCommandButton_) {
+        copyCommandButton_->setVisible(!builtinMode() && sessionReady &&
+                                       !configPath_.isEmpty());
+    }
     if (builtinMode()) {
         fallbackCommand_.clear();
         // Nothing to copy in built-in mode: hide the row instead of explaining why.
@@ -1381,6 +1526,13 @@ void AgentSessionDialog::applyDesignToUiWorkflow() {
                        source));
 }
 
+void AgentSessionDialog::updateSendState() {
+    if (!sendButton_) return;
+    const bool hasText =
+        promptEdit_ && !promptEdit_->toPlainText().trimmed().isEmpty();
+    sendButton_->setEnabled(!agentRunning() && (hasText || !promptImages_.isEmpty()));
+}
+
 void AgentSessionDialog::refreshAttachmentUi() {
     if (!attachmentsLabel_) return;
     // The row is shared by both runtimes, so the only reason to disable it is a
@@ -1392,8 +1544,11 @@ void AgentSessionDialog::refreshAttachmentUi() {
         clearImagesButton_->setEnabled(canAttach && !promptImages_.isEmpty());
     }
     if (promptImages_.isEmpty()) {
-        attachmentsLabel_->setText(
-            QStringLiteral("无（最多 %1 张）").arg(kMaxPromptImages));
+        // The tooltip on the buttons carries the limits; an empty "无" label in
+        // the composer row would only add noise.
+        attachmentsLabel_->clear();
+        attachmentsLabel_->setVisible(false);
+        updateSendState();
         return;
     }
     QStringList names;
@@ -1401,9 +1556,11 @@ void AgentSessionDialog::refreshAttachmentUi() {
         names.append(image.name);
     }
     attachmentsLabel_->setText(
-        QStringLiteral("%1 张：%2")
+        QStringLiteral("%1 张 · %2")
             .arg(static_cast<int>(promptImages_.size()))
             .arg(names.join(QStringLiteral("、"))));
+    attachmentsLabel_->setVisible(true);
+    updateSendState();
 }
 
 bool AgentSessionDialog::builtinMode() const {
@@ -1942,6 +2099,12 @@ void AgentSessionDialog::resetCliUsage() {
 
 void AgentSessionDialog::restorePreviousConversation() {
     if (!bridge_ || !launcher_ || !conversationView_) return;
+    // Automated screenshots run against the developer's real profile; do not
+    // pull their saved conversation into the captured panel.
+    if (QCoreApplication::instance() &&
+        QCoreApplication::instance()->property("csdstudioSmoke").toBool()) {
+        return;
+    }
     const QString root =
         bridge_->host() ? bridge_->host()->projectRoot() : QString();
     const AgentTranscriptStore::ResumableConversation saved =

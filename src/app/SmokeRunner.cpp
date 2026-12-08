@@ -11,6 +11,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QSettings>
 #include <QTimer>
 
 #include "app/ImageViewerDialog.h"
@@ -28,7 +29,7 @@ bool SmokeRunner::Options::isSmokeRun() const {
            !creates.isEmpty() || !checkboxText.isEmpty() || skewSet ||
            !dropCtype.isEmpty() || !atlasPlist.isEmpty() || atlasClickRow >= 0 ||
            !imageViewerPath.isEmpty() || !previewDevice.isEmpty() ||
-           !exportCsbDir.isEmpty();
+           !exportCsbDir.isEmpty() || agentPanel;
 }
 
 bool SmokeRunner::parseArguments(int argc, char* argv[], Options* out, QString* error) {
@@ -85,6 +86,8 @@ bool SmokeRunner::parseArguments(int argc, char* argv[], Options* out, QString* 
             out->helpMenu = true;
         } else if (arg == QLatin1String("--smoke-timeline")) {
             out->timeline = true;
+        } else if (arg == QLatin1String("--smoke-agent")) {
+            out->agentPanel = true;
         } else if (arg == QLatin1String("--smoke-preview") && i + 1 < argc) {
             out->previewDevice = QString::fromLocal8Bit(argv[++i]);
         } else if (arg == QLatin1String("--smoke-export-csb") && i + 1 < argc) {
@@ -257,13 +260,48 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
                            });
     }
 
+    if (options.agentPanel) {
+        // Dev aid: open the Agent panel for a screenshot without a user click.
+        // Pre-setting the consent flag skips the enable dialog; the panel is
+        // still built lazily by the dock's own show handler.
+        QTimer::singleShot(150, &window_, [this]() {
+            // Pretend the user already consented for the duration of the call,
+            // then restore their real preference: a screenshot must not flip a
+            // security-relevant setting on.
+            QSettings settings;
+            const QVariant previous =
+                settings.value(QStringLiteral("agent/enabled"));
+            settings.setValue(QStringLiteral("agent/enabled"), true);
+            window_.showAgentBridgeDialog();
+            // Restore only after the dock's deferred show handler has read the
+            // flag; restoring immediately would make it hide the panel again.
+            QTimer::singleShot(700, &window_, [previous]() {
+                QSettings later;
+                if (previous.isValid()) {
+                    later.setValue(QStringLiteral("agent/enabled"), previous);
+                } else {
+                    later.remove(QStringLiteral("agent/enabled"));
+                }
+            });
+        });
+    }
+
     if (!options.screenshotPath.isEmpty()) {
-        QTimer::singleShot(400, &window_,
-                           [this, &app, path = options.screenshotPath]() {
+        const int delay = options.agentPanel ? 1200 : 400;
+        QTimer::singleShot(delay, &window_,
+                           [this, &app, path = options.screenshotPath,
+                            agentOnly = options.agentPanel]() {
                                QWidget* target = &window_;
-                               for (QWidget* candidate : QApplication::topLevelWidgets()) {
-                                   if (candidate != &window_ && candidate->isVisible()) {
-                                       target = candidate;
+                               if (agentOnly) {
+                                   if (QWidget* panel = window_.findChild<QWidget*>(
+                                           QStringLiteral("agentPanel"))) {
+                                       target = panel;
+                                   }
+                               } else {
+                                   for (QWidget* candidate : QApplication::topLevelWidgets()) {
+                                       if (candidate != &window_ && candidate->isVisible()) {
+                                           target = candidate;
+                                       }
                                    }
                                }
                                target->grab().save(path);

@@ -36,6 +36,9 @@ public:
         bool contextMenu = false;
         bool helpMenu = false;
         bool timeline = false;
+        // Opens the Agent panel (and grabs it instead of the main window) so a
+        // UI-only screenshot can cover the docked panel.
+        bool agentPanel = false;
         bool skewSet = false;
         double skewX = 0.0;
         double skewY = 0.0;
