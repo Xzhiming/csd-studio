@@ -9,7 +9,11 @@
 
 class QComboBox;
 class QCheckBox;
+class QDragEnterEvent;
+class QDragMoveEvent;
+class QDropEvent;
 class QEvent;
+class QHBoxLayout;
 class QImage;
 class QLabel;
 class QLineEdit;
@@ -57,6 +61,11 @@ protected:
     // Cmd/Ctrl+V over the prompt box attaches a clipboard image instead of
     // pasting the image's file path (which QLineEdit would do).
     bool eventFilter(QObject* watched, QEvent* event) override;
+    // Dragging image files from the 资源 panel (or Finder) onto the panel adds
+    // them as attachments, like dropping files onto a chat composer.
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     void startSession();
@@ -81,12 +90,16 @@ private:
     void copyFallbackCommand();
     void appendLog(const QString& text);
 
-    // Prompt image attachments (built-in runtime only). Images are scaled and
-    // re-encoded here, so the agent runtime receives bytes ready for base64.
+    // Prompt image attachments (both runtimes). Images are scaled and re-encoded
+    // here, so the runtime receives bytes ready for base64 or temp staging.
     void chooseImageAttachments();
     void pasteImageAttachment();
-    void addImageAttachment(const QImage& image, const QString& name);
+    // Captures the editor viewport (no overlay) as an attachment.
+    void captureViewportAttachment();
+    bool addImageAttachment(const QImage& image, const QString& name);
+    void removeImageAttachment(int index);
     void clearImageAttachments();
+    // Rebuilds the thumbnail strip and the attachment-dependent button states.
     void refreshAttachmentUi();
     // Keeps 发送 disabled until there is something to send (text or an image)
     // and no turn is running, so an empty click never just logs a complaint.
@@ -236,7 +249,11 @@ private:
     // inserts a newline (handled in eventFilter).
     QPlainTextEdit* promptEdit_ = nullptr;
     QLabel* attachmentsLabel_ = nullptr;
+    // Thumbnail strip above the prompt box, one card per attached image with a ×.
+    QWidget* attachmentStrip_ = nullptr;
+    QHBoxLayout* attachmentThumbs_ = nullptr;
     QPushButton* addImageButton_ = nullptr;
+    QPushButton* captureButton_ = nullptr;
     QPushButton* pasteImageButton_ = nullptr;
     QPushButton* clearImagesButton_ = nullptr;
     QPushButton* designButton_ = nullptr;

@@ -8,6 +8,9 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDockWidget>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -26,6 +29,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
@@ -37,8 +41,9 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
-#include "app/agent/AgentBridge.h"
+#include "app/DragDrop.h"
 #include "app/agent/AgentActivity.h"
+#include "app/agent/AgentBridge.h"
 #include "app/agent/AgentConversationView.h"
 #include "app/agent/AgentEnvCheck.h"
 #include "app/agent/AgentHost.h"
@@ -185,6 +190,24 @@ QString stagedImageReference(const QStringList& paths,
     return text;
 }
 
+bool isImageFilePath(const QString& path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("png") || suffix == QLatin1String("jpg") ||
+           suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp") ||
+           suffix == QLatin1String("bmp");
+}
+
+// Resource-tree drags carry application/x-csdstudio-resource-path plus
+// text/uri-list; Finder drags only urls. Some apps provide the pixels directly.
+bool mimeHasAttachableImage(const QMimeData* mime) {
+    if (!mime) return false;
+    if (mime->hasImage()) return true;
+    for (const QString& path : localResourcePathsFromMime(mime)) {
+        if (QFileInfo(path).isFile() && isImageFilePath(path)) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
@@ -196,6 +219,9 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     // the final size.
     resize(560, 780);
     setObjectName(QStringLiteral("agentPanel"));
+    // The whole panel is one drop target: resources dragged from the file tree,
+    // images dragged from Finder, or a pasted image all become attachments.
+    setAcceptDrops(true);
     // A thin layer of polish on top of the app's dark Fusion theme: one accent
     // colour for the primary action, quiet secondary buttons, and cards that
     // group the header and composer instead of a long flat settings form.
@@ -227,6 +253,10 @@ QPushButton#dangerButton { background:transparent; border:1px solid #4a4e59; bor
 QPushButton#dangerButton:hover { border-color:#b9544f; color:#e8a29e; }
 QPushButton#dangerButton:disabled { color:#5f656f; border-color:#33363e; }
 QLabel#attachmentsLabel { color:#9aa1ad; font-size:11px; }
+QFrame#attachmentThumb { background:#1f2228; border:1px solid #3a3e47; border-radius:6px; }
+QToolButton#thumbRemove { background:#121418; color:#c8ccd4; border:1px solid #4a4e59;
+                          border-radius:8px; font-size:10px; padding:0; }
+QToolButton#thumbRemove:hover { background:#b9544f; border-color:#d66b64; color:#ffffff; }
 /* Five short tabs fit the panel width without the scroll arrows the global
    90px minimum used to force. */
 QTabBar::tab { min-width: 0px; padding: 6px 12px; }
@@ -498,6 +528,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     auto* attachmentRow = new QHBoxLayout();
     attachmentRow->setSpacing(6);
     addImageButton_ = new QPushButton(QStringLiteral("添加图片"), this);
+    captureButton_ = new QPushButton(QStringLiteral("截图"), this);
     pasteImageButton_ = new QPushButton(QStringLiteral("粘贴"), this);
     clearImagesButton_ = new QPushButton(QStringLiteral("清除"), this);
     // One-click design-mock-up workflow: uses the attached picture(s) in either
@@ -506,8 +537,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     designButton_->setToolTip(QStringLiteral(
         "填入「按设计图搭建界面」的指令模板（含自查与汇报要求）；"
         "优先使用图片附件，没有附件时填写工程内图片路径。"));
-    for (QPushButton* button :
-         {addImageButton_, pasteImageButton_, clearImagesButton_, designButton_}) {
+    for (QPushButton* button : {addImageButton_, captureButton_, pasteImageButton_,
+                                clearImagesButton_, designButton_}) {
         button->setObjectName(QStringLiteral("toolButton"));
         button->setCursor(Qt::PointingHandCursor);
     }
@@ -519,16 +550,22 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
         QStringLiteral("最多 4 张，单张压缩后 ≤3 MB。CLI 模式会暂存为临时文件，"
                        "由 read_asset_image 读取。");
     addImageButton_->setToolTip(attachmentHint);
+    captureButton_->setToolTip(
+        QStringLiteral("截取当前视口（不含选中框/网格）作为附件，"
+                       "让 Agent 对照当前界面。"));
     pasteImageButton_->setToolTip(QStringLiteral("也可在指令框里按 Cmd/Ctrl+V。"));
     clearImagesButton_->setToolTip(QStringLiteral("移除未发送的图片。"));
     attachmentsLabel_->setToolTip(attachmentHint);
     attachmentRow->addWidget(addImageButton_);
+    attachmentRow->addWidget(captureButton_);
     attachmentRow->addWidget(pasteImageButton_);
     attachmentRow->addWidget(clearImagesButton_);
     attachmentRow->addWidget(designButton_);
     attachmentRow->addWidget(attachmentsLabel_, 1);
     connect(addImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::chooseImageAttachments);
+    connect(captureButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::captureViewportAttachment);
     connect(pasteImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::pasteImageAttachment);
     connect(clearImagesButton_, &QPushButton::clicked, this,
@@ -577,9 +614,14 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     // Blank on purpose: the empty-state chips and the placeholder carry the
     // first step, and a pre-filled instruction looks like a command already sent.
     promptEdit_->setPlaceholderText(
-        QStringLiteral("描述要完成的修改，回车发送，Shift+回车换行"));
+        QStringLiteral("描述要完成的修改，回车发送，Shift+回车换行；"
+                       "可将资源图片拖入，或截图、粘贴"));
     promptEdit_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     promptEdit_->setTabChangesFocus(true);
+    // Drag events over the text box land on its viewport. The filter turns image
+    // drags into attachments; non-image drags still reach the editor's default
+    // text handling.
+    promptEdit_->viewport()->installEventFilter(this);
     // About four lines: wide enough to draft a real instruction without eating
     // the transcript, and still resizable with the dialog.
     promptEdit_->setMinimumHeight(84);
@@ -682,6 +724,15 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     auto* composerLayout = new QVBoxLayout(composerCard);
     composerLayout->setContentsMargins(10, 8, 10, 8);
     composerLayout->setSpacing(4);
+    // Thumbnails sit directly above the input, the way chat composers show
+    // pending attachments; each card has its own × so 清除 is rarely needed.
+    attachmentStrip_ = new QWidget(composerCard);
+    attachmentThumbs_ = new QHBoxLayout(attachmentStrip_);
+    attachmentThumbs_->setContentsMargins(0, 0, 0, 0);
+    attachmentThumbs_->setSpacing(6);
+    attachmentThumbs_->addStretch(1);
+    attachmentStrip_->setVisible(false);
+    composerLayout->addWidget(attachmentStrip_);
     composerLayout->addWidget(promptEdit_);
     composerLayout->addLayout(attachmentRow);
     // Model picker sits in the composer, immediately left of the send button, the
@@ -1486,6 +1537,24 @@ void AgentSessionDialog::copyFallbackCommand() {
 }
 
 bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
+    const bool promptSurface =
+        watched == promptEdit_ ||
+        (promptEdit_ && watched == promptEdit_->viewport());
+    if (promptSurface) {
+        switch (event->type()) {
+        case QEvent::DragEnter:
+            dragEnterEvent(static_cast<QDragEnterEvent*>(event));
+            return event->isAccepted();
+        case QEvent::DragMove:
+            dragMoveEvent(static_cast<QDragMoveEvent*>(event));
+            return event->isAccepted();
+        case QEvent::Drop:
+            dropEvent(static_cast<QDropEvent*>(event));
+            return event->isAccepted();
+        default:
+            break;
+        }
+    }
     if (watched == promptEdit_ && event->type() == QEvent::KeyPress) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         const Qt::KeyboardModifiers modifiers = keyEvent->modifiers();
@@ -1519,6 +1588,46 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
     return QWidget::eventFilter(watched, event);
 }
 
+void AgentSessionDialog::dragEnterEvent(QDragEnterEvent* event) {
+    if (!agentRunning() && mimeHasAttachableImage(event->mimeData())) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        return;
+    }
+    QWidget::dragEnterEvent(event);
+}
+
+void AgentSessionDialog::dragMoveEvent(QDragMoveEvent* event) {
+    if (!agentRunning() && mimeHasAttachableImage(event->mimeData())) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        return;
+    }
+    QWidget::dragMoveEvent(event);
+}
+
+void AgentSessionDialog::dropEvent(QDropEvent* event) {
+    const QMimeData* mime = event->mimeData();
+    if (agentRunning() || !mimeHasAttachableImage(mime)) {
+        QWidget::dropEvent(event);
+        return;
+    }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    if (mime->hasImage()) {
+        // Browsers and screenshot tools often supply pixels without a file.
+        const QImage image = qvariant_cast<QImage>(mime->imageData());
+        if (!image.isNull()) {
+            addImageAttachment(image, QStringLiteral("拖入的图片"));
+            return;
+        }
+    }
+    for (const QString& path : localResourcePathsFromMime(mime)) {
+        if (!QFileInfo(path).isFile() || !isImageFilePath(path)) continue;
+        addImageAttachment(QImage(path), QFileInfo(path).fileName());
+    }
+}
+
 void AgentSessionDialog::chooseImageAttachments() {
     const QStringList paths = QFileDialog::getOpenFileNames(
         this, QStringLiteral("添加图片附件"), QString(),
@@ -1538,30 +1647,30 @@ void AgentSessionDialog::pasteImageAttachment() {
                        QStringLiteral("剪贴板图片"));
 }
 
-void AgentSessionDialog::addImageAttachment(const QImage& image,
+bool AgentSessionDialog::addImageAttachment(const QImage& image,
                                             const QString& name) {
-    // Guard the paste path: the buttons are disabled while a turn runs, but
-    // Cmd/Ctrl+V bypasses them.
+    // Guard the paste/drop paths: the buttons are disabled while a turn runs,
+    // but Cmd/Ctrl+V and a drop event bypass them.
     if (agentRunning()) {
         appendLog(QStringLiteral("[%1] Agent 运行中，结束后再添加图片。").arg(timestamp()));
-        return;
+        return false;
     }
     if (image.isNull()) {
         appendLog(QStringLiteral("[%1] 无法读取图片「%2」。").arg(timestamp(), name));
-        return;
+        return false;
     }
     if (promptImages_.size() >= kMaxPromptImages) {
         appendLog(QStringLiteral("[%1] 最多附加 %2 张图片。")
                       .arg(timestamp())
                       .arg(kMaxPromptImages));
-        return;
+        return false;
     }
     QString mimeType;
     const QByteArray data = encodePromptImage(image, &mimeType);
     if (data.isEmpty()) {
         appendLog(QStringLiteral("[%1] 图片「%2」无法编码或压缩后仍超过单张上限，未添加。")
                       .arg(timestamp(), name));
-        return;
+        return false;
     }
     BuiltinAgent::PromptImage attachment;
     attachment.data = data;
@@ -1573,6 +1682,33 @@ void AgentSessionDialog::addImageAttachment(const QImage& image,
                   .arg(timestamp(), attachment.name)
                   .arg(static_cast<qint64>(data.size()) / 1024)
                   .arg(mimeType));
+    return true;
+}
+
+void AgentSessionDialog::removeImageAttachment(int index) {
+    if (index < 0 || index >= promptImages_.size()) return;
+    promptImages_.removeAt(index);
+    refreshAttachmentUi();
+}
+
+void AgentSessionDialog::captureViewportAttachment() {
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 运行中，结束后再截图。").arg(timestamp()));
+        return;
+    }
+    if (!bridge_ || !bridge_->host()) {
+        appendLog(QStringLiteral("[%1] 当前没有可截图的编辑器视口。").arg(timestamp()));
+        return;
+    }
+    QString error;
+    const QImage image = bridge_->host()->captureViewport(false, &error);
+    if (image.isNull()) {
+        appendLog(QStringLiteral("[%1] 截图失败：%2")
+                      .arg(timestamp(), error.isEmpty() ? QStringLiteral("没有活动文档。")
+                                                        : error));
+        return;
+    }
+    addImageAttachment(image, QStringLiteral("视口截图"));
 }
 
 void AgentSessionDialog::clearImageAttachments() {
@@ -1656,26 +1792,66 @@ void AgentSessionDialog::refreshAttachmentUi() {
     // run in progress.
     const bool canAttach = !agentRunning();
     if (addImageButton_) addImageButton_->setEnabled(canAttach);
+    if (captureButton_) captureButton_->setEnabled(canAttach);
     if (pasteImageButton_) pasteImageButton_->setEnabled(canAttach);
     if (clearImagesButton_) {
         clearImagesButton_->setEnabled(canAttach && !promptImages_.isEmpty());
     }
+
+    // Rebuild the thumbnail strip from the attachment list. The widgets are
+    // recreated instead of patched so the × always removes the right index.
+    if (attachmentThumbs_) {
+        while (QLayoutItem* item = attachmentThumbs_->takeAt(0)) {
+            if (QWidget* widget = item->widget()) {
+                widget->hide();
+                widget->deleteLater();
+            }
+            delete item;
+        }
+        const int count = static_cast<int>(promptImages_.size());
+        for (int i = 0; i < count; ++i) {
+            const BuiltinAgent::PromptImage& attachment = promptImages_.at(i);
+            auto* card = new QFrame(attachmentStrip_);
+            card->setObjectName(QStringLiteral("attachmentThumb"));
+            card->setFixedSize(56, 56);
+            card->setToolTip(QStringLiteral("%1（%2）")
+                                 .arg(attachment.name, attachment.mimeType));
+            auto* preview = new QLabel(card);
+            preview->setAlignment(Qt::AlignCenter);
+            preview->setGeometry(2, 2, 52, 52);
+            const QImage image = QImage::fromData(attachment.data);
+            if (image.isNull()) {
+                preview->setText(QStringLiteral("?"));
+            } else {
+                preview->setPixmap(QPixmap::fromImage(
+                    image.scaled(48, 48, Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation)));
+            }
+            auto* remove = new QToolButton(card);
+            remove->setText(QStringLiteral("×"));
+            remove->setObjectName(QStringLiteral("thumbRemove"));
+            remove->setToolTip(QStringLiteral("移除这张图片"));
+            remove->setCursor(Qt::PointingHandCursor);
+            remove->setFixedSize(16, 16);
+            remove->move(40, 0);
+            connect(remove, &QToolButton::clicked, this,
+                    [this, i]() { removeImageAttachment(i); });
+            attachmentThumbs_->addWidget(card, 0, Qt::AlignLeft);
+        }
+        attachmentThumbs_->addStretch(1);
+        attachmentStrip_->setVisible(count > 0);
+    }
+
     if (promptImages_.isEmpty()) {
-        // The tooltip on the buttons carries the limits; an empty "无" label in
-        // the composer row would only add noise.
+        // The thumbnails and button tooltips carry the details; an empty "无"
+        // label would only add noise.
         attachmentsLabel_->clear();
         attachmentsLabel_->setVisible(false);
         updateSendState();
         return;
     }
-    QStringList names;
-    for (const BuiltinAgent::PromptImage& image : promptImages_) {
-        names.append(image.name);
-    }
     attachmentsLabel_->setText(
-        QStringLiteral("%1 张 · %2")
-            .arg(static_cast<int>(promptImages_.size()))
-            .arg(names.join(QStringLiteral("、"))));
+        QStringLiteral("%1 张").arg(static_cast<int>(promptImages_.size())));
     attachmentsLabel_->setVisible(true);
     updateSendState();
 }

@@ -39,6 +39,9 @@ public:
         // Opens the Agent panel (and grabs it instead of the main window) so a
         // UI-only screenshot can cover the docked panel.
         bool agentPanel = false;
+        // Optional image attached to the Agent composer before the screenshot,
+        // so the thumbnail strip can be captured too.
+        QString agentImagePath;
         bool skewSet = false;
         double skewX = 0.0;
         double skewY = 0.0;

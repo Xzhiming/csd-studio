@@ -7,15 +7,21 @@
 #include <QCoreApplication>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileInfo>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QSettings>
 #include <QTimer>
 
+#include "app/DragDrop.h"
 #include "app/ImageViewerDialog.h"
 #include "app/MainWindow.h"
+#include "app/agent/AgentSessionDialog.h"
 #include "app/atlas/AtlasPreviewWidget.h"
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "app/viewport/SceneViewport.h"
@@ -29,7 +35,7 @@ bool SmokeRunner::Options::isSmokeRun() const {
            !creates.isEmpty() || !checkboxText.isEmpty() || skewSet ||
            !dropCtype.isEmpty() || !atlasPlist.isEmpty() || atlasClickRow >= 0 ||
            !imageViewerPath.isEmpty() || !previewDevice.isEmpty() ||
-           !exportCsbDir.isEmpty() || agentPanel;
+           !exportCsbDir.isEmpty() || agentPanel || !agentImagePath.isEmpty();
 }
 
 bool SmokeRunner::parseArguments(int argc, char* argv[], Options* out, QString* error) {
@@ -87,6 +93,9 @@ bool SmokeRunner::parseArguments(int argc, char* argv[], Options* out, QString* 
         } else if (arg == QLatin1String("--smoke-timeline")) {
             out->timeline = true;
         } else if (arg == QLatin1String("--smoke-agent")) {
+            out->agentPanel = true;
+        } else if (arg == QLatin1String("--smoke-agent-image") && i + 1 < argc) {
+            out->agentImagePath = QString::fromLocal8Bit(argv[++i]);
             out->agentPanel = true;
         } else if (arg == QLatin1String("--smoke-preview") && i + 1 < argc) {
             out->previewDevice = QString::fromLocal8Bit(argv[++i]);
@@ -258,6 +267,36 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
                                    }
                                });
                            });
+    }
+
+    if (!options.agentImagePath.isEmpty()) {
+        // Drive the real drop handler after the dock has built the panel, so the
+        // smoke run covers drag-and-drop and the thumbnail strip together.
+        QTimer::singleShot(600, &window_, [this, path = options.agentImagePath]() {
+            auto* panel = window_.findChild<agent::AgentSessionDialog*>(
+                QStringLiteral("agentPanel"));
+            if (!panel) {
+                qCritical("--smoke-agent-image failed: Agent panel not found");
+                return;
+            }
+            QMimeData mime;
+            mime.setData(kResourcePathMimeType, path.toUtf8());
+            // A synthetic drop must arrive after its enter/move events: QWidget
+            // only treats a Drop as a drop-site event once a drag entered.
+            QDragEnterEvent enter(QPoint(20, 20), Qt::CopyAction, &mime,
+                                  Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(panel, &enter);
+            QDragMoveEvent move(QPoint(20, 20), Qt::CopyAction, &mime,
+                                Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(panel, &move);
+            QDropEvent drop(QPointF(20, 20), Qt::CopyAction, &mime,
+                            Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(panel, &drop);
+            if (!drop.isAccepted()) {
+                qCritical("--smoke-agent-image failed: drop rejected for '%s'",
+                          path.toLocal8Bit().constData());
+            }
+        });
     }
 
     if (options.agentPanel) {
