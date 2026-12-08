@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QList>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -36,8 +37,38 @@ public:
     // Absolute path to the `claude` executable, or empty if not found. Finder-launched
     // macOS apps often have a minimal PATH, so common install locations are checked too.
     static QString findClaudeExecutable();
-    static QStringList argumentsFor(const QString& configPath, const QString& prompt);
+    // `model` is passed as `--model` when non-empty (alias like "opus" or a
+    // full model ID); empty leaves the CLI's own configured default in place.
+    static QStringList argumentsFor(const QString& configPath, const QString& prompt,
+                                    const QString& model = QString());
     static QString errorName(Error error);
+
+    // One entry of the CLI's own model picker (settings.json modelPicker.options).
+    struct CliModelOption {
+        QString label;
+        QString model;
+        QString description;
+    };
+    // What the CLI itself is configured with: the effective default model, the
+    // picker entries the user set up (aliases, provider-prefixed IDs, proxied
+    // routing groups), and the base URL when the CLI goes through a proxy.
+    // `settingsPath` is filled even when the file is missing so callers can show
+    // where they looked.
+    struct CliModelCatalog {
+        bool found = false;
+        QString settingsPath;
+        QString defaultModel;
+        QString baseUrl;
+        QList<CliModelOption> options;
+    };
+    // Reads `~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json` when
+    // set. Tests pass an explicit path.
+    static CliModelCatalog readCliModelCatalog(const QString& settingsPath = QString());
+
+    // Model used for the next launch. The CLI reports the effective model in its
+    // init event, which the panel shows; this only pins the user's choice.
+    void setModel(const QString& model) { model_ = model.trimmed(); }
+    const QString& model() const { return model_; }
 
     bool start(const QString& configPath, const QString& prompt,
                QString* errorOut = nullptr);
@@ -82,6 +113,7 @@ private:
     QByteArray stderrBuffer_;
     QString stderrAll_; // bounded; used to classify auth failures on exit
     QString sessionId_;
+    QString model_;
     bool sawInit_ = false;
     bool sawResult_ = false;
     bool cancelRequested_ = false;

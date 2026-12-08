@@ -200,3 +200,28 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   恢复原指令并记录日志。
 - 12-08 续三十三（P3 Keychain）：`AgentKeyStore` 在 macOS 用 Security 框架保存 API Key，
   面板「记住密钥（钥匙串）」自动读回/保存/删除；其他平台禁用该选项，不回退明文存储。
+- 12-08 续三十四（P3 指令框与 CLI 模型）：指令框由单行 `QLineEdit` 换成 4 行左右的
+  `QPlainTextEdit`（回车发送、Shift+回车换行，高度随对话框伸缩），面板放大到
+  1000×760，发送按钮贴在输入区右下角。CLI 模式新增「CLI 模型」可编辑下拉框
+  （CLI 默认 / opus / sonnet / haiku，也可填完整模型 ID），启动时作为 `--model`
+  传入；`AgentLauncher::argumentsFor` 增加可选 `model` 参数，为空时不传 `--model`，
+  沿用 CLI 自身配置。init 事件里的 `model` 显示在「本次模型」行与日志、对话页系统行，
+  CLI 未上报时回退到面板所选值。`test_agent_launcher` 新增 `argumentsFor` 的
+  有/无/空白模型断言。
+- 12-08 续三十五（P3 CLI 模型列表与代理）：新增 `AgentLauncher::readCliModelCatalog`，
+  读取 `~/.claude/settings.json`（或 `$CLAUDE_CONFIG_DIR`）的 `model`、`modelPicker.options`
+  与 `env.ANTHROPIC_BASE_URL`；「CLI 模型」下拉改为列出这份真实清单（含
+  `provider/model[1m]` 形态的路由组），默认项标注 `CLI 默认 · <model>`，仍不传
+  `--model`。面板每次显示时重新读取，选中项在刷新后保留；「本次模型」优先显示 init
+  事件回报的实际模型，启动前显示 CLI 配置默认，代理地址写进下拉框提示。
+  `test_agent_launcher` 新增配置解析用例（默认模型、代理、去重、空 ID、缺失/损坏文件）。
+- 12-08 续三十六（P3 会话面板可停靠）：`AgentSessionDialog` 改为 `QWidget`，由
+  `MainWindow` 的 `Dock_Agent` 承载，默认在「属性」右侧分栏；可拖拽到任意停靠区、
+  与属性合并标签页、浮动成独立窗口，位置随布局记忆恢复。面板/桥接仍惰性创建，
+  未启用 Agent 时显示停靠窗会自动隐藏；隐藏或关闭即 `endSession()` 回收进程与配置。
+  视图菜单加入该面板开关，工具菜单入口改名「Agent 会话面板…」，布局预设不动它。
+- 12-08 续三十七（P3 文案精简）：面板顶部说明压成一行（细节移入 tooltip），删除内置
+  模式重复说明行；状态行简化为「运行中 / 就绪 / 异常 / 未启动 · 档位」，撤销说明移到
+  tooltip；指令框预填与占位符、各按钮与下拉 tooltip、Review 状态文案一并缩短；
+  内置模式与未启动时隐藏兜底命令行，不再显示解释性占位文字；「关闭」按钮改为关闭
+  承载面板的停靠窗，避免只隐藏 widget 留下空停靠窗。

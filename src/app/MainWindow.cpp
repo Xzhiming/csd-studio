@@ -242,6 +242,19 @@ void MainWindow::setupDockPanels() {
     timelinePanel_->setWorkspacePaths(paths_);
     timelineDock_->setWidget(timelinePanel_);
 
+    // 6. Right, beside 属性: Agent 会话. The dock exists from startup so it takes
+    // part in saveState/restoreState (position, floating, tabbed with 属性) even
+    // before the Agent feature is enabled; the panel itself is built on first use.
+    agentDock_ = new QDockWidget(QStringLiteral("Agent 会话"), this);
+    agentDock_->setObjectName(QStringLiteral("Dock_Agent"));
+    agentDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    agentDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                            QDockWidget::DockWidgetFloatable |
+                            QDockWidget::DockWidgetClosable);
+    agentDock_->setMinimumWidth(360);
+    agentDock_->installEventFilter(this);
+    agentDock_->hide();
+
     connect(timelinePanel_, &TimelinePanel::previewFrameRequested, this, [this](int frame) {
         if (auto* doc = activeDocument()) {
             viewport_->setAnimationPreview(doc->session().animation().sample(frame));
@@ -401,6 +414,8 @@ void MainWindow::setupDockPanels() {
 }
 
 void MainWindow::detachAllDocks() {
+    // agentDock_ is deliberately absent: a preset must not drag the Agent panel
+    // into the layout (nor unhide it). It keeps whatever place the user gave it.
     for (QDockWidget* dock : {hierarchyDock_, widgetBoxDock_, resourceDock_, inspectorDock_, outputDock_,
                               timelineDock_}) {
         if (!dock) continue;
@@ -601,6 +616,7 @@ void MainWindow::setupMenusAndToolbar() {
     viewMenu->addAction(inspectorDock_->toggleViewAction());
     viewMenu->addAction(outputDock_->toggleViewAction());
     viewMenu->addAction(timelineDock_->toggleViewAction());
+    viewMenu->addAction(agentDock_->toggleViewAction());
     viewMenu->addSeparator();
     viewMenu->addAction(QStringLiteral("适配画布窗口"), QKeySequence(QStringLiteral("Ctrl+0")),
                         viewport_, &SceneViewport::zoomToFit);
@@ -636,7 +652,7 @@ void MainWindow::setupMenusAndToolbar() {
                         this, &MainWindow::onAuditResources);
     toolMenu->addAction(QStringLiteral("批量生成全部图集"), this, &MainWindow::onGenerateAllAtlases);
     toolMenu->addSeparator();
-    toolMenu->addAction(QStringLiteral("Agent 桥接（只读）…"), this,
+    toolMenu->addAction(QStringLiteral("Agent 会话面板…"), this,
                         &MainWindow::showAgentBridgeDialog);
 
     QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
@@ -763,9 +779,9 @@ EditorDocument* MainWindow::activeDocument() const {
 }
 
 MainWindow::~MainWindow() {
-    // The bridge is also a QObject child, created before the dialog. Delete the
-    // dialog first so its destructor can end the turn while the bridge is alive.
-    if (agentDialog_) delete agentDialog_;
+    // The bridge is also a QObject child, created before the panel. Delete the
+    // panel first so its destructor can end the turn while the bridge is alive.
+    if (agentPanel_) delete agentPanel_;
 }
 
 int MainWindow::documentCount() const { return workspace_->count(); }
@@ -1006,18 +1022,62 @@ void MainWindow::showAgentBridgeDialog() {
             syncAllViewsForActiveDocument(true, true);
         });
     }
-    if (!agentDialog_) {
-        auto* dialog = new agent::AgentSessionDialog(agentBridge_, this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        connect(dialog, &agent::AgentSessionDialog::reviewNodeActivated, this,
+    ensureAgentDock();
+    if (!agentDock_) return;
+    agentDock_->show();
+    agentDock_->raise();
+    // A floated dock is its own window; a docked one just needs its tab raised.
+    if (agentDock_->isFloating()) agentDock_->activateWindow();
+    if (agentPanel_) agentPanel_->setFocus();
+}
+
+void MainWindow::ensureAgentDock() {
+    if (!agentDock_) return;
+    if (!agentPanel_) {
+        auto* panel = new agent::AgentSessionDialog(agentBridge_, agentDock_);
+        connect(panel, &agent::AgentSessionDialog::reviewNodeActivated, this,
                 [this](const QString& docId, const QString& nodeId) {
                     revealAgentNode(docId, nodeId);
                 });
-        agentDialog_ = dialog;
+        agentDock_->setWidget(panel);
+        agentPanel_ = panel;
     }
-    agentDialog_->show();
-    agentDialog_->raise();
-    agentDialog_->activateWindow();
+    // First placement: beside 属性 rather than on top of it, so both stay usable
+    // while a turn runs. Later openings keep whatever the user dragged it to.
+    if (dockWidgetArea(agentDock_) == Qt::NoDockWidgetArea) {
+        addDockWidget(Qt::RightDockWidgetArea, agentDock_);
+        splitDockWidget(inspectorDock_, agentDock_, Qt::Horizontal);
+        resizeDocks({inspectorDock_, agentDock_}, {385, 520}, Qt::Horizontal);
+    }
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == agentDock_) {
+        // The 视图 toggle only shows/hides the dock; build the bridge and panel
+        // lazily so it never starts an MCP server behind the user's back.
+        if (event->type() == QEvent::Show && !agentPanel_) {
+            // Deferred: showing a dock happens inside layout code, and building the
+            // panel (which can raise a confirmation dialog) must not re-enter it.
+            QTimer::singleShot(0, this, [this]() {
+                if (!agentDock_ || agentPanel_) return;
+                if (!agentDock_->isVisible()) return;
+                // A restored layout can show the dock before the user ever asked
+                // for Agent. Do not start an MCP server without their consent.
+                QSettings settings;
+                if (!settings.value(QStringLiteral("agent/enabled"), false).toBool()) {
+                    agentDock_->hide();
+                    return;
+                }
+                showAgentBridgeDialog();
+            });
+        }
+        // Closing or hiding the dock must end the session: otherwise the CLI child,
+        // the loopback bridge and its temp config keep running out of sight.
+        if (event->type() == QEvent::Hide && agentPanel_) {
+            agentPanel_->endSession();
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 bool MainWindow::revealAgentNode(const QString& docId, const QString& nodeId) {
@@ -1771,9 +1831,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
     }
     event->accept();
-    // Close the Agent panel before the bridge goes away: its destructor cancels
-    // the CLI child and ends the turn while the bridge can still answer.
-    if (agentDialog_) agentDialog_->close();
+    // End the Agent session before the bridge goes away: it cancels the CLI child
+    // and finishes the turn while the bridge can still answer.
+    if (agentPanel_) agentPanel_->endSession();
     if (agentBridge_) agentBridge_->stop();
     saveLayoutToSettings(); // remember the user's customised dock layout for the next session
     if (!(QCoreApplication::instance() &&

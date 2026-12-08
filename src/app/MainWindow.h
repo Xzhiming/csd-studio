@@ -36,6 +36,7 @@
 namespace csdstudio::app {
 namespace agent {
 class AgentBridge;
+class AgentSessionDialog;
 class MainWindowAgentHost;
 }
 class WorkspaceController;
@@ -113,6 +114,9 @@ public:
 protected:
     void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    // Ends the Agent session when its dock is hidden or closed, so the bridge,
+    // child process and temp config are released instead of left running unseen.
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     // Drives --smoke-* runs through the same actions as a user.
@@ -137,6 +141,8 @@ private:
     void closeTabAt(int index);
     // Lazily creates the read-only Agent bridge and opens its session window.
     void showAgentBridgeDialog();
+    // Creates the Agent dock + session panel on first use, next to 属性.
+    void ensureAgentDock();
     // Review panel click-to-locate: switches to the document, selects the node by
     // its bridge id, reveals it in the hierarchy and focuses the viewport.
     bool revealAgentNode(const QString& docId, const QString& nodeId);
@@ -260,7 +266,10 @@ private:
     // P0 read-only Agent bridge (created on first use; parented to this window).
     agent::AgentBridge* agentBridge_ = nullptr;
     agent::MainWindowAgentHost* agentHost_ = nullptr;
-    QPointer<QWidget> agentDialog_;
+    // The Agent session lives in a dock beside 属性: draggable, tabbable with the
+    // other panels, floatable into its own window, and part of the saved layout.
+    QDockWidget* agentDock_ = nullptr;
+    QPointer<agent::AgentSessionDialog> agentPanel_;
 
     // Actions
     QAction* actSave_ = nullptr;

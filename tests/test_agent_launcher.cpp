@@ -172,6 +172,82 @@ void testHappyPath(const QString& dir) {
     }
 }
 
+// The CLI gets `--model` only when the panel pinned one; the default path must
+// leave the argument out entirely so the CLI's own config stays in charge.
+void testArgumentsForModel() {
+    const QStringList defaults = AgentLauncher::argumentsFor(
+        QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"));
+    assert(!defaults.contains(QStringLiteral("--model")));
+    assert(defaults.last() == QStringLiteral("读取"));
+
+    const QStringList pinned = AgentLauncher::argumentsFor(
+        QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"),
+        QStringLiteral("opus"));
+    const int modelIndex = pinned.indexOf(QStringLiteral("--model"));
+    assert(modelIndex >= 0 && modelIndex + 1 < pinned.size());
+    assert(pinned.at(modelIndex + 1) == QStringLiteral("opus"));
+    // The prompt stays the last argument (positional) even with --model present.
+    assert(pinned.last() == QStringLiteral("读取"));
+
+    // Blank/whitespace model is the same as "no pin": no dangling --model flag.
+    const QStringList blank = AgentLauncher::argumentsFor(
+        QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"), QStringLiteral("  "));
+    assert(!blank.contains(QStringLiteral("--model")));
+}
+
+// The panel's model list is read from the CLI's own settings.json, so a proxied
+// install lists its real routing groups instead of Anthropic's own aliases.
+void testCliModelCatalog(const QString& dir) {
+    const QString path = dir + QStringLiteral("/settings-catalog.json");
+    QFile file(path);
+    assert(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    file.write(R"({
+        "model": "codex/gpt-6.1-sol",
+        "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:3425"},
+        "modelPicker": {"options": [
+            {"label": "DeepSeek V4.1 Flash", "model": "auto/deepseek-v4.1-flash[1m]",
+             "description": "via magpie"},
+            {"label": "GPT-6.1 Sol", "model": "codex/gpt-6.1-sol"},
+            {"model": "codex/gpt-6.1-sol"},
+            {"model": ""},
+            {"label": "no model here"}
+        ]}
+    })");
+    file.close();
+
+    const AgentLauncher::CliModelCatalog catalog =
+        AgentLauncher::readCliModelCatalog(path);
+    assert(catalog.found);
+    assert(catalog.settingsPath == path);
+    assert(catalog.defaultModel == QStringLiteral("codex/gpt-6.1-sol"));
+    assert(catalog.baseUrl == QStringLiteral("http://127.0.0.1:3425"));
+    // Empty and duplicate model ids are dropped; a missing label falls back to
+    // the id so the entry is still selectable.
+    assert(catalog.options.size() == 2);
+    assert(catalog.options.at(0).model ==
+           QStringLiteral("auto/deepseek-v4.1-flash[1m]"));
+    assert(catalog.options.at(0).label == QStringLiteral("DeepSeek V4.1 Flash"));
+    assert(catalog.options.at(0).description == QStringLiteral("via magpie"));
+    assert(catalog.options.at(1).model == QStringLiteral("codex/gpt-6.1-sol"));
+
+    // A missing settings file is reported as not found, with the path tried.
+    const QString missing = dir + QStringLiteral("/nope/settings.json");
+    const AgentLauncher::CliModelCatalog absent =
+        AgentLauncher::readCliModelCatalog(missing);
+    assert(!absent.found);
+    assert(absent.settingsPath == missing);
+    assert(absent.defaultModel.isEmpty());
+    assert(absent.options.isEmpty());
+
+    // Malformed JSON behaves like a missing file instead of throwing.
+    const QString broken = dir + QStringLiteral("/settings-broken.json");
+    QFile brokenFile(broken);
+    assert(brokenFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    brokenFile.write("{ not json");
+    brokenFile.close();
+    assert(!AgentLauncher::readCliModelCatalog(broken).found);
+}
+
 void testAuthFailure(const QString& dir) {
     const QString exePath = dir + QStringLiteral("/fake-claude-auth");
     assert(writeExecutable(exePath,
@@ -309,6 +385,8 @@ int main(int argc, char* argv[]) {
     assert(dir.isValid());
 
     testHappyPath(dir.path());
+    testArgumentsForModel();
+    testCliModelCatalog(dir.path());
     testAuthFailure(dir.path());
     testToolCallLifecycle(dir.path());
     testCancelLifecycle(dir.path());

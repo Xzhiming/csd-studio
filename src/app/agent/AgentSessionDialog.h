@@ -1,8 +1,8 @@
 #pragma once
 
-#include <QDialog>
 #include <QJsonObject>
 #include <QString>
+#include <QWidget>
 
 #include "app/agent/AgentTypes.h"
 #include "app/agent/BuiltinAgent.h"
@@ -19,7 +19,6 @@ class QTabWidget;
 class QTimer;
 class QTreeWidget;
 class QTreeWidgetItem;
-class QWidget;
 
 namespace csdstudio::app::agent {
 
@@ -31,12 +30,21 @@ class BuiltinAgent;
 // P0b/P1 session panel: starts the loopback MCP server, creates one turn per CLI
 // process, launches Claude Code through AgentLauncher, streams its events, and
 // reviews the turn's writes (design doc 7.4) with per-turn undo.
-class AgentSessionDialog : public QDialog {
+//
+// This is a plain widget, not a dialog: MainWindow hosts it in a QDockWidget next
+// to the inspector, so it can be dragged, tabbed with other panels, floated into
+// its own window, and have its position restored with the saved dock layout.
+class AgentSessionDialog : public QWidget {
     Q_OBJECT
 
 public:
     explicit AgentSessionDialog(AgentBridge* bridge, QWidget* parent = nullptr);
     ~AgentSessionDialog() override;
+
+    // Ends the running turn and stops the bridge, without hiding the widget.
+    // The dock's close button and app shutdown both route here; hiding the panel
+    // is the host's job.
+    void endSession();
 
 signals:
     // The user clicked a node change in the Review list; the host should switch to
@@ -45,8 +53,6 @@ signals:
 
 protected:
     void showEvent(QShowEvent* event) override;
-    void closeEvent(QCloseEvent* event) override;
-    void reject() override;
     // Cmd/Ctrl+V over the prompt box attaches a clipboard image instead of
     // pasting the image's file path (which QLineEdit would do).
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -63,6 +69,10 @@ private:
     void retryLastTurn();
     void updateUi();
     void updateRunModeUi();
+    // Fills the CLI model combo from the CLI's own settings.json (modelPicker),
+    // so the list matches what this machine is actually configured with.
+    void reloadCliModelCatalog();
+    void updateCliModelLabel();
     void refreshContext();
     void copyFallbackCommand();
     void appendLog(const QString& text);
@@ -80,6 +90,9 @@ private:
     bool builtinMode() const;
     bool agentRunning() const;
     Profile selectedProfile() const;
+    // Empty means "let the CLI pick its configured default"; otherwise the combo's
+    // current text is passed as `--model` (an alias like "opus" or a full ID).
+    QString selectedCliModel() const;
     void handleAssistantText(const QString& text);
     void handleToolCallStarted(const QString& toolName, const QString& callId,
                                const QJsonObject& input);
@@ -131,6 +144,13 @@ private:
     QLabel* statusLabel_ = nullptr;
     QComboBox* profileCombo_ = nullptr;
     QComboBox* runModeCombo_ = nullptr;
+    QWidget* cliBox_ = nullptr;
+    QComboBox* cliModelCombo_ = nullptr;
+    QLabel* cliModelLabel_ = nullptr;
+    // From the CLI's settings.json "model" (the CLI default) and from the last
+    // init event (what that turn actually resolved to).
+    QString cliDefaultModel_;
+    QString cliReportedModel_;
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
     QCheckBox* rememberKeyCheck_ = nullptr;
@@ -139,7 +159,9 @@ private:
     QLineEdit* endpointEdit_ = nullptr;
     QLineEdit* tokenEdit_ = nullptr;
     QLineEdit* configEdit_ = nullptr;
-    QLineEdit* promptEdit_ = nullptr;
+    // Multi-line so a longer instruction stays readable; Enter sends, Shift+Enter
+    // inserts a newline (handled in eventFilter).
+    QPlainTextEdit* promptEdit_ = nullptr;
     QLabel* attachmentsLabel_ = nullptr;
     QPushButton* addImageButton_ = nullptr;
     QPushButton* pasteImageButton_ = nullptr;
@@ -159,7 +181,7 @@ private:
     QPushButton* rollbackButton_ = nullptr;
     QWidget* activityPage_ = nullptr;
     QTreeWidget* activityTree_ = nullptr;
-    QPushButton* launchButton_ = nullptr;
+    QPushButton* sendButton_ = nullptr;
     QPushButton* cancelButton_ = nullptr;
     QPushButton* retryButton_ = nullptr;
     QPushButton* restartButton_ = nullptr;

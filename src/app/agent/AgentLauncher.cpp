@@ -1,7 +1,12 @@
 #include "app/agent/AgentLauncher.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -166,13 +171,71 @@ QString AgentLauncher::findClaudeExecutable() {
     return QString();
 }
 
+AgentLauncher::CliModelCatalog AgentLauncher::readCliModelCatalog(
+    const QString& settingsPath) {
+    CliModelCatalog catalog;
+
+    if (!settingsPath.trimmed().isEmpty()) {
+        catalog.settingsPath = settingsPath.trimmed();
+    } else {
+        // The CLI honours CLAUDE_CONFIG_DIR, so look there first when it is set.
+        const QString configDir = qEnvironmentVariable("CLAUDE_CONFIG_DIR").trimmed();
+        const QString base = configDir.isEmpty()
+                                 ? QDir::homePath() + QStringLiteral("/.claude")
+                                 : configDir;
+        catalog.settingsPath = base + QStringLiteral("/settings.json");
+    }
+
+    QFile file(catalog.settingsPath);
+    if (!file.open(QIODevice::ReadOnly)) return catalog;
+
+    QJsonParseError parseError{};
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        return catalog;
+    }
+
+    const QJsonObject root = document.object();
+    catalog.found = true;
+    // `model` is what the CLI resolves when no --model is passed; with a proxy
+    // (ANTHROPIC_BASE_URL) this is often a provider-prefixed or routing-group ID,
+    // not one of Anthropic's own aliases.
+    catalog.defaultModel = root.value(QStringLiteral("model")).toString().trimmed();
+    catalog.baseUrl = root.value(QStringLiteral("env"))
+                          .toObject()
+                          .value(QStringLiteral("ANTHROPIC_BASE_URL"))
+                          .toString()
+                          .trimmed();
+
+    const QJsonArray options = root.value(QStringLiteral("modelPicker"))
+                                   .toObject()
+                                   .value(QStringLiteral("options"))
+                                   .toArray();
+    QSet<QString> seen;
+    for (const QJsonValue& value : options) {
+        if (!value.isObject()) continue;
+        const QJsonObject option = value.toObject();
+        CliModelOption entry;
+        entry.model = option.value(QStringLiteral("model")).toString().trimmed();
+        if (entry.model.isEmpty() || seen.contains(entry.model)) continue;
+        seen.insert(entry.model);
+        entry.label = option.value(QStringLiteral("label")).toString().trimmed();
+        if (entry.label.isEmpty()) entry.label = entry.model;
+        entry.description =
+            option.value(QStringLiteral("description")).toString().trimmed();
+        catalog.options.append(entry);
+    }
+    return catalog;
+}
+
 QStringList AgentLauncher::argumentsFor(const QString& configPath,
-                                        const QString& prompt) {
+                                        const QString& prompt,
+                                        const QString& model) {
     // Token and project path never appear here: the token is only in the 0600 MCP
     // config file. --tools "" disables every built-in tool, --strict-mcp-config
     // ignores the user's global MCP servers, and --allowedTools pre-approves only
     // this bridge's read-only tools (design doc section 10.7).
-    return {
+    QStringList arguments{
         QStringLiteral("--mcp-config"), configPath,
         QStringLiteral("--strict-mcp-config"),
         QStringLiteral("--tools"), QString(),
@@ -180,8 +243,14 @@ QStringList AgentLauncher::argumentsFor(const QString& configPath,
         QStringLiteral("-p"),
         QStringLiteral("--output-format"), QStringLiteral("stream-json"),
         QStringLiteral("--verbose"),
-        prompt,
     };
+    // Empty means "let the CLI use whatever its own config selects".
+    if (!model.trimmed().isEmpty()) {
+        arguments.append(QStringLiteral("--model"));
+        arguments.append(model.trimmed());
+    }
+    arguments.append(prompt);
+    return arguments;
 }
 
 QString AgentLauncher::errorName(Error error) {
@@ -229,7 +298,7 @@ bool AgentLauncher::start(const QString& configPath, const QString& prompt,
     }
 
     process_->setProgram(program);
-    process_->setArguments(argumentsFor(configPath, prompt));
+    process_->setArguments(argumentsFor(configPath, prompt, model_));
     process_->setWorkingDirectory(QFileInfo(configPath).absolutePath());
     process_->setProcessEnvironment(minimalEnvironment(program));
 

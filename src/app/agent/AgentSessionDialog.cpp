@@ -3,9 +3,9 @@
 #include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
-#include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -24,6 +24,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTabWidget>
 #include <QTime>
 #include <QTimer>
@@ -154,21 +155,25 @@ QByteArray encodePromptImage(const QImage& source, QString* mimeOut) {
 } // namespace
 
 AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
-    : QDialog(parent), bridge_(bridge) {
+    : QWidget(parent), bridge_(bridge) {
     setWindowTitle(QStringLiteral("Agent 会话"));
-    setWindowModality(Qt::NonModal);
-    resize(900, 640);
+    // Hosted in a dock next to the inspector, so this only needs to be a usable
+    // panel size: the composer and CLI model rows need room, and the transcript
+    // must not be squeezed to a strip. The dock (and the saved layout) decides
+    // the final size.
+    resize(520, 720);
 
     auto* layout = new QVBoxLayout(this);
 
-    auto* intro = new QLabel(
-        QStringLiteral(
-            "Agent 只能通过注册的工具操作编辑器：CLI 模式经本机回环 MCP 服务，"
-            "内置模式由 App 直接调用 Anthropic Messages API。两种模式共用权限档位、"
-            "审计与 Review；都没有 Shell 或文件读写工具。关闭窗口即结束会话并清理"
-            "进程与临时配置。"),
-        this);
+    // One short line: the details live in the tooltips and the design doc, not in
+    // a paragraph that eats the panel's height on every open.
+    auto* intro = new QLabel(QStringLiteral("Agent 仅通过注册工具操作编辑器，无 Shell / 文件工具。"),
+                             this);
     intro->setWordWrap(true);
+    intro->setToolTip(QStringLiteral(
+        "CLI 模式经本机回环 MCP 服务，内置模式直接调用 Anthropic Messages API；"
+        "两者共用权限档位、审计与 Review。\n"
+        "面板可拖拽停靠、与「属性」合并标签页或浮动成独立窗口；隐藏或关闭即结束会话。"));
     layout->addWidget(intro);
 
     statusLabel_ = new QLabel(QStringLiteral("未启动"), this);
@@ -190,30 +195,53 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     profileCombo_->addItem(QStringLiteral("可编辑（edit）"),
                            static_cast<int>(Profile::Edit));
     profileCombo_->setToolTip(QStringLiteral(
-        "只读档位只暴露读取工具；可编辑档位额外开放 set_node_transform 与 "
-        "undo_turn，写入全部进入撤销栈，可在 Review 页整轮撤销。"));
+        "只读：仅读取工具。可编辑：额外开放写入，全部进撤销栈，可在 Review 页整轮撤销。"));
     runModeCombo_ = new QComboBox(this);
     runModeCombo_->addItem(QStringLiteral("Claude Code CLI（默认）"),
                            QStringLiteral("cli"));
     runModeCombo_->addItem(QStringLiteral("内置 Agent（Anthropic API）"),
                            QStringLiteral("builtin"));
     runModeCombo_->setToolTip(
-        QStringLiteral("CLI 模式复用本机已登录的 Claude Code（MCP 回环）；"
-                       "内置模式由 App 直接调用 Anthropic Messages API。"));
+        QStringLiteral("CLI：复用本机已登录的 Claude Code。内置：App 直接调用 Anthropic API。"));
+
+    // CLI models are chosen here and pinned per launch with `--model`. The list is
+    // read from the CLI's own settings.json (modelPicker), so it matches what this
+    // machine is configured with — including provider-prefixed IDs and routing
+    // groups used when the CLI goes through a proxy.
+    cliBox_ = new QWidget(this);
+    auto* cliForm = new QFormLayout(cliBox_);
+    cliForm->setContentsMargins(0, 0, 0, 0);
+    cliModelCombo_ = new QComboBox(cliBox_);
+    cliModelCombo_->setEditable(true);
+    cliModelCombo_->setInsertPolicy(QComboBox::NoInsert);
+    // Labels carry "name · provider/model"; sizing to contents would let one long
+    // routing-group ID stretch the whole form, so keep a fixed sensible width and
+    // let the tooltip carry the full entry.
+    cliModelCombo_->setMinimumContentsLength(28);
+    cliModelCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    cliModelLabel_ = new QLabel(cliBox_);
+    cliModelLabel_->setWordWrap(true);
+    cliModelLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    cliModelLabel_->setToolTip(
+        QStringLiteral("启动前为 settings.json 的默认模型，启动后为 CLI 实际使用的模型。"));
+    cliForm->addRow(QStringLiteral("CLI 模型"), cliModelCombo_);
+    cliForm->addRow(QStringLiteral("本次模型"), cliModelLabel_);
+    // Keep the label honest while the user browses the list: the value sent to
+    // the CLI only changes on the next launch, so show it as a pending request.
+    connect(cliModelCombo_, &QComboBox::currentTextChanged, this,
+            [this](const QString&) { updateCliModelLabel(); });
+    reloadCliModelCatalog();
 
     builtinBox_ = new QWidget(this);
     auto* builtinForm = new QFormLayout(builtinBox_);
     builtinForm->setContentsMargins(0, 0, 0, 0);
     apiKeyEdit_ = new QLineEdit(builtinBox_);
     apiKeyEdit_->setEchoMode(QLineEdit::Password);
-    apiKeyEdit_->setPlaceholderText(
-        QStringLiteral("留空则读取环境变量 ANTHROPIC_API_KEY；"
-                       "勾选「记住密钥」后存入钥匙串"));
+    apiKeyEdit_->setPlaceholderText(QStringLiteral("留空则用 ANTHROPIC_API_KEY"));
     apiKeyEdit_->setText(BuiltinAgent::apiKeyFromEnvironment());
     rememberKeyCheck_ = new QCheckBox(QStringLiteral("记住密钥（钥匙串）"), builtinBox_);
     rememberKeyCheck_->setToolTip(
-        QStringLiteral("把 API Key 存入 macOS 钥匙串，下次打开面板自动填入；"
-                       "密钥不写入配置或普通文件。"));
+        QStringLiteral("存入 macOS 钥匙串，下次自动填入；不写入配置文件。"));
     if (AgentKeyStore::isAvailable()) {
         const QString storedKey = AgentKeyStore::load();
         if (!storedKey.isEmpty()) {
@@ -223,8 +251,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     } else {
         rememberKeyCheck_->setEnabled(false);
         rememberKeyCheck_->setToolTip(
-            QStringLiteral("当前平台暂未接入安全存储，密钥只保存在本次运行的内存中"
-                           "或 ANTHROPIC_API_KEY 环境变量。"));
+            QStringLiteral("本平台无安全存储，密钥仅留在内存或 ANTHROPIC_API_KEY。"));
     }
     // Unchecking removes the stored copy immediately; the field keeps the text
     // so the current session can still start with it.
@@ -239,15 +266,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     usageLabel_ = new QLabel(QStringLiteral("尚未调用模型。"), builtinBox_);
     usageLabel_->setWordWrap(true);
     usageLabel_->setToolTip(QStringLiteral(
-        "跨轮保留对话历史；上下文超过预算时自动丢弃最早的整轮。"
-        "费用按内置价格表估算，实际账单以 Anthropic 为准。"));
+        "跨轮保留历史，超预算时丢弃最早的整轮。费用为估算，实际以 Anthropic 账单为准。"));
     builtinForm->addRow(QStringLiteral("用量"), usageLabel_);
-    auto* builtinHint = new QLabel(
-        QStringLiteral("内置模式直接请求 api.anthropic.com，工具、权限、审计与 Review "
-                       "和 CLI 模式共用同一套实现。"),
-        builtinBox_);
-    builtinHint->setWordWrap(true);
-    builtinForm->addRow(builtinHint);
 
     // Prompt image attachments live in the built-in box: the CLI runs without
     // image input, so showing the controls there would only invite dead clicks.
@@ -259,13 +279,10 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     attachmentsLabel_ = new QLabel(builtinBox_);
     attachmentsLabel_->setWordWrap(true);
     attachmentsLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    const QString attachmentHint =
-        QStringLiteral("图片作为本轮 user 消息的 image block 上传；"
-                       "最多 4 张，单张压缩后不超过 3 MB。");
+    const QString attachmentHint = QStringLiteral("最多 4 张，单张压缩后 ≤3 MB。");
     addImageButton_->setToolTip(attachmentHint);
-    pasteImageButton_->setToolTip(
-        QStringLiteral("从剪贴板读取图片；也可以直接在指令框里按 Cmd/Ctrl+V。"));
-    clearImagesButton_->setToolTip(QStringLiteral("移除所有未发送的图片附件。"));
+    pasteImageButton_->setToolTip(QStringLiteral("也可在指令框里按 Cmd/Ctrl+V。"));
+    clearImagesButton_->setToolTip(QStringLiteral("移除未发送的图片。"));
     attachmentsLabel_->setToolTip(attachmentHint);
     attachmentRow->addWidget(addImageButton_);
     attachmentRow->addWidget(pasteImageButton_);
@@ -285,23 +302,24 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     form->addRow(QStringLiteral("本轮 token"), tokenEdit_);
     form->addRow(QStringLiteral("MCP 配置"), configEdit_);
     form->addRow(QStringLiteral("权限档位"), profileCombo_);
-    // Spanning row: hiding builtinBox_ in CLI mode must not leave a stray label.
+    // Spanning rows: updateRunModeUi() toggles these two boxes so the settings
+    // always match the selected runtime.
+    form->addRow(cliBox_);
     form->addRow(builtinBox_);
     layout->addLayout(form);
 
-    promptEdit_ = new QLineEdit(this);
-    promptEdit_->setText(QStringLiteral(
-        "请先调用 get_project_info 与 get_editor_state 了解当前工程，"
-        "然后简要总结你看到的内容。不要修改任何内容。"));
-    promptEdit_->setPlaceholderText(
-        QStringLiteral("输入本轮要交给 Agent 的指令"));
-    layout->addWidget(promptEdit_);
+    // Created here, but placed in the composer under the transcript: after the
+    // first turn the same box is how the conversation continues.
+    promptEdit_ = new QPlainTextEdit(this);
+    promptEdit_->setPlainText(QStringLiteral("总结当前工程，不要修改任何内容。"));
+    promptEdit_->setPlaceholderText(QStringLiteral("输入指令，回车发送，Shift+回车换行"));
+    promptEdit_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    promptEdit_->setTabChangesFocus(true);
+    // About four lines: wide enough to draft a real instruction without eating
+    // the transcript, and still resizable with the dialog.
+    promptEdit_->setMinimumHeight(84);
+    promptEdit_->setMaximumHeight(140);
     promptEdit_->installEventFilter(this);
-
-    commandLabel_ = new QLabel(this);
-    commandLabel_->setWordWrap(true);
-    commandLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(commandLabel_);
 
     tabs_ = new QTabWidget(this);
     conversationView_ = new AgentConversationView(tabs_);
@@ -333,8 +351,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     reviewStatus_ = new QLabel(reviewPage_);
     reviewStatus_->setWordWrap(true);
     undoDocButton_ = new QPushButton(QStringLiteral("撤销选中文档"), reviewPage_);
-    undoDocButton_->setToolTip(
-        QStringLiteral("只回退当前选中节点所属文档在本轮的改动，其他文档保持不变。"));
+    undoDocButton_->setToolTip(QStringLiteral("只回退选中文档在本轮的改动。"));
     undoButton_ = new QPushButton(QStringLiteral("撤销本轮"), reviewPage_);
     rollbackButton_ = new QPushButton(QStringLiteral("强制回滚到轮前快照"), reviewPage_);
     reviewButtons->addWidget(reviewStatus_, 1);
@@ -369,18 +386,30 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     tabs_->addTab(logView_, QStringLiteral("事件日志"));
     layout->addWidget(tabs_, 1);
 
+    // Composer: the same box starts the session and continues the conversation
+    // afterwards, so there is always somewhere to type once a turn ends.
+    auto* composerRow = new QHBoxLayout();
+    composerRow->addWidget(promptEdit_, 1);
+    sendButton_ = new QPushButton(QStringLiteral("启动会话"), this);
+    sendButton_->setToolTip(QStringLiteral("发送本轮指令（回车）"));
+    composerRow->addWidget(sendButton_, 0, Qt::AlignBottom);
+    layout->addLayout(composerRow);
+
+    commandLabel_ = new QLabel(this);
+    commandLabel_->setWordWrap(true);
+    commandLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(commandLabel_);
+
     auto* buttons = new QHBoxLayout();
     auto* copyButton = new QPushButton(QStringLiteral("复制兜底命令"), this);
-    launchButton_ = new QPushButton(QStringLiteral("启动 Agent"), this);
     cancelButton_ = new QPushButton(QStringLiteral("取消"), this);
     retryButton_ = new QPushButton(QStringLiteral("重试本轮"), this);
-    retryButton_->setToolTip(
-        QStringLiteral("重新发送上一次失败的本轮指令与附件，使用新的轮次。"));
+    retryButton_->setToolTip(QStringLiteral("以新轮次重发上一次失败的指令与附件。"));
     restartButton_ = new QPushButton(QStringLiteral("重新开始"), this);
     stopButton_ = new QPushButton(QStringLiteral("结束会话"), this);
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
+    closeButton->setToolTip(QStringLiteral("隐藏面板并结束会话"));
     buttons->addWidget(copyButton);
-    buttons->addWidget(launchButton_);
     buttons->addWidget(cancelButton_);
     buttons->addWidget(retryButton_);
     buttons->addWidget(restartButton_);
@@ -393,14 +422,27 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
 
     connect(copyButton, &QPushButton::clicked, this,
             &AgentSessionDialog::copyFallbackCommand);
-    connect(launchButton_, &QPushButton::clicked, this, &AgentSessionDialog::startAgent);
+    connect(sendButton_, &QPushButton::clicked, this, &AgentSessionDialog::startAgent);
+    // Enter in the composer sends the next turn, like a chat box; the key is
+    // handled in eventFilter so Shift+Enter can still insert a newline.
     connect(cancelButton_, &QPushButton::clicked, this, &AgentSessionDialog::cancelAgent);
     connect(retryButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::retryLastTurn);
     connect(restartButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::restartAgent);
     connect(stopButton_, &QPushButton::clicked, this, &AgentSessionDialog::stopSession);
-    connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
+    // The panel is a dock's widget, so close() would only hide this widget and
+    // leave an empty dock behind. Close the hosting QDockWidget instead:
+    // MainWindow's event filter then ends the session, and 视图 brings it back.
+    connect(closeButton, &QPushButton::clicked, this, [this]() {
+        for (QWidget* p = parentWidget(); p; p = p->parentWidget()) {
+            if (auto* dock = qobject_cast<QDockWidget*>(p)) {
+                dock->close();
+                return;
+            }
+        }
+        close();
+    });
     connect(undoDocButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::undoReviewedDocument);
     connect(undoButton_, &QPushButton::clicked, this, &AgentSessionDialog::undoReviewedTurn);
@@ -458,8 +500,21 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
 
     connect(launcher_, &AgentLauncher::started, this,
             [this](const QString& sessionId, const QJsonObject& initEvent) {
-                QString line = QStringLiteral("[%1] Agent 已启动 · session %2")
-                                   .arg(timestamp(), sessionId);
+                // The CLI reports the model it actually resolved, which is the only
+                // reliable answer when the launch passed no --model at all (and
+                // with a proxy the resolved ID may be a routing-group alias).
+                cliReportedModel_ =
+                    initEvent.value(QStringLiteral("model")).toString().trimmed();
+                updateCliModelLabel();
+                const QString showModel =
+                    cliReportedModel_.isEmpty()
+                        ? (selectedCliModel().isEmpty()
+                               ? QStringLiteral("CLI 默认（未报告）")
+                               : selectedCliModel())
+                        : cliReportedModel_;
+
+                QString line = QStringLiteral("[%1] Agent 已启动 · session %2 · 模型 %3")
+                                   .arg(timestamp(), sessionId, showModel);
                 const QString servers = joiningServers(initEvent);
                 if (!servers.isEmpty()) {
                     line += QStringLiteral(" · MCP %1").arg(servers);
@@ -467,7 +522,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                 appendLog(line);
                 if (conversationView_) {
                     conversationView_->addSystemLine(
-                        QStringLiteral("Agent 已启动 · session %1").arg(sessionId));
+                        QStringLiteral("Agent 已启动 · session %1 · 模型 %2")
+                            .arg(sessionId, showModel));
                 }
                 updateUi();
             });
@@ -621,21 +677,18 @@ AgentSessionDialog::~AgentSessionDialog() {
 }
 
 void AgentSessionDialog::showEvent(QShowEvent* event) {
-    QDialog::showEvent(event);
+    QWidget::showEvent(event);
+    // settings.json may have changed (model picker, proxy base URL) since the
+    // panel was built; refresh the list before the user can launch a turn.
+    reloadCliModelCatalog();
     startSession();
     if (contextTimer_) contextTimer_->start();
     refreshReview();
     refreshActivity();
 }
 
-void AgentSessionDialog::closeEvent(QCloseEvent* event) {
+void AgentSessionDialog::endSession() {
     stopSession();
-    QDialog::closeEvent(event);
-}
-
-void AgentSessionDialog::reject() {
-    stopSession();
-    QDialog::reject();
 }
 
 void AgentSessionDialog::startSession() {
@@ -701,7 +754,7 @@ void AgentSessionDialog::startAgent() {
     if (turnConsumed_) prepareTurn();
     if (turnId_.isEmpty()) return;
 
-    const QString prompt = promptEdit_->text().trimmed();
+    const QString prompt = promptEdit_->toPlainText().trimmed();
     const bool builtin = builtinMode();
     // An image-only prompt is valid for the built-in runtime (e.g. "what is
     // wrong with this mock-up?" is implied by the image); the CLI needs text.
@@ -758,10 +811,14 @@ void AgentSessionDialog::startAgent() {
             retryAvailable_ = true;
             reportAgentError(error.isEmpty() ? QStringLiteral("内置 Agent 启动失败。")
                                              : error);
-        } else if (!promptImages_.isEmpty()) {
-            // The turn owns these images now; the next prompt starts blank.
-            promptImages_.clear();
-            refreshAttachmentUi();
+        } else {
+            // The turn owns this prompt now; clear the composer so the next
+            // message starts blank (the transcript keeps what was sent).
+            promptEdit_->clear();
+            if (!promptImages_.isEmpty()) {
+                promptImages_.clear();
+                refreshAttachmentUi();
+            }
         }
         updateUi();
         return;
@@ -773,7 +830,13 @@ void AgentSessionDialog::startAgent() {
                       .arg(timestamp()));
         return;
     }
-    appendLog(QStringLiteral("[%1] 正在启动 Claude Code…").arg(timestamp()));
+    const QString cliModel = selectedCliModel();
+    launcher_->setModel(cliModel);
+    appendLog(cliModel.isEmpty()
+                  ? QStringLiteral("[%1] 正在启动 Claude Code（使用 CLI 默认模型）…")
+                        .arg(timestamp())
+                  : QStringLiteral("[%1] 正在启动 Claude Code（--model %2）…")
+                        .arg(timestamp(), cliModel));
     QString error;
     const bool started = launcher_->start(configPath_, prompt, &error);
     turnConsumed_ = true;
@@ -783,6 +846,8 @@ void AgentSessionDialog::startAgent() {
         if (lastError_.isEmpty() && !error.isEmpty()) {
             reportAgentError(error);
         }
+    } else {
+        promptEdit_->clear();
     }
     updateUi();
 }
@@ -790,7 +855,8 @@ void AgentSessionDialog::startAgent() {
 void AgentSessionDialog::restartAgent() {
     // Without a prompt the relaunch would fail after the transcript was already
     // cleared, leaving an empty conversation tab. Keep the current transcript.
-    if (promptEdit_->text().trimmed().isEmpty() && promptImages_.isEmpty()) {
+    if (promptEdit_->toPlainText().trimmed().isEmpty() &&
+        promptImages_.isEmpty()) {
         appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
                       .arg(timestamp()));
         return;
@@ -829,12 +895,12 @@ void AgentSessionDialog::retryLastTurn() {
     }
     // Restore the failed request so the panel shows exactly what is resent.
     // The retry is a new turn: prepareTurn() rotates the token on start.
-    if (promptEdit_->text().trimmed() != lastPrompt_) {
+    if (promptEdit_->toPlainText().trimmed() != lastPrompt_) {
         appendLog(QStringLiteral("[%1] 重试使用上一次失败轮次的指令，"
                                  "指令框内容已恢复。")
                       .arg(timestamp()));
     }
-    promptEdit_->setText(lastPrompt_);
+    promptEdit_->setPlainText(lastPrompt_);
     promptImages_ = lastPromptImages_;
     refreshAttachmentUi();
     appendLog(QStringLiteral("[%1] 重试本轮：重新发送上一次失败的指令。").arg(timestamp()));
@@ -889,31 +955,27 @@ void AgentSessionDialog::updateUi() {
     const bool sessionReady = bridgeRunning && !turnId_.isEmpty();
     const bool running = agentRunning();
 
+    // Short state + profile; the "writes are undoable" detail is in the profile
+    // tooltip and the Review tab, not repeated in every status line.
+    const QString profileName =
+        selectedProfile() == Profile::Edit ? QStringLiteral("可编辑")
+                                           : QStringLiteral("只读");
     QString status;
     if (running) {
-        const bool editProfile = selectedProfile() != Profile::Read;
-        if (builtinMode()) {
-            status = QStringLiteral("内置 Agent 运行中 · %1")
-                         .arg(editProfile ? QStringLiteral("可编辑档位（写入可整轮撤销）")
-                                          : QStringLiteral("只读档位"));
-        } else {
-            status = editProfile
-                         ? QStringLiteral("Agent 运行中 · 可编辑档位（写入可整轮撤销）")
-                         : QStringLiteral("Agent 运行中 · 只读档位（token 仅本轮有效）");
-        }
+        status = QStringLiteral("%1运行中 · %2")
+                     .arg(builtinMode() ? QStringLiteral("内置 Agent")
+                                        : QStringLiteral("Agent"),
+                          profileName);
     } else if (!lastError_.isEmpty()) {
-        status = QStringLiteral("Agent 异常 · %1").arg(lastError_.left(120));
+        status = QStringLiteral("异常 · %1").arg(lastError_.left(120));
     } else if (sessionReady) {
-        status = QStringLiteral("桥接就绪 · 等待启动 Agent（%1档位）")
-                     .arg(profileCombo_ &&
-                                  profileCombo_->currentData().toInt() ==
-                                      static_cast<int>(Profile::Edit)
-                              ? QStringLiteral("可编辑")
-                              : QStringLiteral("只读"));
+        status = QStringLiteral("就绪 · %1").arg(profileName);
     } else {
         status = QStringLiteral("未启动");
     }
     statusLabel_->setText(status);
+    statusLabel_->setToolTip(QStringLiteral(
+        "可编辑档位的写入全部进撤销栈，可在 Review 页整轮撤销；只读档位的 token 仅本轮有效。"));
 
     endpointEdit_->setText(
         bridgeRunning
@@ -927,9 +989,15 @@ void AgentSessionDialog::updateUi() {
     // changed while no run is active; changing it rotates the turn below.
     if (profileCombo_) profileCombo_->setEnabled(!running);
     if (runModeCombo_) runModeCombo_->setEnabled(!running);
-    // Starting also restarts a stopped bridge, so the launch button must stay
+    // Starting also restarts a stopped bridge, so the send button must stay
     // usable after 结束会话; otherwise the open panel has no way forward.
-    launchButton_->setEnabled(!running);
+    sendButton_->setEnabled(!running);
+    // Label reflects what the next click does: open the session, or continue it.
+    sendButton_->setText(sessionReady ? QStringLiteral("发送")
+                                      : QStringLiteral("启动会话"));
+    sendButton_->setToolTip(
+        sessionReady ? QStringLiteral("发送本轮指令（回车）")
+                     : QStringLiteral("发送指令并启动会话（回车）"));
     cancelButton_->setEnabled(running);
     // Retry only exists after a failed turn and never while one is running.
     retryButton_->setEnabled(retryAvailable_ && !running);
@@ -940,8 +1008,9 @@ void AgentSessionDialog::updateUi() {
 
     if (builtinMode()) {
         fallbackCommand_.clear();
-        commandLabel_->setText(
-            QStringLiteral("内置模式直接调用 Anthropic API，不使用 MCP 回环或兜底命令。"));
+        // Nothing to copy in built-in mode: hide the row instead of explaining why.
+        commandLabel_->clear();
+        commandLabel_->hide();
     } else if (sessionReady && !configPath_.isEmpty()) {
         // Fallback only: the primary path is the launch button. The token is in
         // the config file, not in this command line.
@@ -951,13 +1020,12 @@ void AgentSessionDialog::updateUi() {
                 "--allowedTools mcp__csdstudio -p --output-format stream-json "
                 "--verbose \"你的指令\"")
                 .arg(configPath_);
-        commandLabel_->setText(
-            QStringLiteral("兜底：若自动启动失败，可在终端运行\n%1")
-                .arg(fallbackCommand_));
+        commandLabel_->setText(QStringLiteral("兜底命令：\n%1").arg(fallbackCommand_));
+        commandLabel_->show();
     } else {
         fallbackCommand_.clear();
-        commandLabel_->setText(
-            QStringLiteral("启动后这里会显示可复制的兜底命令。"));
+        commandLabel_->clear();
+        commandLabel_->hide();
     }
     refreshAttachmentUi();
 }
@@ -971,6 +1039,16 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
     if (watched == promptEdit_ && event->type() == QEvent::KeyPress) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         const Qt::KeyboardModifiers modifiers = keyEvent->modifiers();
+        // Enter sends, Shift+Enter (and Cmd/Ctrl+Enter) inserts a newline. The
+        // box is multi-line, so without this it would never send at all.
+        const bool enterKey = keyEvent->key() == Qt::Key_Return ||
+                              keyEvent->key() == Qt::Key_Enter;
+        if (enterKey && !modifiers.testFlag(Qt::ShiftModifier) &&
+            !modifiers.testFlag(Qt::ControlModifier) &&
+            !modifiers.testFlag(Qt::MetaModifier)) {
+            startAgent();
+            return true;
+        }
         const bool pasteKey =
             keyEvent->key() == Qt::Key_V &&
             (modifiers.testFlag(Qt::ControlModifier) ||
@@ -988,7 +1066,7 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
             }
         }
     }
-    return QDialog::eventFilter(watched, event);
+    return QWidget::eventFilter(watched, event);
 }
 
 void AgentSessionDialog::chooseImageAttachments() {
@@ -1098,7 +1176,99 @@ Profile AgentSessionDialog::selectedProfile() const {
 }
 
 void AgentSessionDialog::updateRunModeUi() {
+    // Exactly one runtime's settings are visible at a time.
+    if (cliBox_) cliBox_->setVisible(!builtinMode());
     if (builtinBox_) builtinBox_->setVisible(builtinMode());
+}
+
+void AgentSessionDialog::reloadCliModelCatalog() {
+    if (!cliModelCombo_) return;
+
+    const AgentLauncher::CliModelCatalog catalog =
+        AgentLauncher::readCliModelCatalog();
+    cliDefaultModel_ = catalog.defaultModel;
+
+    // Preserve whatever the user had picked (item data, or free-form text) across
+    // a reload; the dialog rebuilds this list every time it is shown.
+    const QString previous = selectedCliModel();
+
+    {
+        const QSignalBlocker blocker(cliModelCombo_);
+        cliModelCombo_->clear();
+        const QString defaultLabel =
+            catalog.defaultModel.isEmpty()
+                ? QStringLiteral("CLI 默认（不传 --model）")
+                : QStringLiteral("CLI 默认 · %1").arg(catalog.defaultModel);
+        cliModelCombo_->addItem(defaultLabel, QString());
+
+        for (const AgentLauncher::CliModelOption& option : catalog.options) {
+            QString label = option.label;
+            if (option.model != option.label) {
+                label += QStringLiteral(" · %1").arg(option.model);
+            }
+            cliModelCombo_->addItem(label, option.model);
+        }
+
+        if (!previous.isEmpty()) {
+            const int index = cliModelCombo_->findData(previous);
+            if (index >= 0) {
+                cliModelCombo_->setCurrentIndex(index);
+            } else {
+                cliModelCombo_->setEditText(previous);
+            }
+        }
+    }
+
+    QString tip =
+        catalog.found
+            ? QStringLiteral("来自 %1。选「CLI 默认」不传 --model；也可手输模型 ID。")
+                  .arg(catalog.settingsPath)
+            : QStringLiteral("未找到 %1，可手输模型 ID。").arg(catalog.settingsPath);
+    if (!catalog.baseUrl.isEmpty()) {
+        tip += QStringLiteral("\n代理：%1").arg(catalog.baseUrl);
+    }
+    cliModelCombo_->setToolTip(tip);
+
+    updateCliModelLabel();
+}
+
+void AgentSessionDialog::updateCliModelLabel() {
+    if (!cliModelLabel_) return;
+
+    QString text;
+    if (!cliReportedModel_.isEmpty()) {
+        // What the last launch actually resolved to; that is the answer to
+        // "which model am I on right now".
+        text = cliReportedModel_;
+        const QString selected = selectedCliModel();
+        if (!selected.isEmpty() && selected != cliReportedModel_) {
+            text += QStringLiteral("（请求 %1）").arg(selected);
+        }
+    } else {
+        const QString selected = selectedCliModel();
+        if (!selected.isEmpty()) {
+            text = QStringLiteral("尚未启动（下一轮将请求 %1）").arg(selected);
+        } else if (!cliDefaultModel_.isEmpty()) {
+            text = QStringLiteral("%1（CLI 配置默认，尚未启动）")
+                       .arg(cliDefaultModel_);
+        } else {
+            text = QStringLiteral("尚未启动（CLI 未报告模型）");
+        }
+    }
+    cliModelLabel_->setText(text);
+}
+
+QString AgentSessionDialog::selectedCliModel() const {
+    if (!cliModelCombo_) return QString();
+    // An editable combo, so currentText() is the edit box, not always the item
+    // label. When the text matches the picked item, use its data: the "CLI 默认"
+    // entry stores an empty string and must not be sent as a model name.
+    const int index = cliModelCombo_->currentIndex();
+    if (index >= 0 && cliModelCombo_->currentText() == cliModelCombo_->itemText(index)) {
+        return cliModelCombo_->itemData(index).toString().trimmed();
+    }
+    // Free-form text (a full model ID) becomes `--model` as typed.
+    return cliModelCombo_->currentText().trimmed();
 }
 
 void AgentSessionDialog::handleAssistantText(const QString& text) {
@@ -1236,7 +1406,7 @@ void AgentSessionDialog::refreshReview() {
 
     QString summary;
     if (turnId.isEmpty()) {
-        summary = QStringLiteral("尚无轮次。启动 Agent 后，本轮的工具调用与节点变更会显示在这里。");
+        summary = QStringLiteral("尚无轮次。");
     } else {
         summary = QStringLiteral("轮次 %1 · 状态 %2 · 工具 %3 次（成功 %4 / 失败 %5）")
                       .arg(turnId.left(18), lastTurnStatus_)
@@ -1356,17 +1526,17 @@ void AgentSessionDialog::refreshReview() {
     } else if (reviewUndone_) {
         statusText = QStringLiteral("本轮已撤销。");
     } else if (live && !anyChanged) {
-        statusText = QStringLiteral("本轮进行中，尚未修改文档。");
+        statusText = QStringLiteral("进行中 · 暂无改动");
     } else if (live) {
-        statusText = QStringLiteral("本轮进行中，结束后可整轮撤销。");
+        statusText = QStringLiteral("进行中 · 结束后可撤销");
     } else if (!anyChanged) {
-        statusText = QStringLiteral("本轮没有修改文档，无可撤销内容。");
+        statusText = QStringLiteral("本轮无改动");
     } else if (!anyPending) {
-        statusText = QStringLiteral("本轮变更已全部撤销。");
+        statusText = QStringLiteral("已全部撤销");
     } else if (canUndo) {
-        statusText = QStringLiteral("本轮改动可整轮撤销。");
+        statusText = QStringLiteral("可整轮撤销");
     } else {
-        statusText = undoReason.isEmpty() ? QStringLiteral("本轮改动当前无法自动撤销。")
+        statusText = undoReason.isEmpty() ? QStringLiteral("当前无法自动撤销")
                                           : undoReason;
     }
     if (reviewStatus_) reviewStatus_->setText(statusText);

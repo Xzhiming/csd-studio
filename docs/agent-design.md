@@ -1419,6 +1419,65 @@ P3 进度（12-08）续八：API Key 安全存储——新增 `AgentKeyStore`，
 内存或 `ANTHROPIC_API_KEY` 中，不回退到明文配置文件。读取失败（无条目/钥匙串拒绝）
 时按原有环境变量路径工作。
 
+P3 进度（12-08）续九：会话面板可读性与 CLI 模型选择——指令框从单行 `QLineEdit`
+换成约四行的 `QPlainTextEdit`，宽度占满对话框、高度随窗口伸缩：回车发送本轮，
+Shift+回车（及 Cmd/Ctrl+回车）插入换行，附件粘贴仍走同一事件过滤器。发送按钮与输入区
+底部对齐，避免长指令只能看到一小截（当时仍是独立对话框，默认 1000×760；改为停靠面板
+后见续十一，尺寸由停靠窗与记忆布局决定）。
+CLI 模式新增「CLI 模型」可编辑下拉框：默认项不传 `--model`、完全沿用 `claude`
+自身配置，另提供 `opus` / `sonnet` / `haiku` 别名，也可直接输入完整模型 ID；
+选择结果在每次启动时通过新增的 `AgentLauncher::setModel()` 固定到该轮，
+`argumentsFor(configPath, prompt, model)` 在模型为空时不生成 `--model`，
+并始终把指令保持为最后一个位置参数。启动后读取 `system/init` 事件的 `model` 字段，
+显示在「本次模型」行、事件日志与对话页系统行，作为 CLI 实际解析到的模型；
+CLI 未上报时回退显示面板所选值，两者都为空则标注「CLI 默认（未报告）」。
+内置模式的模型仍由「模型」输入框控制，两种模式的设置区互斥显隐。
+`test_agent_launcher` 新增 `argumentsFor` 用例，覆盖不传、传别名、传空白三种情况
+（含「指令始终为最后一个参数」断言）。
+
+P3 进度（12-08）续十：CLI 模型清单来自 CLI 自身配置——代理场景下 CLI 的模型名是
+`codex/gpt-6.1-sol`、`auto/claude-opus-5-5[1m]` 这类 provider 前缀或路由组 ID，
+内置的 `opus`/`sonnet`/`haiku` 别名既列不全也不对应。新增
+`AgentLauncher::readCliModelCatalog()`：读取 `$CLAUDE_CONFIG_DIR/settings.json`
+（未设置时为 `~/.claude/settings.json`）的 `model`（CLI 配置默认）、
+`modelPicker.options`（用户自己的模型清单：label / model / description）与
+`env.ANTHROPIC_BASE_URL`（代理地址）；缺失或 JSON 损坏时返回 `found=false` 并给出
+查找路径，不抛异常。会话面板的「CLI 模型」下拉据此重建：首项固定为
+`CLI 默认 · <settings.json 的 model>`（itemData 为空，选中时不传 `--model`），
+其后按配置顺序列出各模型，标签过长由固定最小宽度与提示承载。面板每次显示时重新
+读取，用户已选的模型在刷新后保留（按 itemData 匹配，自由输入的 ID 用编辑框文本）；
+下拉提示里写明配置来源与代理地址。「本次模型」行在启动前显示 CLI 配置默认，启动后
+改为 `system/init` 回报的实际模型，若与请求值不同则附注「（请求 …）」。
+`test_agent_launcher` 新增配置解析用例，覆盖默认模型、代理地址、重复/空模型 ID、
+缺失文件与损坏 JSON。
+
+P3 进度（12-08）续十一：会话面板改为可停靠面板——`AgentSessionDialog` 从 `QDialog`
+改为普通 `QWidget`（类名保留），由 `MainWindow` 放进 `Dock_Agent` 停靠窗，默认在
+「属性」右侧水平分栏（`splitDockWidget`，属性 385 / Agent 520），因此可以像其他面板
+一样拖拽到任意停靠区、与「属性」合并成标签页、双击标题栏浮动成独立窗口随意移动，
+并随 `saveState` / `restoreState` 记忆位置（含浮动状态）。停靠窗在 `setupDockPanels`
+中随其他面板一起创建并默认隐藏，面板与桥接仍在首次使用时惰性构建：`视图` 菜单新增
+其 `toggleViewAction`，工具菜单入口改为「Agent 会话面板…」；显示停靠窗时若尚未启用
+Agent（`agent/enabled`）则直接隐藏，不会未经确认启动回环 MCP 服务。隐藏或关闭停靠窗
+通过 `MainWindow::eventFilter` 调用面板新增的 `endSession()`，结束轮次、回收 CLI 子
+进程与临时配置；`closeEvent` 与析构同样先结束会话再停桥接。窗口布局预设
+（`detachAllDocks`）刻意不包含 Agent 停靠窗，避免预设把用户摆放的位置重置或把隐藏的
+面板显出来。
+
+P3 进度（12-08）续十二：面板文案精简——顶部说明由四行压成一行「Agent 仅通过注册工具
+操作编辑器，无 Shell / 文件工具。」，运行方式差异、停靠/浮动方式与关闭即结束会话等
+细节移入其 tooltip；删除内置模式里与顶部重复的说明行。状态行统一为
+「<运行方式>运行中 / 就绪 / 异常 / 未启动 · <档位>」，「写入可整轮撤销」「token 仅本轮
+有效」移到状态行 tooltip。指令框预填改为「总结当前工程，不要修改任何内容。」，占位符
+改为「输入指令，回车发送，Shift+回车换行」；权限档位、运行方式、CLI 模型、API Key、
+记住密钥、用量、图片附件、撤销选中文档、发送与重试等 tooltip 均缩短为一句。Review
+状态文案改为「进行中 · 暂无改动 / 结束后可撤销」「本轮无改动」「已全部撤销」
+「可整轮撤销」等短语。兜底命令行在内置模式与未启动时直接隐藏，不再显示解释性占位
+文字；强制回滚的双重确认文案保持原样（涉及不可撤销的数据丢弃，不做精简）。
+面板底部「关闭」按钮改为关闭承载它的 `QDockWidget`（沿父链查找），而不是只隐藏自身
+widget 留下空停靠窗；关闭后由 `MainWindow::eventFilter` 结束会话，`视图` 菜单可重新
+打开。
+
 ---
 
 ## 16. 风险与开放问题
