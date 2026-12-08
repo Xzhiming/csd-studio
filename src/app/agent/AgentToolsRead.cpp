@@ -7,6 +7,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -489,7 +490,9 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
         registry.add(
             makeMeta(
                 QStringLiteral("get_resources"), QStringLiteral("枚举资源"),
-                QStringLiteral("Enumerate project resources under csdRoot and csbRoot."),
+                QStringLiteral("Enumerate project resources under csdRoot and csbRoot. "
+                               "Paths are relative to the resource root and can be passed "
+                               "to read_asset_image."),
                 {ToolEffect::ProjectRead}, QStringLiteral("asset"),
                 objectSchema(properties, QStringList())),
             [](const QJsonObject& arguments, const ToolContext& context) {
@@ -577,9 +580,16 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                             !relative.contains(query, Qt::CaseInsensitive)) {
                             continue;
                         }
+                        // Report paths relative to the resource root, not to `dir`:
+                        // callers must be able to feed them back into read_asset_image
+                        // without re-adding the directory prefix.
+                        const QString rooted =
+                            dir.isEmpty()
+                                ? relative
+                                : QDir::cleanPath(QDir(dir).filePath(relative));
                         QJsonObject entry;
                         entry.insert(QStringLiteral("path"),
-                                     QDir::fromNativeSeparators(relative));
+                                     QDir::fromNativeSeparators(rooted));
                         entry.insert(QStringLiteral("root"), directory.label);
                         entry.insert(QStringLiteral("kind"), kindForSuffix(suffix));
                         entry.insert(QStringLiteral("size"), info.size());
@@ -996,6 +1006,147 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 result.data.insert(QStringLiteral("devicePixelRatio"),
                                    image.devicePixelRatio());
                 result.data.insert(QStringLiteral("includeOverlay"), includeOverlay);
+                result.images.push_back({png, QStringLiteral("image/png")});
+                return result;
+            });
+    }
+
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("path"),
+            stringProp(QStringLiteral("Image path relative to the csd/res root, e.g. "
+                                      "\"images/design.png\" as returned by "
+                                      "get_resources.")));
+        properties.insert(
+            QStringLiteral("maxEdge"),
+            integerProp(256, 4096, 1600,
+                        QStringLiteral("Longest edge of the returned image in pixels. "
+                                       "Larger images are scaled down.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("read_asset_image"), QStringLiteral("查看资源图片"),
+                QStringLiteral("Read a project image (PNG/JPEG) and return it as an image "
+                               "so you can look at a design mock-up or sprite. Read-only."),
+                {ToolEffect::ProjectRead}, QStringLiteral("asset"),
+                objectSchema(properties, {QStringLiteral("path")})),
+            [](const QJsonObject& arguments, const ToolContext& context) {
+                const QString path =
+                    arguments.value(QStringLiteral("path")).toString().trimmed();
+                if (path.isEmpty()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("缺少 path。"));
+                }
+                AgentHost* host = context.host;
+                if (!host || host->projectRoot().isEmpty()) {
+                    return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                               QStringLiteral("无法确定工程根目录。"));
+                }
+                const core::WorkspacePaths paths(pathFromQString(host->projectRoot()));
+                const auto abs = paths.resolveAsset(path.toStdString());
+                if (abs.empty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("NOT_FOUND"),
+                        QStringLiteral("图片不存在：%1").arg(path),
+                        QStringLiteral("用 get_resources 查看工程内可用资源。"));
+                }
+                // resolveAsset also accepts absolute paths and `..` for editor file
+                // pickers; the agent surface stays inside the resource roots.
+                std::error_code ec;
+                const auto canonical = std::filesystem::weakly_canonical(abs, ec);
+                auto insideRoot = [&](const std::filesystem::path& root) {
+                    if (root.empty() || ec) return false;
+                    const auto canonicalRoot =
+                        std::filesystem::weakly_canonical(root, ec);
+                    if (ec) return false;
+                    const auto relative =
+                        std::filesystem::relative(canonical, canonicalRoot, ec);
+                    return !ec && !relative.empty() &&
+                           relative.generic_u8string().rfind("..", 0) != 0;
+                };
+                if (!insideRoot(paths.csdRoot()) && !insideRoot(paths.csbRoot())) {
+                    return ToolResult::failure(
+                        QStringLiteral("OUT_OF_SCOPE"),
+                        QStringLiteral("图片路径不在工程资源目录内：%1").arg(path));
+                }
+                const QString suffix =
+                    QFileInfo(pathToQString(canonical)).suffix().toLower();
+                if (suffix != QLatin1String("png") && suffix != QLatin1String("jpg") &&
+                    suffix != QLatin1String("jpeg")) {
+                    return ToolResult::failure(
+                        QStringLiteral("UNSUPPORTED"),
+                        QStringLiteral("只支持 PNG/JPEG 图片：%1").arg(path));
+                }
+
+                QImageReader reader(pathToQString(canonical));
+                reader.setAutoTransform(true);
+                const QSize originalSize = reader.size();
+                if (originalSize.isValid() &&
+                    std::max(originalSize.width(), originalSize.height()) > 16384) {
+                    // Refuse absurd dimensions instead of risking an OOM decode.
+                    return ToolResult::failure(
+                        QStringLiteral("UNSUPPORTED"),
+                        QStringLiteral("图片尺寸过大：%1×%2。")
+                            .arg(originalSize.width())
+                            .arg(originalSize.height()),
+                        QStringLiteral("请先缩小设计图后再读取。"));
+                }
+                const int maxEdge = std::clamp(
+                    arguments.value(QStringLiteral("maxEdge")).toInt(1600), 256, 4096);
+                if (originalSize.isValid() &&
+                    std::max(originalSize.width(), originalSize.height()) > 4096) {
+                    // Decode at a bounded size so a very large mock-up cannot
+                    // exhaust memory before it is downscaled.
+                    reader.setScaledSize(
+                        originalSize.scaled(QSize(4096, 4096), Qt::KeepAspectRatio));
+                }
+                const QImage image = reader.read();
+                if (image.isNull()) {
+                    return ToolResult::failure(
+                        QStringLiteral("UNSUPPORTED"),
+                        QStringLiteral("无法解码图片：%1").arg(path),
+                        reader.errorString());
+                }
+                const QSize sourceSize =
+                    originalSize.isValid() ? originalSize : image.size();
+                const int sourceEdge =
+                    std::max(sourceSize.width(), sourceSize.height());
+                const int imageEdge = std::max(image.width(), image.height());
+                int edge = std::min(maxEdge, sourceEdge);
+                QImage output;
+                QByteArray png;
+                constexpr int kMaxPngBytes = 4 * 1024 * 1024;
+                for (;;) {
+                    output = edge >= imageEdge
+                                 ? image
+                                 : image.scaled(edge, edge, Qt::KeepAspectRatio,
+                                                Qt::SmoothTransformation);
+                    png.clear();
+                    QBuffer buffer(&png);
+                    if (!buffer.open(QIODevice::WriteOnly) ||
+                        !output.save(&buffer, "PNG")) {
+                        return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                                   QStringLiteral("PNG 编码失败。"));
+                    }
+                    if (png.size() <= kMaxPngBytes || edge <= 400) break;
+                    edge = std::max(400, edge * 3 / 4);
+                }
+
+                const bool scaled = output.width() != sourceSize.width() ||
+                                    output.height() != sourceSize.height();
+                ToolResult result;
+                result.summary = QStringLiteral("已读取图片 %1（%2×%3%4）。")
+                                     .arg(path)
+                                     .arg(output.width())
+                                     .arg(output.height())
+                                     .arg(scaled ? QStringLiteral("，已缩放")
+                                                 : QString());
+                result.data.insert(QStringLiteral("path"), path);
+                result.data.insert(QStringLiteral("width"), output.width());
+                result.data.insert(QStringLiteral("height"), output.height());
+                result.data.insert(QStringLiteral("originalWidth"), sourceSize.width());
+                result.data.insert(QStringLiteral("originalHeight"), sourceSize.height());
+                result.data.insert(QStringLiteral("scaled"), scaled);
                 result.images.push_back({png, QStringLiteral("image/png")});
                 return result;
             });

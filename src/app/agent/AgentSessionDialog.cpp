@@ -25,6 +25,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QTabWidget>
 #include <QTime>
@@ -206,6 +207,16 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
                            static_cast<int>(Profile::Edit));
     profileCombo_->setToolTip(QStringLiteral(
         "只读：仅读取工具。可编辑：额外开放写入，全部进撤销栈，可在 Review 页整轮撤销。"));
+    {
+        // Remember the last explicit choice: every launch used to reset to
+        // read, so a user who switched to edit had to switch again after each
+        // restart (and then wondered why the agent could not modify anything).
+        const int saved = static_cast<int>(profileFromName(
+            QSettings().value(QStringLiteral("agent/profile")).toString(),
+            Profile::Read));
+        const int savedIndex = profileCombo_->findData(saved);
+        if (savedIndex >= 0) profileCombo_->setCurrentIndex(savedIndex);
+    }
     runModeCombo_ = new QComboBox(this);
     runModeCombo_->addItem(QStringLiteral("Claude Code CLI（默认）"),
                            QStringLiteral("cli"));
@@ -516,18 +527,20 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             &AgentSessionDialog::onReviewItemActivated);
     connect(reviewTree_, &QTreeWidget::itemSelectionChanged, this,
             &AgentSessionDialog::updateUndoDocumentButton);
-    // The profile is baked into the turn token, so switching it starts a fresh turn.
+    // The profile is baked into the turn token. Switching it rotates the token
+    // for the next turn but keeps the conversation: the profile applies per
+    // turn, not per session (design 5.3), so the agent does not lose everything
+    // it already read just because the user opened up write tools.
     connect(profileCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
+                QSettings().setValue(QStringLiteral("agent/profile"),
+                                     profileName(selectedProfile()));
                 if (!bridge_ || !bridge_->isRunning() || turnId_.isEmpty()) return;
                 if (agentRunning()) return;
-                // A different profile is a different tool surface; do not carry
-                // the old conversation (and its tool expectations) into it.
-                cliResumeSessionId_.clear();
-                if (launcher_) launcher_->setResumeSessionId(QString());
-                // The old conversation no longer matches this tool surface.
-                persistConversationMeta();
                 prepareTurn();
+                // Record the new profile for the next app start; the CLI session
+                // id stays so the restored conversation can continue.
+                persistConversationMeta();
                 updateUi();
             });
     connect(runModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1872,7 +1885,8 @@ void AgentSessionDialog::persistConversationMeta() {
     meta.insert(QStringLiteral("runMode"),
                 builtin ? QStringLiteral("builtin") : QStringLiteral("cli"));
     // Empty means "the next app start must not continue this conversation"
-    // (failed / canceled turn, profile switch, or explicit end).
+    // (failed / canceled turn, or explicit end). A profile switch keeps the
+    // session: the new profile only affects the next turn's token.
     meta.insert(QStringLiteral("cliSessionId"),
                 builtin ? QString() : cliResumeSessionId_);
     const QString model =

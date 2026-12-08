@@ -272,3 +272,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   transcript 与新的 session id 写入新审计目录。显式「重新开始 / 结束会话」删除
   meta，隐藏面板 / 退出应用保留。测试补 meta 往返、项目隔离、内置会话阻断回退、
   删除；真实面板探针验证恢复、`--resume` 旧 id、新 id 落盘与结束清除。
+- 12-08 续四十五（P3 设计图读取与档位记忆）：新增只读工具 `read_asset_image`，
+  支持 PNG/JPEG，按 `maxEdge` 缩放（默认 1600，超 4 MB 继续降档，解码先限制到
+  4096），返回 MCP image content，CLI 模式下也能查看设计稿；路径规范化后必须位于
+  csd/res 根内。`get_resources` 的路径改为相对资源根，可直接回传给读图工具。
+  权限档位记入 `QSettings`，重启后保留；切档位保留同一 CLI 会话（档位按轮生效），
+  不再为了开写权限丢掉上下文。`csd-design-to-ui` Skill 升 revision 2，前置检查
+  写明读图与写权限步骤；manifest revision 3。`test_agent_bridge` 覆盖 20 个只读
+  工具、缩放/图像内容、根外路径、非图片、缺失与根相对资源路径。

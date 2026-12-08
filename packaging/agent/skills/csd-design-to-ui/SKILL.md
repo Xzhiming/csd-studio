@@ -1,18 +1,23 @@
 ---
 name: csd-design-to-ui
 description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
-revision: 1
+revision: 2
 ---
 
 # 适用场景
 
-用户附了设计图 / 效果图，要求「照着做 / 还原 / 搭建」界面时。只适用于本轮实际附带的图片；
-没有附图时不要凭空发挥，先请用户提供图片或给出的文字规格。
+用户附了设计图 / 效果图，或给出工程内设计图文件名，要求「照着做 / 还原 / 搭建」界面时。
+只适用于本轮实际提供的图片；既没有图片也没有文字规格时不要凭空发挥，先请用户提供。
 
 # 前置检查
 
-- 先看附图：用一两句话描述你看到的结构（容器 / 文本 / 按钮 / 图标、层级与相对位置），
-  再动手。看不清的元素按「无法确认」处理，不猜。
+- 先看图：内置 Agent 的附图可以直接看；CLI 模式下用户给出文件名时，先用
+  `get_resources`（`kind=image`）定位，再用 `read_asset_image` 打开查看。用一两句话
+  描述你看到的结构（容器 / 文本 / 按钮 / 图标、层级与相对位置），再动手。看不清的
+  元素按「无法确认」处理，不猜；没有读图工具或读图失败时，明确告诉用户本轮看不到图。
+- 确认写权限：工具列表里没有 `create_node` / `set_node_transform` 等写工具时，说明
+  当前是只读档位；请用户把面板「权限档位」切到「可编辑（edit）」后再继续。只读档位
+  下不要声称已完成修改。
 - `get_documents` + `get_editor_state`：确认目标文档与 revision；用户指定了其他文档时用
   `open_document` 切换，不要写入其他文档。
 - `get_preview_state`：记录当前预览设备与设计分辨率。附图比例与设备差异较大时按附图比例

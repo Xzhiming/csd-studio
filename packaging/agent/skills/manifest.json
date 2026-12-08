@@ -1,5 +1,5 @@
 {
-  "revision": 2,
+  "revision": 3,
   "skills": [
     {
       "name": "csd-ui-composition",
@@ -98,8 +98,8 @@
     },
     {
       "name": "csd-design-to-ui",
-      "revision": 1,
-      "sha256": "e94431af24f72a71de3488aaf4494d6623a49da9abdad2a2b2d6d7b108298e4a",
+      "revision": 2,
+      "sha256": "2e68bd90132380c53b2d4b9f61b156b5402e2a3ceb77e82044f642a263acf75f",
       "description": "Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy and properties, then verify with a viewport capture.",
       "tools": [
         "read_skill",
@@ -108,6 +108,7 @@
         "open_document",
         "get_preview_state",
         "get_resources",
+        "read_asset_image",
         "get_atlas_frames",
         "get_hierarchy",
         "get_node",

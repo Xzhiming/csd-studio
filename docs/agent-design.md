@@ -1570,6 +1570,19 @@ session id 写进 meta。显式「重新开始 / 结束会话」删除 meta（�
 新建内置会话阻断回退与删除；真实面板探针验证恢复 transcript、发送时带
 `--resume <旧 id>`、新 session id 落盘，以及「结束会话」后不再可续。
 
+P3 进度（12-08）续二十：设计图读取与档位记忆——新增只读工具
+`read_asset_image`（PNG/JPEG），把工程内图片作为 MCP image content 返回，CLI 模式
+也能「看」设计稿；超过 `maxEdge`（默认 1600）按比例缩放，编码超过 4 MB 继续降档，
+超大图解码时先限制到 4096 内，路径经规范化后必须落在 csd/res 根内。
+`get_resources` 的 `path` 改为统一相对资源根（此前带 `dir` 时省略了目录前缀），
+结果可直接回传给 `read_asset_image`。权限档位写入 `QSettings`（`agent/profile`），
+重启后保留上次选择；切档位不再清空 CLI resume id——按设计 5.3 档位只对下一轮生效，
+保留同一会话，避免用户为了开写权限而丢掉 Agent 已读到的上下文。
+`csd-design-to-ui` Skill 升到 revision 2：前置检查加入「get_resources 定位 →
+read_asset_image 看图」和「工具列表没有写工具时先请用户切到可编辑」，manifest
+revision 3 增补 `read_asset_image`。`test_agent_bridge` 断言 20 个只读工具、
+图片缩放/图像内容/根外路径/非图片后缀/缺失文件与 `get_resources` 根相对路径。
+
 ---
 
 ## 16. 风险与开放问题

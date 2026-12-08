@@ -518,11 +518,22 @@ int main(int argc, char** argv) {
     const QString csdPath = csdRoot + QStringLiteral("/ui/Test.csd");
     writeFile(csdPath, QByteArray(kCsdFixture));
     writeFile(csdRoot + QStringLiteral("/images/bg.png"), QByteArray("not-a-real-png"));
+    {
+        // A decodable image for read_asset_image (9:6 so scaling is easy to assert).
+        QImage design(900, 600, QImage::Format_ARGB32);
+        design.fill(Qt::blue);
+        assert(design.save(csdRoot + QStringLiteral("/images/design.png"), "PNG"));
+    }
 
     // Symlinks that point outside the project roots must not be enumerable.
     const QString outsideDir = root + QStringLiteral("/outside");
     assert(QDir().mkpath(outsideDir));
     writeFile(outsideDir + QStringLiteral("/secret.csd"), QByteArray(kCsdFixture));
+    {
+        QImage outside(40, 40, QImage::Format_ARGB32);
+        outside.fill(Qt::red);
+        assert(outside.save(outsideDir + QStringLiteral("/secret.png"), "PNG"));
+    }
     writeFile(outsideDir + QStringLiteral("/evil.plist"),
               QByteArray(R"(<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>frames</key><dict/></dict></plist>)"));
@@ -711,7 +722,7 @@ int main(int argc, char** argv) {
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
 
-        // P0 acceptance: exactly the 19 read tools, nothing that writes or
+        // P0 acceptance: exactly the 20 read tools, nothing that writes or
         // reaches the shell/filesystem.
         const QSet<QString> expected = {
             QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
@@ -722,6 +733,7 @@ int main(int argc, char** argv) {
             QStringLiteral("get_atlas_frames"), QStringLiteral("get_timeline"),
             QStringLiteral("run_lint"),         QStringLiteral("get_preview_state"),
             QStringLiteral("get_layout_bounds"), QStringLiteral("capture_viewport"),
+            QStringLiteral("read_asset_image"),
             QStringLiteral("verify_workspace_resources"),
             QStringLiteral("list_skills"),      QStringLiteral("read_skill")};
         assert(names == expected);
@@ -1381,6 +1393,82 @@ int main(int argc, char** argv) {
                    .value(QStringLiteral("ok"))
                    .toBool());
         assert(host.lastCaptureIncludeOverlay);
+    }
+
+    // read_asset_image: a design mock-up becomes MCP image content, is scaled to
+    // maxEdge, and get_resources paths can be fed straight back in.
+    {
+        const QJsonObject resources = callTool(
+            port, turn.token.toLatin1(), sessionId,
+            QStringLiteral("get_resources"),
+            QJsonObject{{QStringLiteral("kind"), QStringLiteral("image")},
+                        {QStringLiteral("dir"), QStringLiteral("images")}})
+            .value(QStringLiteral("structuredContent")).toObject();
+        assert(resources.value(QStringLiteral("ok")).toBool());
+        bool sawRootedPath = false;
+        for (const QJsonValue& value : resources.value(QStringLiteral("data"))
+                                           .toObject()
+                                           .value(QStringLiteral("resources"))
+                                           .toArray()) {
+            if (value.toObject().value(QStringLiteral("path")).toString() ==
+                QStringLiteral("images/design.png")) {
+                sawRootedPath = true;
+            }
+        }
+        assert(sawRootedPath);
+
+        const QJsonObject result =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("read_asset_image"),
+                     QJsonObject{{QStringLiteral("path"),
+                                  QStringLiteral("images/design.png")},
+                                 {QStringLiteral("maxEdge"), 300}});
+        const QJsonObject structured =
+            result.value(QStringLiteral("structuredContent")).toObject();
+        assert(structured.value(QStringLiteral("ok")).toBool());
+        const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+        assert(data.value(QStringLiteral("width")).toInt() == 300);
+        assert(data.value(QStringLiteral("height")).toInt() == 200);
+        assert(data.value(QStringLiteral("originalWidth")).toInt() == 900);
+        assert(data.value(QStringLiteral("scaled")).toBool());
+        bool foundDesignImage = false;
+        for (const QJsonValue& value : result.value(QStringLiteral("content")).toArray()) {
+            const QJsonObject item = value.toObject();
+            if (item.value(QStringLiteral("type")).toString() !=
+                QStringLiteral("image")) {
+                continue;
+            }
+            foundDesignImage = true;
+            assert(item.value(QStringLiteral("mimeType")).toString() ==
+                   QStringLiteral("image/png"));
+            QImage decoded;
+            assert(decoded.loadFromData(
+                QByteArray::fromBase64(
+                    item.value(QStringLiteral("data")).toString().toLatin1()),
+                "PNG"));
+            assert(decoded.width() == 300 && decoded.height() == 200);
+        }
+        assert(foundDesignImage);
+
+        auto errorCode = [&](const QJsonObject& arguments) {
+            return callTool(port, turn.token.toLatin1(), sessionId,
+                            QStringLiteral("read_asset_image"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject()
+                .value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+        assert(errorCode({{QStringLiteral("path"), QStringLiteral("ui/Test.csd")}}) ==
+               QStringLiteral("UNSUPPORTED"));
+        assert(errorCode({{QStringLiteral("path"),
+                           QStringLiteral("../outside/secret.png")}}) ==
+               QStringLiteral("OUT_OF_SCOPE"));
+        assert(errorCode({{QStringLiteral("path"),
+                           QStringLiteral("images/missing.png")}}) ==
+               QStringLiteral("NOT_FOUND"));
+        assert(errorCode(QJsonObject()) == QStringLiteral("INVALID_ARGS"));
     }
 
     // Live context mirrors the active document.
