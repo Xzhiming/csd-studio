@@ -347,12 +347,16 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     auto* copyButton = new QPushButton(QStringLiteral("复制兜底命令"), this);
     launchButton_ = new QPushButton(QStringLiteral("启动 Agent"), this);
     cancelButton_ = new QPushButton(QStringLiteral("取消"), this);
+    retryButton_ = new QPushButton(QStringLiteral("重试本轮"), this);
+    retryButton_->setToolTip(
+        QStringLiteral("重新发送上一次失败的本轮指令与附件，使用新的轮次。"));
     restartButton_ = new QPushButton(QStringLiteral("重新开始"), this);
     stopButton_ = new QPushButton(QStringLiteral("结束会话"), this);
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
     buttons->addWidget(copyButton);
     buttons->addWidget(launchButton_);
     buttons->addWidget(cancelButton_);
+    buttons->addWidget(retryButton_);
     buttons->addWidget(restartButton_);
     buttons->addStretch(1);
     buttons->addWidget(stopButton_);
@@ -365,6 +369,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             &AgentSessionDialog::copyFallbackCommand);
     connect(launchButton_, &QPushButton::clicked, this, &AgentSessionDialog::startAgent);
     connect(cancelButton_, &QPushButton::clicked, this, &AgentSessionDialog::cancelAgent);
+    connect(retryButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::retryLastTurn);
     connect(restartButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::restartAgent);
     connect(stopButton_, &QPushButton::clicked, this, &AgentSessionDialog::stopSession);
@@ -684,6 +690,12 @@ void AgentSessionDialog::startAgent() {
                       .arg(static_cast<int>(promptImages_.size())));
     }
 
+    // Remember exactly what this turn sent so "重试本轮" can replay it after a
+    // failure, even if the user has edited the prompt since.
+    lastPrompt_ = prompt;
+    lastPromptImages_ = promptImages_;
+    retryAvailable_ = false;
+
     if (conversationView_) {
         QString shown = prompt;
         if (builtin && !promptImages_.isEmpty()) {
@@ -704,6 +716,7 @@ void AgentSessionDialog::startAgent() {
                                              promptImages_, &error);
         turnConsumed_ = true;
         if (!started) {
+            retryAvailable_ = true;
             reportAgentError(error.isEmpty() ? QStringLiteral("内置 Agent 启动失败。")
                                              : error);
         } else if (!promptImages_.isEmpty()) {
@@ -726,6 +739,7 @@ void AgentSessionDialog::startAgent() {
     const bool started = launcher_->start(configPath_, prompt, &error);
     turnConsumed_ = true;
     if (!started) {
+        retryAvailable_ = true;
         // Launcher-emitted failures already populated lastError_ and the log.
         if (lastError_.isEmpty() && !error.isEmpty()) {
             reportAgentError(error);
@@ -765,6 +779,29 @@ void AgentSessionDialog::cancelAgent() {
     updateUi();
 }
 
+void AgentSessionDialog::retryLastTurn() {
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 仍在运行，无法重试。").arg(timestamp()));
+        return;
+    }
+    if (lastPrompt_.isEmpty() && lastPromptImages_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 还没有可重试的指令。").arg(timestamp()));
+        return;
+    }
+    // Restore the failed request so the panel shows exactly what is resent.
+    // The retry is a new turn: prepareTurn() rotates the token on start.
+    if (promptEdit_->text().trimmed() != lastPrompt_) {
+        appendLog(QStringLiteral("[%1] 重试使用上一次失败轮次的指令，"
+                                 "指令框内容已恢复。")
+                      .arg(timestamp()));
+    }
+    promptEdit_->setText(lastPrompt_);
+    promptImages_ = lastPromptImages_;
+    refreshAttachmentUi();
+    appendLog(QStringLiteral("[%1] 重试本轮：重新发送上一次失败的指令。").arg(timestamp()));
+    startAgent();
+}
+
 void AgentSessionDialog::refreshContext() {
     if (!contextView_ || !bridge_ || !bridge_->host() || turnId_.isEmpty()) return;
     const QJsonObject context =
@@ -788,6 +825,9 @@ void AgentSessionDialog::stopSession() {
     // Un-sent attachments belonged to the session that just ended.
     promptImages_.clear();
     refreshAttachmentUi();
+    lastPrompt_.clear();
+    lastPromptImages_.clear();
+    retryAvailable_ = false;
     if (!bridge_) return;
 
     if (contextTimer_) contextTimer_->stop();
@@ -852,6 +892,8 @@ void AgentSessionDialog::updateUi() {
     // usable after 结束会话; otherwise the open panel has no way forward.
     launchButton_->setEnabled(!running);
     cancelButton_->setEnabled(running);
+    // Retry only exists after a failed turn and never while one is running.
+    retryButton_->setEnabled(retryAvailable_ && !running);
     // Restart stays available while a turn runs: it cancels the current process
     // and relaunches with the prompt in the edit box.
     restartButton_->setEnabled(sessionReady);
@@ -1064,6 +1106,9 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     }
     lastTurnStatus_ = ok ? QStringLiteral("成功") : QStringLiteral("失败");
     lastTurnDurationMs_ = durationMs;
+    // A failed turn keeps its request available for an explicit "重试本轮";
+    // success clears it so the button cannot replay an old turn by accident.
+    retryAvailable_ = !ok;
     if (conversationView_) {
         conversationView_->addSystemLine(
             QStringLiteral("本轮结束 · %1%2")

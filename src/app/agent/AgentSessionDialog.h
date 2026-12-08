@@ -57,6 +57,9 @@ private:
     void startAgent();
     void cancelAgent();
     void restartAgent();
+    // Replays the last started turn after it failed: restores its prompt and
+    // attachments (design doc 12.1 "retry once" instead of auto-retrying).
+    void retryLastTurn();
     void updateUi();
     void updateRunModeUi();
     void refreshContext();
@@ -114,6 +117,10 @@ private:
     QString fallbackCommand_;
     QString lastError_;
     QString reviewTurnId_;
+    // Snapshot of the last started turn, used by "重试本轮" after a failure.
+    QString lastPrompt_;
+    QVector<BuiltinAgent::PromptImage> lastPromptImages_;
+    bool retryAvailable_ = false;
     QString lastTurnStatus_ = QStringLiteral("尚未运行");
     qint64 lastTurnDurationMs_ = -1;
     bool reviewUndone_ = false;
@@ -152,6 +159,7 @@ private:
     QTreeWidget* activityTree_ = nullptr;
     QPushButton* launchButton_ = nullptr;
     QPushButton* cancelButton_ = nullptr;
+    QPushButton* retryButton_ = nullptr;
     QPushButton* restartButton_ = nullptr;
     QPushButton* stopButton_ = nullptr;
 };
