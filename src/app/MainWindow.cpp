@@ -1477,7 +1477,12 @@ bool MainWindow::closeDocumentTab(int index) {
         }
     }
 
-    workspace_->takeAt(index);
+    // Keep the removed document alive until the views have switched away.
+    // Removing the tab emits currentChanged immediately, and the timeline's
+    // setDocument() still reads the previous document while stopping playback;
+    // destroying it first (`workspace_->takeAt(index);` as a statement) leaves
+    // that pointer dangling and crashes in Debug on close.
+    std::unique_ptr<EditorDocument> closed = workspace_->takeAt(index);
     docTabBar_->removeTab(index);
     workspace_->setActiveIndex(docTabBar_->currentIndex());
     syncAllViewsForActiveDocument(true, true);

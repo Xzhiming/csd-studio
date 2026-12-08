@@ -437,6 +437,12 @@ void TimelinePanel::setDocument(EditorDocument* doc) {
         if (previewActive_) emit previewFrameRequested(currentFrame());
         return;
     }
+    // The previous document may already be gone: closing a tab removes it from
+    // the workspace before the views are asked to switch. stopPlayback() ->
+    // updateControls() -> animation() dereferences doc_, so detach first instead
+    // of reading a document the caller may have destroyed. refresh() below
+    // installs the new document.
+    doc_ = nullptr;
     stopPlayback();
     const bool wasPreviewing = previewActive_;
     previewActive_ = false;
