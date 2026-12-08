@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QScrollBar>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace csdstudio::app::agent {
@@ -219,38 +220,63 @@ void AgentConversationView::addToolCall(const QString& callId,
 
     auto* header = new QHBoxLayout();
     header->setSpacing(6);
-    auto* nameLabel = new QLabel(shortToolName(toolName), frame);
-    nameLabel->setStyleSheet(
-        QStringLiteral("QLabel { color: #c9d4e6; font-weight: 600; "
-                       "border: none; background: transparent; }"));
+    const QString shownName = shortToolName(toolName);
+    // The whole card body (arguments + result preview) is analysis detail the
+    // user usually does not want to read. Keep it collapsed by default and let
+    // the header row toggle it.
+    auto* toggle = new QToolButton(frame);
+    toggle->setObjectName(QStringLiteral("toolToggle"));
+    toggle->setCheckable(true);
+    toggle->setChecked(false);
+    toggle->setCursor(Qt::PointingHandCursor);
+    toggle->setText(QStringLiteral("▸ ") + shownName);
+    toggle->setStyleSheet(
+        QStringLiteral("QToolButton { color: #c9d4e6; font-weight: 600; "
+                       "border: none; background: transparent; padding: 0; } "
+                       "QToolButton:hover { color: #e6edf7; }"));
     auto* statusLabel = new QLabel(QStringLiteral("运行中…"), frame);
     statusLabel->setStyleSheet(
         QStringLiteral("QLabel { color: #d7a84a; border: none; "
                        "background: transparent; }"));
-    header->addWidget(nameLabel);
+    header->addWidget(toggle);
     header->addStretch(1);
     header->addWidget(statusLabel);
     frameLayout->addLayout(header);
 
+    auto* details = new QWidget(frame);
+    details->setObjectName(QStringLiteral("toolDetails"));
+    auto* detailsLayout = new QVBoxLayout(details);
+    detailsLayout->setContentsMargins(14, 2, 0, 0);
+    detailsLayout->setSpacing(2);
+
     const QString inputText = compactInput(input);
     if (!inputText.isEmpty()) {
-        auto* inputLabel = new QLabel(inputText, frame);
+        auto* inputLabel = new QLabel(inputText, details);
         inputLabel->setWordWrap(true);
         inputLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         inputLabel->setStyleSheet(
             QStringLiteral("QLabel { color: #9aa2b0; font-family: Menlo, monospace; "
                            "font-size: 11px; border: none; background: transparent; }"));
-        frameLayout->addWidget(inputLabel);
+        detailsLayout->addWidget(inputLabel);
     }
 
-    auto* summaryLabel = new QLabel(frame);
+    auto* summaryLabel = new QLabel(details);
     summaryLabel->setWordWrap(true);
     summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     summaryLabel->setStyleSheet(
         QStringLiteral("QLabel { color: #9aa2b0; border: none; "
                        "background: transparent; }"));
     summaryLabel->hide();
-    frameLayout->addWidget(summaryLabel);
+    detailsLayout->addWidget(summaryLabel);
+
+    frameLayout->addWidget(details);
+    details->hide();
+    connect(toggle, &QToolButton::toggled, frame,
+            [toggle, details, shownName](bool open) {
+                toggle->setText((open ? QStringLiteral("▾ ") : QStringLiteral("▸ ")) +
+                                shownName);
+                details->setVisible(open);
+            });
 
     insertWidget(frame);
 

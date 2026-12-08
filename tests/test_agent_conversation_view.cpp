@@ -5,10 +5,12 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QFrame>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <cstdio>
 
 #include "app/agent/AgentConversationView.h"
@@ -139,6 +141,45 @@ int main(int argc, char* argv[]) {
     view.finishAssistantText(QStringLiteral("纯文本"));
     check(view.assistantBubbleCount() == 1,
           "final text still shows when all deltas were whitespace");
+
+    // --- Collapsible tool cards -------------------------------------------
+    // The arguments/result payload is analysis detail: it must stay collapsed
+    // until the user clicks the card header.
+    view.clearConversation();
+    view.addToolCall(QStringLiteral("call_fold"),
+                     QStringLiteral("mcp__csdstudio__get_resources"),
+                     QJsonObject{{QStringLiteral("kind"), QStringLiteral("csd")}});
+    view.finishToolCall(QStringLiteral("call_fold"), /*ok=*/true,
+                        QStringLiteral("列出 1 个资源。"), 5);
+    QFrame* foldFrame = nullptr;
+    for (QFrame* frame : view.findChildren<QFrame*>()) {
+        // Layout activation happens on the next event-loop turn, so a freshly
+        // inserted card is still "hidden" here; identify it by its toggle and
+        // take the newest match (old cards wait for deleteLater()).
+        if (frame->findChild<QToolButton*>(QStringLiteral("toolToggle"))) {
+            foldFrame = frame;
+        }
+    }
+    check(foldFrame != nullptr, "tool card frame is present");
+    auto* details =
+        foldFrame ? foldFrame->findChild<QWidget*>(QStringLiteral("toolDetails"))
+                  : nullptr;
+    auto* toggle =
+        foldFrame ? foldFrame->findChild<QToolButton*>(QStringLiteral("toolToggle"))
+                  : nullptr;
+    check(details != nullptr && toggle != nullptr,
+          "tool card has a disclosure toggle and details area");
+    check(details && !details->isVisibleTo(foldFrame),
+          "tool details start collapsed");
+    check(toggle && !toggle->isChecked(), "disclosure toggle starts collapsed");
+    if (toggle) toggle->click();
+    check(details && details->isVisibleTo(foldFrame),
+          "clicking the toggle expands details");
+    check(toggle && toggle->isChecked(), "toggle reports expanded");
+    if (toggle) toggle->click();
+    check(details && !details->isVisibleTo(foldFrame),
+          "clicking again collapses details");
+    check(toggle && !toggle->isChecked(), "toggle reports collapsed again");
 
     // --- Persistence round-trip -------------------------------------------
     QTemporaryDir dir;

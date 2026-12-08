@@ -280,3 +280,8 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   不再为了开写权限丢掉上下文。`csd-design-to-ui` Skill 升 revision 2，前置检查
   写明读图与写权限步骤；manifest revision 3。`test_agent_bridge` 覆盖 20 个只读
   工具、缩放/图像内容、根外路径、非图片、缺失与根相对资源路径。
+- 12-08 续四十六（P3 工具卡折叠）：工具卡头部改为可点的 `QToolButton`
+  （`▸ 工具名` / `▾ 工具名`），参数与结果预览放进默认隐藏的 `toolDetails`
+  容器，展开后缩进一级；运行中 / OK · ms / 失败状态始终留在头部。实时与回放
+  卡片都默认折叠，不保存展开状态。`test_agent_conversation_view` 覆盖默认折叠、
+  点击展开、再次收起与开关状态。
