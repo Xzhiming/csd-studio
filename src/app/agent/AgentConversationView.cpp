@@ -1,11 +1,15 @@
 #include "app/agent/AgentConversationView.h"
 
+#include <QAction>
+#include <QClipboard>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -15,6 +19,72 @@ namespace csdstudio::app::agent {
 namespace {
 
 constexpr int kMaxSummaryChars = 240;
+// Raw markdown is kept on the bubble so "复制全文" copies what the model wrote,
+// not the rendered HTML (and not the truncated preview).
+constexpr char kMarkdownTextProperty[] = "markdownText";
+
+// Chat models put one fact per line ("错误：…\n位置：…\n建议：…"). CommonMark
+// turns those single newlines into spaces, which would run the lines together in
+// the bubble. Append a hard-break marker (two spaces) to soft breaks outside
+// fenced code and tables so the model's line structure survives.
+QString hardenSoftBreaks(const QString& markdown) {
+    const QStringList lines = markdown.split(QLatin1Char('\n'));
+    QString out;
+    out.reserve(markdown.size() + lines.size() * 2);
+    bool inFence = false;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString& line = lines.at(i);
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QLatin1String("```")) ||
+            trimmed.startsWith(QLatin1String("~~~"))) {
+            inFence = !inFence;
+            out += line;
+        } else if (!inFence && i + 1 < lines.size() && !trimmed.isEmpty() &&
+                   !lines.at(i + 1).trimmed().isEmpty() &&
+                   !line.contains(QLatin1Char('|')) &&
+                   !lines.at(i + 1).contains(QLatin1Char('|')) &&
+                   !line.startsWith(QLatin1String("    ")) &&
+                   !lines.at(i + 1).startsWith(QLatin1String("    ")) &&
+                   !line.endsWith(QLatin1String("  ")) &&
+                   !line.endsWith(QLatin1Char('\\'))) {
+            out += line + QLatin1String("  ");
+        } else {
+            out += line;
+        }
+        if (i + 1 < lines.size()) out += QLatin1Char('\n');
+    }
+    return out;
+}
+
+// Both agent runtimes emit Markdown (headings, lists, bold, fenced code,
+// tables). Rendering it keeps the transcript readable instead of showing the
+// `**` and ``` markers verbatim. Qt's GitHub dialect covers what models emit.
+QString markdownToRichText(const QString& markdown, const QFont& baseFont) {
+    QTextDocument document;
+    document.setDocumentMargin(0);
+    // Without this the document falls back to "Sans Serif" at 9pt, ignoring the
+    // app font (and logging a missing-font warning on macOS).
+    document.setDefaultFont(baseFont);
+    document.setMarkdown(hardenSoftBreaks(markdown),
+                         QTextDocument::MarkdownDialectGitHub);
+    QString html = document.toHtml();
+    // QLabel does not feed its stylesheet colour into rich text, so without an
+    // explicit body colour the message renders nearly black on the dark bubble.
+    const QString bodyTag = QStringLiteral("<body style=\"");
+    if (html.contains(bodyTag)) {
+        html.replace(bodyTag, bodyTag + QStringLiteral(" color:#dfe2e8;"));
+    } else {
+        html.replace(QStringLiteral("<body>"),
+                     QStringLiteral("<body style=\"color:#dfe2e8;\">"));
+    }
+    return html;
+}
+
+void setAssistantBubbleText(QLabel* label, const QString& markdown) {
+    label->setProperty(kMarkdownTextProperty, markdown);
+    label->setTextFormat(Qt::RichText);
+    label->setText(markdownToRichText(markdown, label->font()));
+}
 
 QString shortToolName(const QString& name) {
     const QString prefix = QStringLiteral("mcp__csdstudio__");
@@ -38,13 +108,21 @@ QString compactInput(const QJsonObject& input) {
 }
 
 QLabel* makeBubble(QWidget* parent, const QString& text, const QString& role) {
-    auto* label = new QLabel(text, parent);
+    auto* label = new QLabel(parent);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    const bool userRole = role == QStringLiteral("user");
+    if (!userRole) {
+        setAssistantBubbleText(label, text);
+    } else {
+        // What the user typed is literal: do not turn `*` or `_` into markup.
+        label->setTextFormat(Qt::PlainText);
+        label->setText(text);
+    }
 
     QString background;
     QString border;
-    if (role == QStringLiteral("user")) {
+    if (userRole) {
         background = QStringLiteral("#2b5494");
         border = QStringLiteral("#3d6cb9");
     } else {
@@ -57,6 +135,15 @@ QLabel* makeBubble(QWidget* parent, const QString& text, const QString& role) {
         QStringLiteral("QLabel { background: %1; border: 1px solid %2; "
                        "border-radius: 6px; color: #dfe2e8; padding: 5px 8px; }")
             .arg(background, border));
+    if (!userRole) {
+        auto* copy = new QAction(QStringLiteral("复制全文"), label);
+        label->addAction(copy);
+        label->setContextMenuPolicy(Qt::ActionsContextMenu);
+        QObject::connect(copy, &QAction::triggered, label, [label]() {
+            QGuiApplication::clipboard()->setText(
+                label->property(kMarkdownTextProperty).toString());
+        });
+    }
     return label;
 }
 
@@ -214,7 +301,10 @@ void AgentConversationView::appendAssistantDelta(const QString& delta) {
         return;
     }
 
-    streamLabel_->setText(streamText_);
+    // Re-render the whole bubble each delta: partial Markdown (an unclosed
+    // fence, a half-typed list) still reads correctly, and the final
+    // finishAssistantText pass replaces it with the authoritative text.
+    setAssistantBubbleText(streamLabel_, streamText_);
     if (streamEntryIndex_ >= 0 && streamEntryIndex_ < entries_.size()) {
         QJsonObject entry = entries_.at(streamEntryIndex_).toObject();
         entry.insert(QStringLiteral("text"), streamText_);
@@ -236,7 +326,7 @@ void AgentConversationView::finishAssistantText(const QString& text) {
     // The aggregated assistant message is authoritative; replace whatever the
     // deltas accumulated (normally identical, minus whitespace differences).
     const QString shown = finalText.isEmpty() ? streamText_ : finalText;
-    if (shown != streamText_) streamLabel_->setText(shown);
+    if (shown != streamText_) setAssistantBubbleText(streamLabel_, shown);
     if (streamEntryIndex_ >= 0 && streamEntryIndex_ < entries_.size()) {
         QJsonObject entry = entries_.at(streamEntryIndex_).toObject();
         entry.insert(QStringLiteral("text"), shown);

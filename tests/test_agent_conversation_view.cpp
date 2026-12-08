@@ -2,6 +2,7 @@
 // from running to OK/FAIL in place, and clearing the conversation must drop the
 // cards and bubbles so a restart starts empty. Also covers the persisted
 // transcript: export → save → read → replay must round-trip the same states.
+#include <QAction>
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -9,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <cstdio>
@@ -180,6 +182,72 @@ int main(int argc, char* argv[]) {
     check(details && !details->isVisibleTo(foldFrame),
           "clicking again collapses details");
     check(toggle && !toggle->isChecked(), "toggle reports collapsed again");
+
+    // --- Markdown assistant bubbles ---------------------------------------
+    // The transcript must render model Markdown instead of showing its markers,
+    // while the persisted/exported text and the copy action keep the raw source.
+    // Layout activation runs on the next event-loop turn, so a freshly inserted
+    // bubble is still not "visible" here; identify it by the raw text it carries
+    // instead (the strings used below are unique in this test).
+    auto visibleAssistantLabel = [&](const QString& rawText) -> QLabel* {
+        for (QLabel* label : view.findChildren<QLabel*>()) {
+            if (label->property("markdownText").toString() == rawText) {
+                return label;
+            }
+        }
+        return nullptr;
+    };
+    const QString markdown =
+        QStringLiteral("**重点**：完成\n换行一行\n换行二行\n\n- 第一项\n- 第二项\n\n```\ncode()\n```");
+    view.clearConversation();
+    view.addAssistantText(markdown);
+    QLabel* markdownLabel = visibleAssistantLabel(markdown);
+    check(markdownLabel != nullptr, "assistant markdown bubble is present");
+    check(markdownLabel && markdownLabel->textFormat() == Qt::RichText,
+          "assistant text is rendered as rich text");
+    check(markdownLabel && !markdownLabel->text().contains(QStringLiteral("**")),
+          "bold markers do not reach the rendered bubble");
+    check(markdownLabel && markdownLabel->text().contains(QStringLiteral("font-weight")),
+          "bold text carries a weight format");
+    check(markdownLabel && !markdownLabel->text().contains(QStringLiteral("```")),
+          "code fence markers do not reach the rendered bubble");
+    check(markdownLabel &&
+              !markdownLabel->text().contains(QStringLiteral("换行一行 换行二行")),
+          "single newlines stay line breaks instead of collapsing to spaces");
+    check(view.exportEntries().last().toObject().value("text").toString() == markdown,
+          "the transcript keeps the raw markdown");
+    QAction* copyAction = markdownLabel ? markdownLabel->actions().value(0) : nullptr;
+    check(copyAction != nullptr, "assistant bubble offers a copy action");
+
+    // User text is literal and must not be interpreted as markup.
+    const QString literalUser = QStringLiteral("**不要加粗** <b>");
+    view.addUserMessage(literalUser);
+    bool userIsPlain = false;
+    for (QLabel* label : view.findChildren<QLabel*>()) {
+        if (label->text() == literalUser) {
+            userIsPlain = label->textFormat() == Qt::PlainText;
+        }
+    }
+    check(userIsPlain, "user messages keep their text verbatim");
+
+    // Raw HTML from the model must be escaped, not interpreted.
+    const QString htmlText = QStringLiteral("范围 1 < 2，且 a > b");
+    view.addAssistantText(htmlText);
+    QLabel* escapedLabel = visibleAssistantLabel(htmlText);
+    check(escapedLabel && escapedLabel->text().contains(QStringLiteral("&lt;")),
+          "plain text angle brackets are escaped in rich text");
+
+    // Streaming re-renders partial markdown; the final text is authoritative.
+    view.clearConversation();
+    view.appendAssistantDelta(QStringLiteral("**你"));
+    view.appendAssistantDelta(QStringLiteral("好**"));
+    view.finishAssistantText(QStringLiteral("**你好**"));
+    QLabel* streamedLabel = visibleAssistantLabel(QStringLiteral("**你好**"));
+    check(streamedLabel && !streamedLabel->text().contains(QStringLiteral("**")),
+          "streamed markdown is rendered without markers");
+    check(view.exportEntries().last().toObject().value("text").toString() ==
+              QStringLiteral("**你好**"),
+          "streamed raw markdown is preserved for replay");
 
     // --- Persistence round-trip -------------------------------------------
     QTemporaryDir dir;

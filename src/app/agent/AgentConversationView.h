@@ -13,7 +13,9 @@ class QWidget;
 
 namespace csdstudio::app::agent {
 
-// Scrollable transcript used by the Agent panel. Messages are plain text; tool
+// Scrollable transcript used by the Agent panel. User messages are plain text;
+// assistant messages render Markdown (GitHub dialect) with a right-click "复制
+// 全文", so model output reads like a product instead of raw `**` markers. Tool
 // calls become cards that move from "running" to OK/FAIL in place, so the user
 // sees the real MCP outcome rather than the model's own claim.
 class AgentConversationView : public QScrollArea {
