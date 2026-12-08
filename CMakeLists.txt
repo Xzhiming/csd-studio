@@ -179,6 +179,8 @@ add_executable(CSDStudio
     src/app/agent/AgentLauncher.cpp
     src/app/agent/AgentEnvCheck.h
     src/app/agent/AgentEnvCheck.cpp
+    src/app/agent/AgentPromptImages.h
+    src/app/agent/AgentPromptImages.cpp
     src/app/agent/AgentTranscriptStore.h
     src/app/agent/AgentTranscriptStore.cpp
     src/app/agent/BuiltinAgent.h
@@ -619,6 +621,8 @@ add_executable(test_agent_bridge
     src/app/agent/AgentSkills.cpp
     src/app/agent/AgentActivity.h
     src/app/agent/AgentActivity.cpp
+    src/app/agent/AgentPromptImages.h
+    src/app/agent/AgentPromptImages.cpp
     src/app/services/NodeEditService.cpp
     src/app/atlas/AtlasSourceIndex.cpp
     src/app/atlas/AtlasAuthoring.h

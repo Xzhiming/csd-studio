@@ -40,6 +40,7 @@
 #include "app/agent/AgentEnvCheck.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
+#include "app/agent/AgentPromptImages.h"
 #include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTranscriptStore.h"
 #include "app/agent/BuiltinAgent.h"
@@ -162,6 +163,23 @@ QByteArray encodePromptImage(const QImage& source, QString* mimeOut) {
                              Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
     return {};
+}
+
+// The CLI cannot receive image blocks, so its prompt names the staged files
+// instead. These paths come from stagePromptImages (an app-owned temp
+// directory) and are the only outside-project paths read_asset_image accepts.
+QString stagedImageReference(const QStringList& paths,
+                             const QVector<BuiltinAgent::PromptImage>& images) {
+    QString text = QStringLiteral(
+        "\n\n附图（本轮附件已暂存为工程外的临时文件，按顺序编号；"
+        "用 read_asset_image 读取下列绝对路径）：");
+    for (int i = 0; i < paths.size(); ++i) {
+        text += QStringLiteral("\n%1. %2").arg(i + 1).arg(paths.at(i));
+        if (i < images.size() && !images.at(i).name.isEmpty()) {
+            text += QStringLiteral("（%1）").arg(images.at(i).name);
+        }
+    }
+    return text;
 }
 
 } // namespace
@@ -314,24 +332,26 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
         "跨轮保留历史，超预算时丢弃最早的整轮。费用为估算，实际以 Anthropic 账单为准。"));
     builtinForm->addRow(QStringLiteral("用量"), usageLabel_);
 
-    // Prompt image attachments live in the built-in box: the CLI runs without
-    // image input, so showing the controls there would only invite dead clicks.
-    // (Screenshots of the scene still come from the capture_viewport tool.)
+    // Prompt image attachments work in both runtimes: the built-in agent sends
+    // them as image blocks, while a CLI turn stages them as temporary files the
+    // model can open with read_asset_image. The CLI process itself never gets
+    // image input, so the composer gains a path reference instead.
     auto* attachmentRow = new QHBoxLayout();
-    addImageButton_ = new QPushButton(QStringLiteral("添加图片…"), builtinBox_);
-    pasteImageButton_ = new QPushButton(QStringLiteral("粘贴图片"), builtinBox_);
-    clearImagesButton_ = new QPushButton(QStringLiteral("清除图片"), builtinBox_);
-    // One-click design-mock-up workflow, available in both runtimes: the built-in
-    // agent uses the attached picture, while the CLI mode asks for a project
-    // image path that read_asset_image can open.
+    addImageButton_ = new QPushButton(QStringLiteral("添加图片…"), this);
+    pasteImageButton_ = new QPushButton(QStringLiteral("粘贴图片"), this);
+    clearImagesButton_ = new QPushButton(QStringLiteral("清除图片"), this);
+    // One-click design-mock-up workflow: uses the attached picture(s) in either
+    // runtime, and asks for a project image path when nothing is attached.
     designButton_ = new QPushButton(QStringLiteral("按设计图生成 UI"), this);
     designButton_->setToolTip(QStringLiteral(
         "填入「按设计图搭建界面」的指令模板（含自查与汇报要求）；"
-        "内置模式使用图片附件，CLI 模式填写工程内图片路径。"));
-    attachmentsLabel_ = new QLabel(builtinBox_);
+        "优先使用图片附件，没有附件时填写工程内图片路径。"));
+    attachmentsLabel_ = new QLabel(this);
     attachmentsLabel_->setWordWrap(true);
     attachmentsLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    const QString attachmentHint = QStringLiteral("最多 4 张，单张压缩后 ≤3 MB。");
+    const QString attachmentHint =
+        QStringLiteral("最多 4 张，单张压缩后 ≤3 MB。CLI 模式会暂存为临时文件，"
+                       "由 read_asset_image 读取。");
     addImageButton_->setToolTip(attachmentHint);
     pasteImageButton_->setToolTip(QStringLiteral("也可在指令框里按 Cmd/Ctrl+V。"));
     clearImagesButton_->setToolTip(QStringLiteral("移除未发送的图片。"));
@@ -340,7 +360,6 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     attachmentRow->addWidget(pasteImageButton_);
     attachmentRow->addWidget(clearImagesButton_);
     attachmentRow->addWidget(attachmentsLabel_, 1);
-    builtinForm->addRow(QStringLiteral("图片附件"), attachmentRow);
     connect(addImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::chooseImageAttachments);
     connect(pasteImageButton_, &QPushButton::clicked, this,
@@ -356,6 +375,7 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     form->addRow(QStringLiteral("本轮 token"), tokenEdit_);
     form->addRow(QStringLiteral("MCP 配置"), configEdit_);
     form->addRow(QStringLiteral("权限档位"), profileCombo_);
+    form->addRow(QStringLiteral("图片附件"), attachmentRow);
     form->addRow(QStringLiteral("设计图"), designButton_);
     // Spanning rows: updateRunModeUi() toggles these two boxes so the settings
     // always match the selected runtime.
@@ -860,28 +880,52 @@ void AgentSessionDialog::startAgent() {
 
     const QString prompt = promptEdit_->toPlainText().trimmed();
     const bool builtin = builtinMode();
-    // An image-only prompt is valid for the built-in runtime (e.g. "what is
-    // wrong with this mock-up?" is implied by the image); the CLI needs text.
-    if (prompt.isEmpty() && (!builtin || promptImages_.isEmpty())) {
+    // An image-only prompt is valid: "what is wrong with this mock-up?" is
+    // implied by the picture in both runtimes.
+    if (prompt.isEmpty() && promptImages_.isEmpty()) {
         appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
                       .arg(timestamp()));
         return;
     }
+
+    // CLI turns carry images as staged files rather than image blocks. Stage
+    // before recording the turn so a write failure does not leave a half-shown
+    // message in the transcript.
+    QString cliPrompt = prompt;
     if (!builtin && !promptImages_.isEmpty()) {
-        appendLog(QStringLiteral("[%1] 图片附件仅内置 Agent 支持，本轮忽略 %2 张。")
+        QVector<PromptImageFile> stagedImages;
+        stagedImages.reserve(promptImages_.size());
+        for (const BuiltinAgent::PromptImage& image : promptImages_) {
+            stagedImages.push_back({image.data, image.mimeType});
+        }
+        QString stageError;
+        const QStringList paths = stagePromptImages(stagedImages, &stageError);
+        if (paths.size() != promptImages_.size()) {
+            const QString message =
+                stageError.isEmpty() ? QStringLiteral("无法暂存图片附件。") : stageError;
+            appendLog(QStringLiteral("[%1] %2").arg(timestamp(), message));
+            if (conversationView_) {
+                conversationView_->addSystemLine(QStringLiteral("图片附件失败 · %1")
+                                                     .arg(message));
+            }
+            return;
+        }
+        cliPrompt += stagedImageReference(paths, promptImages_);
+        appendLog(QStringLiteral("[%1] 已暂存 %2 张图片附件，可由 read_asset_image 读取。")
                       .arg(timestamp())
-                      .arg(static_cast<int>(promptImages_.size())));
+                      .arg(paths.size()));
     }
 
     // Remember exactly what this turn sent so "重试本轮" can replay it after a
-    // failure, even if the user has edited the prompt since.
+    // failure, even if the user has edited the prompt since. Staged CLI files
+    // are rewritten from this snapshot on every retry.
     lastPrompt_ = prompt;
     lastPromptImages_ = promptImages_;
     retryAvailable_ = false;
 
     if (conversationView_) {
         QString shown = prompt;
-        if (builtin && !promptImages_.isEmpty()) {
+        if (!promptImages_.isEmpty()) {
             shown += QStringLiteral("（附图 %1 张）")
                          .arg(static_cast<int>(promptImages_.size()));
         }
@@ -955,7 +999,7 @@ void AgentSessionDialog::startAgent() {
             QStringLiteral("延续上一轮会话 · %1").arg(cliResumeSessionId_.left(8)));
     }
     QString error;
-    const bool started = launcher_->start(configPath_, prompt, &error);
+    const bool started = launcher_->start(configPath_, cliPrompt, &error);
     turnConsumed_ = true;
     if (!started) {
         retryAvailable_ = true;
@@ -964,7 +1008,13 @@ void AgentSessionDialog::startAgent() {
             reportAgentError(error);
         }
     } else {
+        // The staged files stay on disk for this turn; the composer (and the
+        // attachments it shows) starts clean for the next one.
         promptEdit_->clear();
+        if (!promptImages_.isEmpty()) {
+            promptImages_.clear();
+            refreshAttachmentUi();
+        }
     }
     updateUi();
 }
@@ -1191,7 +1241,7 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
             keyEvent->key() == Qt::Key_V &&
             (modifiers.testFlag(Qt::ControlModifier) ||
              modifiers.testFlag(Qt::MetaModifier));
-        if (pasteKey && builtinMode()) {
+        if (pasteKey) {
             const QMimeData* mime = QGuiApplication::clipboard()->mimeData();
             if (mime && mime->hasImage()) {
                 const QImage image = qvariant_cast<QImage>(mime->imageData());
@@ -1228,12 +1278,8 @@ void AgentSessionDialog::pasteImageAttachment() {
 
 void AgentSessionDialog::addImageAttachment(const QImage& image,
                                             const QString& name) {
-    // Guard the paste path: the buttons are disabled, but Cmd/Ctrl+V bypasses
-    // them while a turn runs or in CLI mode.
-    if (!builtinMode()) {
-        appendLog(QStringLiteral("[%1] 图片附件仅内置 Agent 支持。").arg(timestamp()));
-        return;
-    }
+    // Guard the paste path: the buttons are disabled while a turn runs, but
+    // Cmd/Ctrl+V bypasses them.
     if (agentRunning()) {
         appendLog(QStringLiteral("[%1] Agent 运行中，结束后再添加图片。").arg(timestamp()));
         return;
@@ -1281,20 +1327,24 @@ void AgentSessionDialog::applyDesignToUiWorkflow() {
     }
     int imageCount = 0;
     QString imagePath;
-    if (builtinMode()) {
+    bool stagedImages = false;
+    if (!promptImages_.isEmpty()) {
+        // Attachments work in both runtimes; a CLI turn stages them as files, so
+        // the template points at "the paths at the end of this message".
+        imageCount = static_cast<int>(promptImages_.size());
+        stagedImages = !builtinMode();
+    } else if (builtinMode()) {
+        // The workflow starts from a picture: open the picker first, and only
+        // proceed when the user actually chose one.
+        chooseImageAttachments();
         if (promptImages_.isEmpty()) {
-            // The workflow starts from a picture: open the picker first, and only
-            // proceed when the user actually chose one.
-            chooseImageAttachments();
-            if (promptImages_.isEmpty()) {
-                appendLog(QStringLiteral("[%1] 请先添加设计图，再生成搭建指令。")
-                              .arg(timestamp()));
-                return;
-            }
+            appendLog(QStringLiteral("[%1] 请先添加设计图，再生成搭建指令。")
+                          .arg(timestamp()));
+            return;
         }
         imageCount = static_cast<int>(promptImages_.size());
     } else {
-        // The CLI cannot take image attachments; point it at a project file that
+        // Nothing attached: point the CLI at a project file that
         // read_asset_image can open instead.
         bool ok = false;
         imagePath = QInputDialog::getText(
@@ -1316,11 +1366,15 @@ void AgentSessionDialog::applyDesignToUiWorkflow() {
         if (choice != QMessageBox::Yes) return;
     }
     const QString docId = bridge_ ? bridge_->activeDocId() : QString();
-    promptEdit_->setPlainText(designToUiPromptTemplate(docId, imageCount, imagePath));
+    promptEdit_->setPlainText(
+        designToUiPromptTemplate(docId, imageCount, imagePath, stagedImages));
     promptEdit_->setFocus();
     const QString source =
-        imagePath.isEmpty() ? QStringLiteral("附图 %1 张").arg(imageCount)
-                            : QStringLiteral("设计图 %1").arg(imagePath);
+        !imagePath.isEmpty()
+            ? QStringLiteral("设计图 %1").arg(imagePath)
+        : stagedImages
+            ? QStringLiteral("附图 %1 张（CLI 暂存）").arg(imageCount)
+            : QStringLiteral("附图 %1 张").arg(imageCount);
     appendLog(QStringLiteral("[%1] 已填入设计图模板（%2，%3）。")
                   .arg(timestamp(),
                        docId.isEmpty() ? QStringLiteral("当前活动文档") : docId,
@@ -1329,8 +1383,8 @@ void AgentSessionDialog::applyDesignToUiWorkflow() {
 
 void AgentSessionDialog::refreshAttachmentUi() {
     if (!attachmentsLabel_) return;
-    // The row lives in the built-in box, so the only reason to disable it is a
-    // run in progress. CLI mode hides the whole box instead.
+    // The row is shared by both runtimes, so the only reason to disable it is a
+    // run in progress.
     const bool canAttach = !agentRunning();
     if (addImageButton_) addImageButton_->setEnabled(canAttach);
     if (pasteImageButton_) pasteImageButton_->setEnabled(canAttach);

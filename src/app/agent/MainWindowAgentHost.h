@@ -47,6 +47,7 @@ public:
     bool createDocument(const QString& filePath, const QString& kind, bool openAfter,
                         QString* docIdOut, QString* errorOut,
                         QString* errorCodeOut = nullptr) override;
+    QStringList extraImageRoots() const override;
     bool setPreviewDevice(const QString& deviceId, QString* errorOut) override;
     bool verifyWorkspaceResources(const QStringList& docIds, const QString& dir, int limit,
                                   WorkspaceResourceScan* out, QString* errorOut,

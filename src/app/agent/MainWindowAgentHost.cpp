@@ -3,11 +3,17 @@
 #include "app/EditorDocument.h"
 #include "app/MainWindow.h"
 #include "app/PathUtils.h"
+#include "app/agent/AgentPromptImages.h"
 
 namespace csdstudio::app::agent {
 
 MainWindowAgentHost::MainWindowAgentHost(MainWindow* window)
     : QObject(window), window_(window) {}
+
+QStringList MainWindowAgentHost::extraImageRoots() const {
+    // Prompt attachments staged for CLI turns; see AgentPromptImages.
+    return QStringList{promptImageStagingDir()};
+}
 
 QString MainWindowAgentHost::projectRoot() const {
     return csdstudio::pathToQString(window_->workspacePaths().projectRoot());

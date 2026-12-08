@@ -86,7 +86,11 @@ QString skillIndexText();
 // project image path — into a concrete task for `docId` (empty = the current
 // active document). `imageCount` is the number of attached images at the time
 // the template is filled; `imagePath` is a res-relative path read by the tool.
+// `stagedImages` says the attachments travel as files listed at the end of the
+// prompt (CLI), so the template points at those paths instead of "attached
+// images".
 QString designToUiPromptTemplate(const QString& docId, int imageCount,
-                                 const QString& imagePath = QString());
+                                 const QString& imagePath = QString(),
+                                 bool stagedImages = false);
 
 } // namespace csdstudio::app::agent

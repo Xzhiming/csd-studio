@@ -488,6 +488,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `get_selection` | 当前选择（文档 + 节点） | 无 |
 | `find_nodes` | 按名称/Tag/ctype/属性查找 | `docId`, `query`, `ctype?`, `tag?`, `limit?` |
 | `get_resources` | 枚举图片/字体/CSD/图集资源 | `kind?`, `dir?`, `query?`, `limit?` |
+| `read_asset_image` | 读取工程内图片，或本轮暂存的设计图附件（PNG/JPEG，按 `maxEdge` 缩放） | `path`, `maxEdge?` |
 | `get_atlas_frames` | 读取 `.plist` 图集帧信息 | `plistPath` |
 | `get_timeline` | 动画片段、轨道、关键帧 | `docId`, `nodeId` |
 | `get_lint_issues` | 当前文档静态检查结果（缓存） | `docId` |
@@ -1406,13 +1407,14 @@ P3 进度（12-08）续六：用户图片附件——内置 Agent 支持把设�
 图片以 `image` block 放在本轮 user 消息的文本之前（先图后文），仅当前轮保留；后续轮次
 与工具截图一样被替换为文字说明，请求体字节上限兜底同样适用。该行只在「内置 Agent」模式
 显示（CLI 不接收图片输入），Agent 运行期间禁用；切换 CLI 后发送时忽略已选图片并记录
-日志。图片编码在 UI 层完成，`BuiltinAgent` 只接收已编码字节（保持 Core/Network 依赖
+日志。（续二十五修正：CLI 改为把附件暂存为临时文件、由 `read_asset_image` 读取，附件行
+现已对两种运行方式显示，不再忽略图片。）图片编码在 UI 层完成，`BuiltinAgent` 只接收已编码字节（保持 Core/Network 依赖
 可离线测试）。`test_builtin_agent` 新增图片附件请求形状、纯图片指令、跨轮裁剪与超大
 附件说明用例。
 
 P3 进度（12-08）续七：失败后手动重试——启动失败或轮次失败后，会话页的「重试本轮」
 按钮启用；面板保存该轮实际发送的指令与附件快照，重放时恢复指令框内容并作为新的轮次
-重新 `beginTurn`（CLI 与内置模式都适用，附件仍仅内置模式生效）。成功结束一轮、结束
+重新 `beginTurn`（CLI 与内置模式都适用；续二十五后 CLI 附件会按快照重新暂存）。成功结束一轮、结束
 会话或关闭面板都会清空快照，避免误重放旧请求；若用户已改过指令框，重试会恢复失败
 轮次的指令并在日志中说明（想用新内容可点「启动 Agent」）。对应设计 §12.1「不自动重试，
 提供重试按钮」。
@@ -1630,6 +1632,17 @@ P3 进度（12-08）续二十四：新建文档工具——设计图工作流此
 同时「按设计图生成 UI」按钮移到通用表单：内置模式使用图片附件，CLI 模式弹窗填写
 工程内图片路径，模板改为指导 `read_asset_image` 查看后再搭建。
 `test_agent_bridge` 覆盖新建、打开开关、重复路径冲突、非法 kind 与缺少 filePath。
+
+P3 进度（12-08）续二十五：CLI 图片附件——CLI 进程无法随指令接收 image block，此前
+粘贴设计稿只在「内置 Agent」模式生效。现在两种运行方式共用「图片附件」行（同一套
+4 张 / 2000px / 3 MB 限制）：CLI 发送前把已编码图片写入应用自有的临时目录
+`<temp>/csdstudio-agent-images`（`AgentPromptImages`，每次暂存先清掉上一轮
+`img-*` 文件、权限 0600），再在指令末尾追加「附图」编号与绝对路径；`read_asset_image`
+通过 `AgentHost::extraImageRoots()` 只额外允许这一个目录，工程外其它路径仍返回
+`OUT_OF_SCOPE`。纯图片指令在 CLI 下也允许（指令只剩附图说明）。「按设计图生成 UI」
+在有附件时直接用附件（模板提示「路径见本轮末尾」），无附件时才询问工程内图片路径；
+「重试本轮」会按保存的附件快照重新暂存。`test_agent_bridge` 覆盖暂存读图、
+上一轮文件清理、目录外临时文件拒绝与 CLI 模板文案。
 
 ---
 

@@ -309,3 +309,12 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   同步提示。`test_agent_bridge` 覆盖新建、open 开关、重复路径、非法 kind 与缺参。
   另外「按设计图生成 UI」按钮移出内置表单：CLI 模式弹窗输入工程内图片路径，模板
   指导 get_resources + read_asset_image 查看后再搭建，不再只有内置模式可用。
+- 12-08 续五十（P3 CLI 图片附件）：CLI 无法随指令接收 image block，此前附件只在
+  内置模式生效。现在「图片附件」行移到通用表单，CLI 发送前把已编码图片暂存到
+  `<temp>/csdstudio-agent-images`（`AgentPromptImages`：每轮先清理上一轮 `img-*`
+  文件、权限 0600），并在指令末尾列出编号与绝对路径；`read_asset_image` 通过
+  `AgentHost::extraImageRoots()` 只额外允许该目录，其余临时路径仍 `OUT_OF_SCOPE`。
+  纯图片指令在 CLI 下也允许；「按设计图生成 UI」有附件时直接用附件（模板提示
+  「路径见本轮末尾」），无附件才询问工程内图片路径；「重试本轮」按附件快照重新暂存。
+  命令行附件行不再随运行方式隐藏，粘贴事件也不限于内置模式。`test_agent_bridge`
+  覆盖暂存读图、上一轮清理、目录外拒绝与 CLI 模板文案。

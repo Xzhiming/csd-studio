@@ -108,6 +108,11 @@ public:
         return false;
     }
 
+    // Image roots outside csdRoot/csbRoot that read_asset_image may open. The
+    // panel uses this for prompt attachments staged to a temporary directory,
+    // because the CLI runtime cannot receive image blocks with the prompt.
+    virtual QStringList extraImageRoots() const { return {}; }
+
     // Opens a project .csd and returns its stable docId. `errorCodeOut` receives
     // an MCP error code (NOT_FOUND / OUT_OF_SCOPE / INVALID_ARGS / ...).
     virtual bool openDocument(const QString& filePath, QString* docIdOut,

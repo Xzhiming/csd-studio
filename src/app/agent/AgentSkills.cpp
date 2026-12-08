@@ -222,21 +222,25 @@ QString skillIndexText() {
 }
 
 QString designToUiPromptTemplate(const QString& docId, int imageCount,
-                                 const QString& imagePath) {
+                                 const QString& imagePath, bool stagedImages) {
     const QString target = docId.isEmpty()
                                ? QStringLiteral("当前活动文档（没有合适的文档时先用 "
                                                 "create_document 新建 scene）")
                                : docId;
     const QString source =
-        imagePath.isEmpty()
-            ? (imageCount > 0
-                   ? QStringLiteral("附图：%1 张（按附件顺序；多个界面时以第一张为主）。\n")
-                         .arg(imageCount)
-                   : QStringLiteral("附图：0 张（本轮未提供设计图；先请用户给出工程内"
-                                    "图片路径或附件，不要凭空发挥）。\n"))
-            : QStringLiteral("工程内设计图：%1（先用 get_resources 定位，再用 "
+        !imagePath.isEmpty()
+            ? QStringLiteral("工程内设计图：%1（先用 get_resources 定位，再用 "
                              "read_asset_image 查看）。\n")
-                  .arg(imagePath);
+                  .arg(imagePath)
+        : imageCount > 0
+            ? (stagedImages
+                   ? QStringLiteral("附图：%1 张（以临时文件随本轮提供，路径见本轮末尾；"
+                                    "先用 read_asset_image 逐张查看）。\n")
+                         .arg(imageCount)
+                   : QStringLiteral("附图：%1 张（按附件顺序；多个界面时以第一张为主）。\n")
+                         .arg(imageCount))
+            : QStringLiteral("附图：0 张（本轮未提供设计图；先请用户给出工程内"
+                             "图片路径或附件，不要凭空发挥）。\n");
     return QStringLiteral(
                "按设计图生成 UI。先 read_skill csd-design-to-ui，严格按该 Skill 的流程执行。\n"
                "目标文档：%1\n%2"

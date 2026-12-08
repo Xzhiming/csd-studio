@@ -1,3 +1,4 @@
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -27,6 +28,7 @@
 #include "app/agent/AgentActivity.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
+#include "app/agent/AgentPromptImages.h"
 #include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTypes.h"
 #include "app/agent/LiveContext.h"
@@ -87,6 +89,7 @@ public:
     QString projectRoot() const override { return projectRoot_; }
     QString csdRoot() const override { return csdRoot_; }
     QString csbRoot() const override { return csbRoot_; }
+    QStringList extraImageRoots() const override { return extraImageRoots_; }
     QString exportFormat() const override { return QStringLiteral("csb"); }
     QSize designResolution() const override { return QSize(1280, 720); }
 
@@ -388,6 +391,7 @@ public:
     QString lastCreateFilePath;
     QString lastCreateKind;
     bool lastCreateOpen = false;
+    QStringList extraImageRoots_;
 
 private:
     QString projectRoot_;
@@ -999,6 +1003,11 @@ int main(int argc, char** argv) {
                 QStringLiteral("doc_7"), 0, QStringLiteral("images/design.png"));
             assert(cliTemplate.contains(QStringLiteral("read_asset_image")));
             assert(cliTemplate.contains(QStringLiteral("images/design.png")));
+            // CLI attachments are staged as files named at the end of the prompt.
+            const QString stagedTemplate = designToUiPromptTemplate(
+                QStringLiteral("doc_7"), 2, QString(), true);
+            assert(stagedTemplate.contains(QStringLiteral("临时文件")));
+            assert(stagedTemplate.contains(QStringLiteral("本轮末尾")));
         }
 
         QJsonObject filter;
@@ -1521,6 +1530,61 @@ int main(int argc, char** argv) {
                            QStringLiteral("images/missing.png")}}) ==
                QStringLiteral("NOT_FOUND"));
         assert(errorCode(QJsonObject()) == QStringLiteral("INVALID_ARGS"));
+    }
+
+    // Prompt attachments staged for a CLI turn are readable by absolute path;
+    // unrelated files under the temp root still count as out of scope.
+    {
+        QImage promptImage(40, 20, QImage::Format_ARGB32);
+        promptImage.fill(Qt::green);
+        QByteArray png;
+        QBuffer buffer(&png);
+        assert(buffer.open(QIODevice::WriteOnly));
+        assert(promptImage.save(&buffer, "PNG"));
+
+        PromptImageFile image;
+        image.data = png;
+        image.mimeType = QStringLiteral("image/png");
+        QString stageError;
+        const QStringList staged = stagePromptImages({image}, &stageError);
+        assert(stageError.isEmpty());
+        assert(staged.size() == 1);
+        assert(QFileInfo::exists(staged.first()));
+
+        host.extraImageRoots_ = {promptImageStagingDir()};
+        const QJsonObject stagedResult =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("read_asset_image"),
+                     QJsonObject{{QStringLiteral("path"), staged.first()},
+                                 {QStringLiteral("maxEdge"), 256}});
+        assert(stagedResult.value(QStringLiteral("structuredContent"))
+                   .toObject()
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+
+        // Staging a new turn clears the previous turn's files.
+        const QStringList restaged = stagePromptImages({image}, &stageError);
+        assert(restaged.size() == 1);
+        assert(!QFileInfo::exists(staged.first()));
+        assert(QFileInfo::exists(restaged.first()));
+
+        QTemporaryDir elsewhere;
+        assert(elsewhere.isValid());
+        const QString outsidePath = elsewhere.filePath(QStringLiteral("secret.png"));
+        assert(promptImage.save(outsidePath, "PNG"));
+        const QJsonObject outsideResult =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("read_asset_image"),
+                     QJsonObject{{QStringLiteral("path"), outsidePath}});
+        assert(outsideResult.value(QStringLiteral("structuredContent"))
+                   .toObject()
+                   .value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("OUT_OF_SCOPE"));
+
+        QFile::remove(restaged.first());
+        host.extraImageRoots_.clear();
     }
 
     // Live context mirrors the active document.

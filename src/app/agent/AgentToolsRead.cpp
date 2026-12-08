@@ -1017,7 +1017,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
             QStringLiteral("path"),
             stringProp(QStringLiteral("Image path relative to the csd/res root, e.g. "
                                       "\"images/design.png\" as returned by "
-                                      "get_resources.")));
+                                      "get_resources. Absolute paths are accepted for "
+                                      "prompt images staged by the panel.")));
         properties.insert(
             QStringLiteral("maxEdge"),
             integerProp(256, 4096, 1600,
@@ -1026,8 +1027,9 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
         registry.add(
             makeMeta(
                 QStringLiteral("read_asset_image"), QStringLiteral("查看资源图片"),
-                QStringLiteral("Read a project image (PNG/JPEG) and return it as an image "
-                               "so you can look at a design mock-up or sprite. Read-only."),
+                QStringLiteral("Read a project image (PNG/JPEG) or a prompt image staged "
+                               "by the panel and return it as an image, so you can look "
+                               "at a design mock-up or sprite. Read-only."),
                 {ToolEffect::ProjectRead}, QStringLiteral("asset"),
                 objectSchema(properties, {QStringLiteral("path")})),
             [](const QJsonObject& arguments, const ToolContext& context) {
@@ -1054,17 +1056,37 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 // pickers; the agent surface stays inside the resource roots.
                 std::error_code ec;
                 const auto canonical = std::filesystem::weakly_canonical(abs, ec);
-                auto insideRoot = [&](const std::filesystem::path& root) {
-                    if (root.empty() || ec) return false;
+                if (ec) {
+                    return ToolResult::failure(
+                        QStringLiteral("OUT_OF_SCOPE"),
+                        QStringLiteral("无法解析图片路径：%1").arg(path));
+                }
+                // Each root gets its own error_code: a missing extra root must
+                // not poison the project-root checks that follow it.
+                auto insideRoot = [&canonical](const std::filesystem::path& root) {
+                    if (root.empty()) return false;
+                    std::error_code rootEc;
                     const auto canonicalRoot =
-                        std::filesystem::weakly_canonical(root, ec);
-                    if (ec) return false;
+                        std::filesystem::weakly_canonical(root, rootEc);
+                    if (rootEc) return false;
                     const auto relative =
-                        std::filesystem::relative(canonical, canonicalRoot, ec);
-                    return !ec && !relative.empty() &&
+                        std::filesystem::relative(canonical, canonicalRoot, rootEc);
+                    return !rootEc && !relative.empty() &&
                            relative.generic_u8string().rfind("..", 0) != 0;
                 };
-                if (!insideRoot(paths.csdRoot()) && !insideRoot(paths.csbRoot())) {
+                // Prompt images staged by the panel live in an app-owned temp
+                // directory outside the project; the host names it explicitly so
+                // nothing else under the temp root becomes readable.
+                bool insideExtraRoot = false;
+                for (const QString& extraRoot : host->extraImageRoots()) {
+                    if (extraRoot.isEmpty()) continue;
+                    if (insideRoot(pathFromQString(extraRoot))) {
+                        insideExtraRoot = true;
+                        break;
+                    }
+                }
+                if (!insideRoot(paths.csdRoot()) && !insideRoot(paths.csbRoot()) &&
+                    !insideExtraRoot) {
                     return ToolResult::failure(
                         QStringLiteral("OUT_OF_SCOPE"),
                         QStringLiteral("图片路径不在工程资源目录内：%1").arg(path));
