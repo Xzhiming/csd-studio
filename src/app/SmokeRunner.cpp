@@ -17,6 +17,7 @@
 #include <QMouseEvent>
 #include <QSettings>
 #include <QTimer>
+#include <QToolButton>
 
 #include "app/DragDrop.h"
 #include "app/ImageViewerDialog.h"
@@ -283,10 +284,10 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
             mime.setData(kResourcePathMimeType, path.toUtf8());
             // A synthetic drop must arrive after its enter/move events: QWidget
             // only treats a Drop as a drop-site event once a drag entered.
-            QDragEnterEvent enter(QPoint(20, 20), Qt::CopyAction, &mime,
+            QDragEnterEvent enter(QPointF(20, 20), Qt::CopyAction, &mime,
                                   Qt::LeftButton, Qt::NoModifier);
             QApplication::sendEvent(panel, &enter);
-            QDragMoveEvent move(QPoint(20, 20), Qt::CopyAction, &mime,
+            QDragMoveEvent move(QPointF(20, 20), Qt::CopyAction, &mime,
                                 Qt::LeftButton, Qt::NoModifier);
             QApplication::sendEvent(panel, &move);
             QDropEvent drop(QPointF(20, 20), Qt::CopyAction, &mime,
@@ -295,6 +296,29 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
             if (!drop.isAccepted()) {
                 qCritical("--smoke-agent-image failed: drop rejected for '%s'",
                           path.toLocal8Bit().constData());
+                return;
+            }
+            // The strip is rebuilt synchronously, so a missing thumbnail means the
+            // attachment pipeline broke before the screenshot.
+            auto* thumb = panel->findChild<QToolButton*>(
+                QStringLiteral("thumbPreview"));
+            if (!thumb || thumb->icon().isNull()) {
+                qCritical("--smoke-agent-image failed: thumbnail did not render");
+                return;
+            }
+            // Clicking a thumbnail must open the full-size viewer, not a no-op.
+            thumb->click();
+            ImageViewerDialog* viewer = nullptr;
+            for (QWidget* widget : QApplication::topLevelWidgets()) {
+                if (auto* candidate = qobject_cast<ImageViewerDialog*>(widget)) {
+                    if (candidate->isVisible()) viewer = candidate;
+                }
+            }
+            if (!viewer || !viewer->hasImage()) {
+                qCritical("--smoke-agent-image failed: thumbnail click did not "
+                          "open the image viewer");
+            } else {
+                viewer->close();
             }
         });
     }

@@ -18,6 +18,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QImage>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -42,6 +43,7 @@
 #include <QVBoxLayout>
 
 #include "app/DragDrop.h"
+#include "app/ImageViewerDialog.h"
 #include "app/agent/AgentActivity.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentConversationView.h"
@@ -254,6 +256,8 @@ QPushButton#dangerButton:hover { border-color:#b9544f; color:#e8a29e; }
 QPushButton#dangerButton:disabled { color:#5f656f; border-color:#33363e; }
 QLabel#attachmentsLabel { color:#9aa1ad; font-size:11px; }
 QFrame#attachmentThumb { background:#1f2228; border:1px solid #3a3e47; border-radius:6px; }
+QToolButton#thumbPreview { background:transparent; border:none; padding:0; }
+QToolButton#thumbPreview:hover { background:#2b2f36; border-radius:4px; }
 QToolButton#thumbRemove { background:#121418; color:#c8ccd4; border:1px solid #4a4e59;
                           border-radius:8px; font-size:10px; padding:0; }
 QToolButton#thumbRemove:hover { background:#b9544f; border-color:#d66b64; color:#ffffff; }
@@ -1808,32 +1812,59 @@ void AgentSessionDialog::refreshAttachmentUi() {
             }
             delete item;
         }
+        // Large enough to recognise the picture at a glance; clicking opens the
+        // full-size viewer (the panel itself is too narrow to show it inline).
+        constexpr int kThumbSize = 88;
+        constexpr int kPreviewSize = kThumbSize - 8;
         const int count = static_cast<int>(promptImages_.size());
         for (int i = 0; i < count; ++i) {
             const BuiltinAgent::PromptImage& attachment = promptImages_.at(i);
             auto* card = new QFrame(attachmentStrip_);
             card->setObjectName(QStringLiteral("attachmentThumb"));
-            card->setFixedSize(56, 56);
-            card->setToolTip(QStringLiteral("%1（%2）")
-                                 .arg(attachment.name, attachment.mimeType));
-            auto* preview = new QLabel(card);
-            preview->setAlignment(Qt::AlignCenter);
-            preview->setGeometry(2, 2, 52, 52);
+            card->setFixedSize(kThumbSize, kThumbSize);
+            auto* preview = new QToolButton(card);
+            preview->setObjectName(QStringLiteral("thumbPreview"));
+            preview->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            preview->setIconSize(QSize(kPreviewSize - 4, kPreviewSize - 4));
+            preview->setGeometry(4, 4, kPreviewSize, kPreviewSize);
             const QImage image = QImage::fromData(attachment.data);
             if (image.isNull()) {
                 preview->setText(QStringLiteral("?"));
+                preview->setEnabled(false);
             } else {
-                preview->setPixmap(QPixmap::fromImage(
-                    image.scaled(48, 48, Qt::KeepAspectRatio,
-                                 Qt::SmoothTransformation)));
+                preview->setIcon(QIcon(QPixmap::fromImage(
+                    image.scaled(kPreviewSize - 4, kPreviewSize - 4,
+                                 Qt::KeepAspectRatio, Qt::SmoothTransformation))));
             }
+            preview->setCursor(Qt::PointingHandCursor);
+            preview->setToolTip(QStringLiteral("%1（%2）\n点击查看大图")
+                                    .arg(attachment.name, attachment.mimeType));
+            connect(preview, &QToolButton::clicked, this, [this, i]() {
+                if (i < 0 || i >= promptImages_.size()) return;
+                const BuiltinAgent::PromptImage& current = promptImages_.at(i);
+                const QImage full = QImage::fromData(current.data);
+                if (full.isNull()) return;
+                // Hash the bytes so a replaced attachment at the same index opens
+                // its own viewer instead of raising a stale window.
+                const QString digest = QString::fromLatin1(
+                    QCryptographicHash::hash(current.data, QCryptographicHash::Sha1)
+                        .toHex()
+                        .left(12));
+                showImagePreview(
+                    full, current.name,
+                    QStringLiteral("Agent 附件 · %1 · %2 KB")
+                        .arg(current.mimeType)
+                        .arg(static_cast<qint64>(current.data.size()) / 1024),
+                    QStringLiteral("agent-attachment:%1:%2").arg(current.name, digest),
+                    this);
+            });
             auto* remove = new QToolButton(card);
             remove->setText(QStringLiteral("×"));
             remove->setObjectName(QStringLiteral("thumbRemove"));
             remove->setToolTip(QStringLiteral("移除这张图片"));
             remove->setCursor(Qt::PointingHandCursor);
-            remove->setFixedSize(16, 16);
-            remove->move(40, 0);
+            remove->setFixedSize(18, 18);
+            remove->move(kThumbSize - 18, 0);
             connect(remove, &QToolButton::clicked, this,
                     [this, i]() { removeImageAttachment(i); });
             attachmentThumbs_->addWidget(card, 0, Qt::AlignLeft);
