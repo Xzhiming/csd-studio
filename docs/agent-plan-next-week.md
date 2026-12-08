@@ -343,3 +343,12 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   粗体 / 代码块 / 表格），单换行保留为换行；用户消息保持纯文本；气泡保留原始
   Markdown，右键「复制全文」。流式增量边到边渲染，最终文本到达后以聚合文本为准。
   `test_agent_conversation_view` 覆盖渲染、转义、换行与复制动作。
+- 12-08 续五十五（工具截图内联）：`capture_viewport` / `read_asset_image` 返回的图片
+  此前只有一行 `[image …]` 文本摘要。现在 `AgentStreamParser` 把 tool_result 里的
+  image block 按 base64 解出（兼容扁平与 `source` 两种形状），经两种运行时的
+  `toolCallFinished` 信号送到会话视图；工具卡片在头下方直接渲染 88×88 缩略图
+  （不随详情折叠），点击用应用内图片查看器打开原图，与附件缩略图一致。图片字节
+  只存在内存和模型请求中：transcript 仅记录 `hasImage` 标记，回放时显示「图片未随
+  会话保存」（仅保留摘要），不会把 base64 写进 `transcript.jsonl`。
+  `test_agent_stream_parser` 校验解码结果与摘要不泄漏 payload，
+  `test_agent_conversation_view` 覆盖缩略图、transcript 无字节与回放占位。

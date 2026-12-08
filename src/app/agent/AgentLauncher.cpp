@@ -491,7 +491,7 @@ void AgentLauncher::handleEvent(const AgentEvent& event) {
         }
         toolNames_.remove(event.callId);
         emit toolCallFinished(toolName, event.callId, event.ok, event.summary,
-                              durationMs);
+                              durationMs, event.images);
         break;
     }
 

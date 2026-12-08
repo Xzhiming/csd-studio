@@ -205,7 +205,8 @@ signals:
     void toolCallStarted(const QString& toolName, const QString& callId,
                          const QJsonObject& input);
     void toolCallFinished(const QString& toolName, const QString& callId, bool ok,
-                          const QString& summary, qint64 durationMs);
+                          const QString& summary, qint64 durationMs,
+                          const QVector<ToolImage>& images);
     void turnFinished(bool ok, const QString& resultText, qint64 durationMs);
     void errorOccurred(BuiltinAgent::Error error, const QString& message);
     void canceled();

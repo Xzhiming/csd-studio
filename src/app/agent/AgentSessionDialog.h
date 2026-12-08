@@ -128,7 +128,8 @@ private:
     void handleToolCallStarted(const QString& toolName, const QString& callId,
                                const QJsonObject& input);
     void handleToolCallFinished(const QString& toolName, const QString& callId,
-                                bool ok, const QString& summary, qint64 durationMs);
+                                bool ok, const QString& summary, qint64 durationMs,
+                                const QVector<ToolImage>& images);
     void handleTurnFinished(bool ok, const QString& resultText, qint64 durationMs);
     void handleTurnUsage(qint64 inputTokens, qint64 outputTokens,
                          qint64 cacheReadTokens, qint64 cacheWriteTokens,

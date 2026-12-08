@@ -1,11 +1,14 @@
 #pragma once
 
+#include "app/agent/AgentTypes.h"
+
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QScrollArea>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 class QLabel;
 class QVBoxLayout;
@@ -47,7 +50,8 @@ public:
     void addToolCall(const QString& callId, const QString& toolName,
                      const QJsonObject& input);
     void finishToolCall(const QString& callId, bool ok, const QString& summary,
-                        qint64 durationMs);
+                        qint64 durationMs,
+                        const QVector<ToolImage>& images = QVector<ToolImage>());
     // Settles every card still showing "运行中", e.g. when the CLI exits before
     // delivering a tool_result. Returns how many cards were changed.
     int failRunningToolCalls(const QString& reason);
@@ -73,12 +77,16 @@ private:
     struct ToolCard {
         QLabel* statusLabel = nullptr;
         QLabel* summaryLabel = nullptr;
+        QVBoxLayout* layout = nullptr; // card body, for image thumbnails
         ToolState state = ToolState::Running;
         QString text;
     };
 
     void insertWidget(QWidget* widget);
     void scrollToBottom();
+    // Adds a gray one-line note under a tool card header (replay: the image
+    // exists in the saved transcript but its bytes were never persisted).
+    void appendImageNote(const QString& key, const QString& text);
     // Stops treating the next assistant text as a continuation of the live
     // stream. The text already shown stays; only the linkage is dropped.
     void finalizeStream();

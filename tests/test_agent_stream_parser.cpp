@@ -131,6 +131,31 @@ void testImageSummaryDoesNotLeakPayload() {
     assert(finished->summary.contains(QStringLiteral("截图")));
     assert(finished->summary.contains(QStringLiteral("image/png")));
     assert(!finished->summary.contains(QStringLiteral("QUJDREVGRw")));
+    // The bytes are decoded for the conversation view's inline thumbnail, while
+    // the summary keeps only the placeholder.
+    assert(finished->images.size() == 1);
+    assert(finished->images.first().data == QByteArrayLiteral("ABCDEFG"));
+    assert(finished->images.first().mimeType == QStringLiteral("image/png"));
+}
+
+// The CLI echoes the API shape (payload under "source"); accept it as well as
+// the flattened form used above.
+void testNestedImagePayload() {
+    AgentStreamParser parser;
+    const QList<AgentEvent> events = parser.feed(
+        "{\"type\":\"user\",\"message\":{\"content\":[{"
+        "\"type\":\"tool_result\",\"tool_use_id\":\"call_img2\",\"is_error\":false,"
+        "\"content\":[{\"type\":\"image\",\"source\":{"
+        "\"type\":\"base64\",\"media_type\":\"image/jpeg\","
+        "\"data\":\"QUJDREVGRw==\"}}]}]}}\n");
+    const AgentEvent* finished =
+        firstOfType(events, AgentEventType::ToolCallFinished);
+    assert(finished);
+    assert(finished->summary.contains(QStringLiteral("image/jpeg")));
+    assert(!finished->summary.contains(QStringLiteral("QUJDREVGRw")));
+    assert(finished->images.size() == 1);
+    assert(finished->images.first().data == QByteArrayLiteral("ABCDEFG"));
+    assert(finished->images.first().mimeType == QStringLiteral("image/jpeg"));
 }
 
 void testErrorResult() {
@@ -230,6 +255,7 @@ int main() {
     testChunkedProcessing();
     testTolerance();
     testImageSummaryDoesNotLeakPayload();
+    testNestedImagePayload();
     testErrorResult();
     testPartialMessages();
     testResultUsage();

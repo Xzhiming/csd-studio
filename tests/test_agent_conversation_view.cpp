@@ -4,9 +4,11 @@
 // transcript: export → save → read → replay must round-trip the same states.
 #include <QAction>
 #include <QApplication>
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFrame>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -182,6 +184,74 @@ int main(int argc, char* argv[]) {
     check(details && !details->isVisibleTo(foldFrame),
           "clicking again collapses details");
     check(toggle && !toggle->isChecked(), "toggle reports collapsed again");
+
+    // --- Inline tool-result images ----------------------------------------
+    // capture_viewport / read_asset_image results carry a screenshot. The card
+    // shows it inline (outside the collapsed details, so it is visible right
+    // away); the transcript keeps only a flag, never the bytes.
+    QImage shot(32, 24, QImage::Format_RGB32);
+    shot.fill(Qt::darkCyan);
+    QByteArray pngBytes;
+    {
+        QBuffer buffer(&pngBytes);
+        buffer.open(QIODevice::WriteOnly);
+        shot.save(&buffer, "PNG");
+    }
+    check(!pngBytes.isEmpty(), "test screenshot encodes");
+    ToolImage toolImage;
+    toolImage.data = pngBytes;
+    toolImage.mimeType = QStringLiteral("image/png");
+
+    view.clearConversation();
+    view.addToolCall(QStringLiteral("call_shot"),
+                     QStringLiteral("mcp__csdstudio__capture_viewport"),
+                     QJsonObject());
+    view.finishToolCall(QStringLiteral("call_shot"), /*ok=*/true,
+                        QStringLiteral("已截取当前画布（32×24）。"), 8,
+                        QVector<ToolImage>{toolImage});
+    QToolButton* thumb = nullptr;
+    for (QToolButton* button : view.findChildren<QToolButton*>()) {
+        if (button->objectName() == QLatin1String("toolImageThumb")) thumb = button;
+    }
+    check(thumb != nullptr, "tool card renders an image thumbnail");
+    check(thumb && !thumb->icon().isNull(), "thumbnail carries the screenshot");
+    check(thumb && thumb->isVisibleTo(thumb->parentWidget()),
+          "thumbnail is visible without expanding the card details");
+    const QJsonObject shotEntry = view.exportEntries().last().toObject();
+    check(shotEntry.value(QStringLiteral("hasImage")).toBool(),
+          "transcript records that the card returned an image");
+    check(!QJsonDocument(shotEntry).toJson(QJsonDocument::Compact)
+               .contains(pngBytes.toBase64()),
+          "transcript never stores image bytes");
+
+    // A replayed session has no bytes to show: the card says so instead of
+    // silently looking like a text-only result.
+    QTemporaryDir imageDir;
+    check(imageDir.isValid(), "temp dir for image transcript");
+    AgentTranscriptStore::saveTranscript(imageDir.path(), view.exportEntries());
+    AgentConversationView imageReplay;
+    imageReplay.replayEntries(AgentTranscriptStore::readEntries(imageDir.path()),
+                              QStringLiteral("保存时未结束"));
+    QToolButton* replayedThumb = nullptr;
+    for (QToolButton* button : imageReplay.findChildren<QToolButton*>()) {
+        if (button->objectName() == QLatin1String("toolImageThumb")) {
+            replayedThumb = button;
+        }
+    }
+    check(replayedThumb == nullptr, "replay does not fabricate image bytes");
+    bool sawImageNote = false;
+    for (QLabel* label : imageReplay.findChildren<QLabel*>()) {
+        if (label->text().contains(QStringLiteral("图片未随会话保存"))) {
+            sawImageNote = true;
+        }
+    }
+    check(sawImageNote, "replay explains the image was not persisted");
+    check(imageReplay.exportEntries()
+              .last()
+              .toObject()
+              .value(QStringLiteral("hasImage"))
+              .toBool(),
+          "re-saving a replayed session keeps the hasImage flag");
 
     // --- Markdown assistant bubbles ---------------------------------------
     // The transcript must render model Markdown instead of showing its markers,

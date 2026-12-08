@@ -1114,9 +1114,14 @@ void BuiltinAgent::executeToolUses(const std::vector<ToolUse>& calls) {
                                          QStringLiteral("未配置工具执行器。"));
         }
         const qint64 durationMs = timer.elapsed();
+        // The model request prunes oversized images below, but the panel still
+        // shows what the tool produced: pass the raw bytes through for the card.
+        QVector<ToolImage> cardImages;
+        cardImages.reserve(static_cast<int>(result.images.size()));
+        for (const ToolImage& image : result.images) cardImages.append(image);
         emit toolCallFinished(call.name, call.id, result.ok,
                               result.ok ? result.summary : result.errorMessage,
-                              durationMs);
+                              durationMs, cardImages);
 
         QJsonArray contentItems;
         QJsonObject textItem;

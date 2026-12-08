@@ -1,9 +1,12 @@
 #pragma once
 
+#include "app/agent/AgentTypes.h"
+
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
 #include <QString>
+#include <QVector>
 
 namespace csdstudio::app::agent {
 
@@ -32,6 +35,11 @@ struct AgentEvent {
     QJsonObject input;   // ToolCallStarted
     bool ok = true;      // ToolCallFinished / TurnFinished
     QString summary;     // ToolCallFinished
+    // ToolCallFinished image blocks, already base64-decoded. The CLI echoes the
+    // tool_result content back through stream-json, so this is where the
+    // conversation view gets the screenshot bytes. The summary keeps a text
+    // placeholder instead of the payload.
+    QVector<ToolImage> images;
     qint64 durationMs = -1; // TurnFinished when reported by the CLI
     // TurnFinished token usage. -1 means the CLI did not report that field.
     qint64 inputTokens = -1;

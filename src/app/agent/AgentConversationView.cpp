@@ -1,12 +1,18 @@
 #include "app/agent/AgentConversationView.h"
 
+#include "app/ImageViewerDialog.h"
+
 #include <QAction>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
+#include <QImage>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTextDocument>
@@ -89,6 +95,74 @@ void setAssistantBubbleText(QLabel* label, const QString& markdown) {
 QString shortToolName(const QString& name) {
     const QString prefix = QStringLiteral("mcp__csdstudio__");
     return name.startsWith(prefix) ? name.mid(prefix.size()) : name;
+}
+
+// Tool results may carry screenshots (capture_viewport / read_asset_image). Show
+// them right in the card — collapsed behind no toggle, since a picture the user
+// cannot see is the reason the tool ran. Clicking opens the full-size viewer.
+void addImageThumbs(QVBoxLayout* cardLayout, const QVector<ToolImage>& images,
+                    const QString& title) {
+    if (images.isEmpty() || !cardLayout) return;
+    QWidget* parent = cardLayout->parentWidget();
+    auto* row = new QWidget(parent);
+    auto* rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 2, 0, 0);
+    rowLayout->setSpacing(6);
+
+    constexpr int kThumbSize = 88;
+    constexpr int kPreviewSize = kThumbSize - 8;
+    for (const ToolImage& image : images) {
+        const QImage full = QImage::fromData(image.data);
+        if (full.isNull()) continue;
+
+        auto* thumb = new QToolButton(row);
+        thumb->setObjectName(QStringLiteral("toolImageThumb"));
+        thumb->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        thumb->setIconSize(QSize(kPreviewSize - 4, kPreviewSize - 4));
+        thumb->setFixedSize(kThumbSize, kThumbSize);
+        thumb->setIcon(QIcon(QPixmap::fromImage(
+            full.scaled(kPreviewSize - 4, kPreviewSize - 4, Qt::KeepAspectRatio,
+                        Qt::SmoothTransformation))));
+        thumb->setCursor(Qt::PointingHandCursor);
+        thumb->setToolTip(QStringLiteral("%1 × %2 · %3 KB\n点击查看大图")
+                              .arg(full.width())
+                              .arg(full.height())
+                              .arg(static_cast<qint64>(image.data.size()) / 1024));
+        thumb->setStyleSheet(QStringLiteral(
+            "QToolButton#toolImageThumb { background:#1b1c20;"
+            " border:1px solid #3a3d46; border-radius:6px; padding:2px; }"
+            "QToolButton#toolImageThumb:hover { border-color:#5c9dff; }"));
+
+        // Hash the bytes so two shots of the same canvas never raise one stale
+        // viewer window; the payload is captured for the click, never entry text.
+        const QByteArray bytes = image.data;
+        const QString digest = QString::fromLatin1(
+            QCryptographicHash::hash(bytes, QCryptographicHash::Sha1)
+                .toHex()
+                .left(12));
+        const QString cacheKey =
+            QStringLiteral("agent-tool:%1:%2").arg(title, digest);
+        QObject::connect(thumb, &QToolButton::clicked, thumb,
+                [bytes, title, cacheKey, parent](bool) {
+                    const QImage image = QImage::fromData(bytes);
+                    if (image.isNull()) return;
+                    csdstudio::app::showImagePreview(
+                        image, title,
+                        QStringLiteral("%1 × %2 · %3 KB")
+                            .arg(image.width())
+                            .arg(image.height())
+                            .arg(static_cast<qint64>(bytes.size()) / 1024),
+                        cacheKey, parent);
+                });
+        rowLayout->addWidget(thumb);
+    }
+    if (rowLayout->count() == 0) {
+        delete row;
+        return;
+    }
+    rowLayout->addStretch(1);
+    // Between the header row and the collapsible details body.
+    cardLayout->insertWidget(1, row);
 }
 
 QString compactInput(const QJsonObject& input) {
@@ -444,6 +518,7 @@ void AgentConversationView::addToolCall(const QString& callId,
     ToolCard card;
     card.statusLabel = statusLabel;
     card.summaryLabel = summaryLabel;
+    card.layout = frameLayout;
     card.state = ToolState::Running;
     card.text = shortToolName(toolName);
     cards_.insert(key, card);
@@ -463,7 +538,8 @@ void AgentConversationView::addToolCall(const QString& callId,
 
 void AgentConversationView::finishToolCall(const QString& callId, bool ok,
                                            const QString& summary,
-                                           qint64 durationMs) {
+                                           qint64 durationMs,
+                                           const QVector<ToolImage>& images) {
     const QString key = callId.isEmpty() ? QString() : callId;
     auto it = cards_.find(key);
     if (it == cards_.end() && callId.isEmpty()) {
@@ -508,6 +584,10 @@ void AgentConversationView::finishToolCall(const QString& callId, bool ok,
         card.summaryLabel->show();
     }
 
+    // Screenshots returned by the tool (capture_viewport / read_asset_image)
+    // render inline; the transcript keeps only the hasImage flag, never bytes.
+    if (!images.isEmpty()) addImageThumbs(card.layout, images, card.text);
+
     // Mirror the settled card into the transcript log so a saved session
     // replays with the same OK/FAIL state, not a stuck "运行中".
     const auto indexIt = entryIndexByKey_.constFind(it.key());
@@ -518,6 +598,7 @@ void AgentConversationView::finishToolCall(const QString& callId, bool ok,
         entry.insert(QStringLiteral("ok"), ok);
         entry.insert(QStringLiteral("summary"), compact);
         entry.insert(QStringLiteral("durationMs"), durationMs);
+        if (!images.isEmpty()) entry.insert(QStringLiteral("hasImage"), true);
         entries_.replace(indexIt.value(), entry);
     }
     scrollToBottom();
@@ -590,6 +671,17 @@ int AgentConversationView::replayEntries(const QJsonArray& entries,
                 // replay as a live "运行中" that nothing will ever settle.
                 finishToolCall(key, false, unsettledReason, -1);
             }
+            if (entry.value(QStringLiteral("hasImage")).toBool()) {
+                // Image bytes never reach the transcript, so a replayed card
+                // says why the picture is missing instead of silently losing it.
+                appendImageNote(key, QStringLiteral("图片未随会话保存（仅保留摘要）"));
+                const auto saved = entryIndexByKey_.constFind(key);
+                if (saved != entryIndexByKey_.constEnd()) {
+                    QJsonObject patched = entries_.at(saved.value()).toObject();
+                    patched.insert(QStringLiteral("hasImage"), true);
+                    entries_.replace(saved.value(), patched);
+                }
+            }
         } else {
             continue;
         }
@@ -602,6 +694,19 @@ void AgentConversationView::finalizeStream() {
     streamLabel_ = nullptr;
     streamEntryIndex_ = -1;
     streamText_.clear();
+}
+
+void AgentConversationView::appendImageNote(const QString& key,
+                                            const QString& text) {
+    const auto it = cards_.constFind(key);
+    if (it == cards_.constEnd() || !it.value().layout) return;
+    auto* note = new QLabel(text, it.value().layout->parentWidget());
+    note->setWordWrap(true);
+    note->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    note->setStyleSheet(
+        QStringLiteral("QLabel { color:#8b919d; font-size:11px; border:none;"
+                       " background:transparent; }"));
+    it.value().layout->insertWidget(1, note);
 }
 
 void AgentConversationView::insertWidget(QWidget* widget) {

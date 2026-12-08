@@ -26,13 +26,59 @@ QString summaryBlock(const QJsonObject& block) {
     if (type == QStringLiteral("image")) {
         // Never copy the base64 payload into the event/log; it can be hundreds of
         // kilobytes for a screenshot and is useless as a one-line summary.
-        const QString mime = block.value(QStringLiteral("mimeType")).toString();
-        const int encodedBytes = block.value(QStringLiteral("data")).toString().size();
+        // The CLI echoes the API shape (data under "source"), but some proxies
+        // flatten it, so accept both.
+        const QJsonObject source = block.value(QStringLiteral("source")).toObject();
+        QString mime = block.value(QStringLiteral("mimeType")).toString();
+        if (mime.isEmpty()) {
+            mime = source.value(QStringLiteral("media_type")).toString();
+        }
+        QString data = block.value(QStringLiteral("data")).toString();
+        if (data.isEmpty()) data = source.value(QStringLiteral("data")).toString();
         return QStringLiteral("[image %1, ~%2 KB base64]")
             .arg(mime.isEmpty() ? QStringLiteral("unknown") : mime)
-            .arg((encodedBytes + 1023) / 1024);
+            .arg((data.size() + 1023) / 1024);
     }
     return compactJson(block).left(kMaxUnknownBlockChars);
+}
+
+// Decode the image blocks of a tool_result so the conversation view can show a
+// thumbnail. Bounded so a misbehaving server cannot balloon the event: a single
+// image over 8 MB or more than 16 MB in total is dropped (the text summary still
+// tells the user an image was returned).
+QVector<ToolImage> toolResultImages(const QJsonValue& content) {
+    QVector<ToolImage> images;
+    if (!content.isArray()) return images;
+
+    constexpr qint64 kMaxImageBytes = 8 * 1024 * 1024;
+    constexpr qint64 kMaxTotalImageBytes = 16 * 1024 * 1024;
+    qint64 totalBytes = 0;
+    for (const QJsonValue& value : content.toArray()) {
+        if (!value.isObject()) continue;
+        const QJsonObject block = value.toObject();
+        if (block.value(QStringLiteral("type")).toString() !=
+            QStringLiteral("image")) {
+            continue;
+        }
+        const QJsonObject source = block.value(QStringLiteral("source")).toObject();
+        QString data = block.value(QStringLiteral("data")).toString();
+        if (data.isEmpty()) data = source.value(QStringLiteral("data")).toString();
+        if (data.isEmpty()) continue;
+        const QByteArray bytes = QByteArray::fromBase64(data.toLatin1());
+        if (bytes.isEmpty() || bytes.size() > kMaxImageBytes) continue;
+        if (totalBytes + bytes.size() > kMaxTotalImageBytes) break;
+        totalBytes += bytes.size();
+
+        ToolImage image;
+        image.data = bytes;
+        image.mimeType = block.value(QStringLiteral("mimeType")).toString();
+        if (image.mimeType.isEmpty()) {
+            image.mimeType = source.value(QStringLiteral("media_type")).toString();
+        }
+        if (image.mimeType.isEmpty()) image.mimeType = QStringLiteral("image/png");
+        images.append(image);
+    }
+    return images;
 }
 
 QString toolResultSummary(const QJsonValue& content) {
@@ -203,8 +249,9 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
                 out.callId = block.value(QStringLiteral("id")).toString();
             }
             out.ok = !block.value(QStringLiteral("is_error")).toBool(false);
-            out.summary = toolResultSummary(
-                block.value(QStringLiteral("content")));
+            const QJsonValue content = block.value(QStringLiteral("content"));
+            out.summary = toolResultSummary(content);
+            out.images = toolResultImages(content);
             out.raw = event;
             events.append(out);
         }

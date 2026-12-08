@@ -945,8 +945,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
             });
     connect(launcher_, &AgentLauncher::toolCallFinished, this,
             [this](const QString& toolName, const QString& callId, bool ok,
-                   const QString& summary, qint64 durationMs) {
-                handleToolCallFinished(toolName, callId, ok, summary, durationMs);
+                   const QString& summary, qint64 durationMs,
+                   const QVector<ToolImage>& images) {
+                handleToolCallFinished(toolName, callId, ok, summary, durationMs,
+                                       images);
             });
     connect(launcher_, &AgentLauncher::turnFinished, this,
             [this](bool ok, const QString& resultText, qint64 durationMs) {
@@ -2268,7 +2270,8 @@ void AgentSessionDialog::handleToolCallStarted(const QString& toolName,
 void AgentSessionDialog::handleToolCallFinished(const QString& toolName,
                                                 const QString& callId, bool ok,
                                                 const QString& summary,
-                                                qint64 durationMs) {
+                                                qint64 durationMs,
+                                                const QVector<ToolImage>& images) {
     QString line = QStringLiteral("[%1] ← %2 %3")
                        .arg(timestamp(), shortToolName(toolName),
                             ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
@@ -2278,7 +2281,7 @@ void AgentSessionDialog::handleToolCallFinished(const QString& toolName,
     if (!compact.isEmpty()) line += QStringLiteral(" · %1").arg(compact);
     appendLog(line);
     if (conversationView_) {
-        conversationView_->finishToolCall(callId, ok, summary, durationMs);
+        conversationView_->finishToolCall(callId, ok, summary, durationMs, images);
     }
     persistTranscript();
 }

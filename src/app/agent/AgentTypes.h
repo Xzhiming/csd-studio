@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QMetaType>
 #include <QString>
 #include <vector>
 
@@ -99,3 +100,7 @@ struct ToolContext {
 };
 
 } // namespace csdstudio::app::agent
+
+// Carried through toolCallFinished signals so the conversation view can render
+// a thumbnail without re-encoding the payload.
+Q_DECLARE_METATYPE(csdstudio::app::agent::ToolImage)

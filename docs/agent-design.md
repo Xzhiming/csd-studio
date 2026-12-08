@@ -985,7 +985,10 @@ AgentEvent {
   - 工具名、中文标题、效果徽标（读取/编辑/导出/预览）。
   - 参数摘要（节点名、属性、文件路径）。
   - 结果摘要 + 成功/失败图标。
-  - 可展开结构化结果；截图缩略图可点开。
+  - 可展开结构化结果；`capture_viewport` / `read_asset_image` 等返回的截图以
+    88×88 缩略图直接显示在卡片头下方（不随详情折叠），点击用图片查看器打开原图。
+    图片字节只存在内存与模型请求中，transcript 仅记 `hasImage`；回放时显示
+    「图片未随会话保存」占位，不持久化 base64。
 - 错误卡片：
   - 错误码 + 人话说明 + 建议动作。
   - 不自动重试；提供“重试一次”按钮（用户显式操作）。
@@ -1688,6 +1691,19 @@ P3 进度（12-08）续二十九：会话 Markdown 渲染——两种运行方�
 重新渲染整段 Markdown（未闭合的围栏也能正确显示），最终聚合文本到达时再以它为准；
 气泡同时保留原始 Markdown，右键「复制全文」复制原文而不是 HTML。`test_agent_conversation_view`
 覆盖粗体 / 围栏 / 单换行 / 用户纯文本 / HTML 转义 / 流式渲染与复制动作。
+
+P3 进度（12-08）续三十：工具截图内联——`capture_viewport` 与 `read_asset_image`
+返回的图片此前在会话视图只有一行 `[image image/png, ~N KB base64]` 摘要，用户要
+看截图还得自己重新截。现在 `AgentStreamParser` 在解析 user/tool_result 时把 image
+block 解成 `ToolImage`（兼容 CLI 回显的 `source` 形状与代理的扁平形状，单张 8 MB /
+单事件 16 MB 上限），`AgentEvent` 新增 `images`；`AgentLauncher` 与内置运行时的
+`toolCallFinished` 信号把图片一并送给面板，`AgentConversationView::finishToolCall`
+在卡片头下方直接渲染 88×88 缩略图（不藏进可折叠详情，保证一眼能看到），点击用
+应用内图片查看器打开原图，缓存键为「工具名 + SHA-1 前 12 位」。图片字节不落盘：
+transcript 条目只写 `hasImage: true`，回放时卡片显示「图片未随会话保存（仅保留摘要）」，
+重新保存仍保留该标记。`test_agent_stream_parser` 断言解码出的字节与摘要不泄漏
+base64，`test_agent_conversation_view` 断言缩略图存在、transcript 不含图片字节、
+回放不伪造图片并显示占位。
 
 ---
 
