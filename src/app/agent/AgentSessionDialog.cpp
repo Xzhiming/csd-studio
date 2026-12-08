@@ -575,6 +575,8 @@ AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
             });
     connect(launcher_, &AgentLauncher::assistantText, this,
             [this](const QString& text) { handleAssistantText(text); });
+    connect(launcher_, &AgentLauncher::assistantTextDelta, this,
+            [this](const QString& text) { handleAssistantTextDelta(text); });
     connect(launcher_, &AgentLauncher::toolCallStarted, this,
             [this](const QString& toolName, const QString& callId,
                    const QJsonObject& input) {
@@ -1607,8 +1609,15 @@ QString AgentSessionDialog::selectedCliModel() const {
 
 void AgentSessionDialog::handleAssistantText(const QString& text) {
     appendLog(QStringLiteral("[%1] Agent: %2").arg(timestamp(), text));
-    if (conversationView_) conversationView_->addAssistantText(text);
+    if (conversationView_) conversationView_->finishAssistantText(text);
     persistTranscript();
+}
+
+void AgentSessionDialog::handleAssistantTextDelta(const QString& text) {
+    // Deliberately no log line and no persist per delta: a message can stream
+    // hundreds of chunks and persistTranscript rewrites the whole snapshot. The
+    // final assistant text above persists the completed bubble.
+    if (conversationView_) conversationView_->appendAssistantDelta(text);
 }
 
 void AgentSessionDialog::handleToolCallStarted(const QString& toolName,

@@ -109,6 +109,37 @@ int main(int argc, char* argv[]) {
     check(view.assistantBubbleCount() == 1, "transcript usable after clear");
     check(view.toolCardCount() == 0, "clear stays empty for tools");
 
+    // --- Streaming assistant text -----------------------------------------
+    view.clearConversation();
+    view.appendAssistantDelta(QStringLiteral("你"));
+    view.appendAssistantDelta(QStringLiteral("好"));
+    check(view.assistantBubbleCount() == 1, "deltas share one bubble");
+    view.finishAssistantText(QStringLiteral("你好"));
+    check(view.assistantBubbleCount() == 1,
+          "the aggregated message does not add a second bubble");
+    QJsonArray streamEntries = view.exportEntries();
+    check(streamEntries.size() == 1, "one entry for a streamed message");
+    check(streamEntries.first().toObject().value(QStringLiteral("text")).toString() ==
+              QStringLiteral("你好"),
+          "streamed entry is replaced by the authoritative text");
+
+    // A tool card / system line in between ends the live bubble, so the next
+    // delta starts a new one instead of extending the previous message.
+    view.appendAssistantDelta(QStringLiteral("第一段"));
+    view.addSystemLine(QStringLiteral("本轮结束"));
+    view.appendAssistantDelta(QStringLiteral("第二段"));
+    view.finishAssistantText(QStringLiteral("第二段"));
+    check(view.assistantBubbleCount() == 3,
+          "streams split by another transcript item are separate bubbles");
+
+    // Leading whitespace from a first delta must not create an empty bubble.
+    view.clearConversation();
+    view.appendAssistantDelta(QStringLiteral("\n"));
+    check(view.assistantBubbleCount() == 0, "whitespace-only delta creates no bubble");
+    view.finishAssistantText(QStringLiteral("纯文本"));
+    check(view.assistantBubbleCount() == 1,
+          "final text still shows when all deltas were whitespace");
+
     // --- Persistence round-trip -------------------------------------------
     QTemporaryDir dir;
     check(dir.isValid(), "temp dir for transcript store");

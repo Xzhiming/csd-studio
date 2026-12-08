@@ -243,8 +243,33 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
         return events;
     }
 
-    // stream_event wrappers appear when --include-partial-messages is enabled.
-    // We never enable it, so ignoring them avoids duplicate assistant text.
+    // With --include-partial-messages the CLI forwards the API's SSE frames as
+    // stream_event wrappers before the aggregated assistant message. Only the
+    // text deltas matter here; thinking and tool-input deltas stay invisible.
+    if (type == QStringLiteral("stream_event")) {
+        const QJsonObject inner =
+            event.value(QStringLiteral("event")).toObject();
+        if (inner.value(QStringLiteral("type")).toString() ==
+            QStringLiteral("content_block_delta")) {
+            const QJsonObject delta =
+                inner.value(QStringLiteral("delta")).toObject();
+            if (delta.value(QStringLiteral("type")).toString() ==
+                QStringLiteral("text_delta")) {
+                const QString text = delta.value(QStringLiteral("text")).toString();
+                if (!text.isEmpty()) {
+                    AgentEvent out;
+                    out.type = AgentEventType::AssistantTextDelta;
+                    out.text = text;
+                    out.raw = event;
+                    events.append(out);
+                    return events;
+                }
+            }
+        }
+        events.append(ignoredEvent(event));
+        return events;
+    }
+
     events.append(ignoredEvent(event));
     return events;
 }

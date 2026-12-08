@@ -1534,6 +1534,20 @@ P3 进度（12-08）续十六：设计图 → UI 工作流——新增第 7 个�
 `packaging/agent/skills` 复制进产物，开发环境能找到 Skill 而发行版一个都没有；现在
 分别复制到 `Contents/Resources/agent/skills` 与 `<app>/agent/skills`。
 
+P3 进度（12-08）续十七：CLI 真流式输出——启动参数加入
+`--include-partial-messages`，CLI 把接口的 SSE 帧以 `stream_event` 包装逐个转发。
+`AgentStreamParser` 只把 `content_block_delta` 中的 `text_delta` 转成新的
+`AssistantTextDelta` 事件（思考增量 `thinking_delta`、工具入参 `input_json_delta`
+保持不可见），聚合后的 `assistant` 事件仍照常送达。`AgentConversationView` 新增
+`appendAssistantDelta` / `finishAssistantText`：增量共用同一个气泡原地增长，
+最终消息到达时用权威文本替换该气泡（含首尾空白归一），不会出现“流式一份 + 完整
+一份”的重复；工具卡片、系统行、用户消息会结束当前流，避免下一段增量接在旧气泡后面；
+纯空白首包不创建空气泡。逐字增量不写日志、不重写 `transcript.jsonl`，只有最终文本、
+卡片与回合结束持久化。`test_agent_stream_parser` 覆盖增量拼接与思考过滤，
+`test_agent_conversation_view` 覆盖气泡合并/替换/分隔/空白首包，
+`test_agent_launcher` 断言参数并新增假 CLI 增量顺序用例；真实 CLI 探针（代理模型）
+观察到 156 个 1–3 字增量在约 20 秒内陆续到达，最终文本与拼接结果一致。
+
 ---
 
 ## 16. 风险与开放问题

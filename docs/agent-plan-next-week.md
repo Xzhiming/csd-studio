@@ -250,3 +250,12 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   自查/汇报要求（已有自定义指令需确认覆盖）。`test_agent_bridge` 补 Skill 数量/可用性、
   initialize 索引与模板断言；真实面板探针验证显隐与模板填充。打包脚本补复制
   `packaging/agent/skills`（此前发行版缺全部 Skill）。
+- 12-08 续四十二（P3 CLI 真流式输出）：启动参数加 `--include-partial-messages`，
+  `AgentStreamParser` 把 `stream_event` 的 `text_delta` 转成 `AssistantTextDelta`
+  （思考 / 工具入参增量忽略），聚合后的 `assistant` 仍照常送达。对话页新增
+  `appendAssistantDelta` / `finishAssistantText`：增量在同一气泡内原地增长，最终
+  文本到达时替换气泡，不产生重复；工具卡片 / 系统行 / 用户消息结束当前流，空白首包
+  不建空气泡。逐字增量不写日志、不重写 transcript，只在最终文本与回合结束落盘。
+  `test_agent_stream_parser` / `test_agent_conversation_view` / `test_agent_launcher`
+  补增量解析、气泡合并与假 CLI 顺序用例；真实 CLI（代理模型）探针实测 156 个增量
+  在约 20 秒内陆续到达。

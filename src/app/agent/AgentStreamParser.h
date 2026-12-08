@@ -12,6 +12,10 @@ namespace csdstudio::app::agent {
 enum class AgentEventType {
     SessionInit,
     AssistantText,
+    // Incremental assistant text from a stream_event content_block_delta. The
+    // final AssistantText for the same message still follows; consumers replace
+    // the streamed bubble with that authoritative text instead of appending it.
+    AssistantTextDelta,
     ToolCallStarted,
     ToolCallFinished,
     TurnFinished,
@@ -21,7 +25,7 @@ enum class AgentEventType {
 
 struct AgentEvent {
     AgentEventType type = AgentEventType::Ignored;
-    QString text;        // AssistantText / TurnFinished result / UnparsedLine
+    QString text;        // AssistantText / AssistantTextDelta / TurnFinished result / UnparsedLine
     QString sessionId;   // SessionInit
     QString toolName;    // ToolCallStarted / ToolCallFinished
     QString callId;      // ToolCallStarted / ToolCallFinished

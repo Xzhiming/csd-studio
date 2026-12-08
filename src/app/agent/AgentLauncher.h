@@ -95,6 +95,9 @@ public:
 signals:
     void started(const QString& sessionId, const QJsonObject& initEvent);
     void assistantText(const QString& text);
+    // Incremental text while the model is still generating. The final
+    // assistantText for the same message follows and wins.
+    void assistantTextDelta(const QString& text);
     void toolCallStarted(const QString& toolName, const QString& callId,
                          const QJsonObject& input);
     void toolCallFinished(const QString& toolName, const QString& callId,

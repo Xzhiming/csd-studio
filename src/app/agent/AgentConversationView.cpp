@@ -80,6 +80,8 @@ AgentConversationView::AgentConversationView(QWidget* parent)
 }
 
 void AgentConversationView::clearConversation() {
+    // Drop the stream linkage before the widgets it points at are destroyed.
+    finalizeStream();
     while (QLayoutItem* item = layout_->takeAt(0)) {
         if (QWidget* widget = item->widget()) {
             // A widget pulled from the layout stays a visible child until it is
@@ -100,6 +102,7 @@ void AgentConversationView::clearConversation() {
 
 void AgentConversationView::addUserMessage(const QString& text) {
     if (text.trimmed().isEmpty()) return;
+    finalizeStream();
     insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user")));
     QJsonObject entry;
     entry.insert(QStringLiteral("kind"), QStringLiteral("user"));
@@ -109,6 +112,7 @@ void AgentConversationView::addUserMessage(const QString& text) {
 
 void AgentConversationView::addAssistantText(const QString& text) {
     if (text.trimmed().isEmpty()) return;
+    finalizeStream();
     insertWidget(
         makeBubble(content_, text.trimmed(), QStringLiteral("assistant")));
     ++assistantBubbles_;
@@ -118,7 +122,60 @@ void AgentConversationView::addAssistantText(const QString& text) {
     entries_.append(entry);
 }
 
+void AgentConversationView::appendAssistantDelta(const QString& delta) {
+    if (delta.isEmpty()) return;
+    streamText_ += delta;
+
+    if (!streamLabel_) {
+        // The first delta often starts with whitespace (a leading newline or
+        // indentation). Do not create a bubble that may stay empty forever.
+        if (streamText_.trimmed().isEmpty()) return;
+        streamLabel_ =
+            makeBubble(content_, streamText_, QStringLiteral("assistant"));
+        insertWidget(streamLabel_);
+        ++assistantBubbles_;
+        QJsonObject entry;
+        entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
+        entry.insert(QStringLiteral("text"), streamText_);
+        streamEntryIndex_ = entries_.size();
+        entries_.append(entry);
+        return;
+    }
+
+    streamLabel_->setText(streamText_);
+    if (streamEntryIndex_ >= 0 && streamEntryIndex_ < entries_.size()) {
+        QJsonObject entry = entries_.at(streamEntryIndex_).toObject();
+        entry.insert(QStringLiteral("text"), streamText_);
+        entries_.replace(streamEntryIndex_, entry);
+    }
+    scrollToBottom();
+}
+
+void AgentConversationView::finishAssistantText(const QString& text) {
+    const QString finalText = text.trimmed();
+    if (!streamLabel_) {
+        // No deltas arrived (old CLI, non-streaming provider, or a replay): show
+        // the message the normal way.
+        streamText_.clear();
+        addAssistantText(text);
+        return;
+    }
+
+    // The aggregated assistant message is authoritative; replace whatever the
+    // deltas accumulated (normally identical, minus whitespace differences).
+    const QString shown = finalText.isEmpty() ? streamText_ : finalText;
+    if (shown != streamText_) streamLabel_->setText(shown);
+    if (streamEntryIndex_ >= 0 && streamEntryIndex_ < entries_.size()) {
+        QJsonObject entry = entries_.at(streamEntryIndex_).toObject();
+        entry.insert(QStringLiteral("text"), shown);
+        entries_.replace(streamEntryIndex_, entry);
+    }
+    finalizeStream();
+    scrollToBottom();
+}
+
 void AgentConversationView::addSystemLine(const QString& text) {
+    finalizeStream();
     auto* label = new QLabel(text, content_);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -135,6 +192,9 @@ void AgentConversationView::addSystemLine(const QString& text) {
 void AgentConversationView::addToolCall(const QString& callId,
                                         const QString& toolName,
                                         const QJsonObject& input) {
+    // A tool_use is a different content block; stop extending any live text
+    // bubble with it.
+    finalizeStream();
     // A tool_use normally carries an ID, but the transcript must not depend on
     // it: fall back to a private key so two anonymous calls of the same tool
     // stay separate cards.
@@ -349,6 +409,12 @@ int AgentConversationView::replayEntries(const QJsonArray& entries,
         ++shown;
     }
     return shown;
+}
+
+void AgentConversationView::finalizeStream() {
+    streamLabel_ = nullptr;
+    streamEntryIndex_ = -1;
+    streamText_.clear();
 }
 
 void AgentConversationView::insertWidget(QWidget* widget) {

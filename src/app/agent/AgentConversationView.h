@@ -29,6 +29,11 @@ public:
 
     void addUserMessage(const QString& text);
     void addAssistantText(const QString& text);
+    // Streaming variant: deltas extend one bubble until finishAssistantText
+    // arrives with the CLI's authoritative text for the message (or until any
+    // other transcript item finalises the stream).
+    void appendAssistantDelta(const QString& delta);
+    void finishAssistantText(const QString& text);
     void addSystemLine(const QString& text);
     void addToolCall(const QString& callId, const QString& toolName,
                      const QJsonObject& input);
@@ -65,6 +70,9 @@ private:
 
     void insertWidget(QWidget* widget);
     void scrollToBottom();
+    // Stops treating the next assistant text as a continuation of the live
+    // stream. The text already shown stays; only the linkage is dropped.
+    void finalizeStream();
 
     QWidget* content_ = nullptr;
     QVBoxLayout* layout_ = nullptr;
@@ -76,6 +84,10 @@ private:
     QHash<QString, int> entryIndexByKey_;
     int assistantBubbles_ = 0;
     int anonymousCards_ = 0;
+    // Live streaming bubble: deltas append to this label/entry in place.
+    QLabel* streamLabel_ = nullptr;
+    int streamEntryIndex_ = -1;
+    QString streamText_;
     bool scrollPending_ = false;
 };
 

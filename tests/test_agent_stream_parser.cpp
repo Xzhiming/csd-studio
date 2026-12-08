@@ -143,6 +143,55 @@ void testErrorResult() {
     assert(result->text == QStringLiteral("Invalid API key"));
 }
 
+// --include-partial-messages adds stream_event wrappers before the aggregated
+// assistant message. Text deltas become incremental events; thinking and
+// tool-input deltas stay hidden; the final assistant text is still delivered.
+void testPartialMessages() {
+    AgentStreamParser parser;
+    const QList<AgentEvent> events = parser.feed(
+        R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}},"session_id":"s"})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先想想"}}})"
+        "\n"
+        R"({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"先想想"}]}})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"你"}}})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"好"}}})"
+        "\n"
+        R"({"type":"assistant","message":{"content":[{"type":"text","text":"你好"}]}})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"content_block_stop","index":1}})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"message_stop"}})"
+        "\n"
+        R"({"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"x\""}}})"
+        "\n");
+
+    assert(countType(events, AgentEventType::UnparsedLine) == 0);
+    assert(countType(events, AgentEventType::AssistantTextDelta) == 2);
+    assert(countType(events, AgentEventType::AssistantText) == 1);
+
+    QString streamed;
+    for (const AgentEvent& event : events) {
+        if (event.type == AgentEventType::AssistantTextDelta) streamed += event.text;
+    }
+    assert(streamed == QStringLiteral("你好"));
+
+    // The aggregated message still arrives; the UI replaces its bubble with it.
+    const AgentEvent* final = firstOfType(events, AgentEventType::AssistantText);
+    assert(final && final->text == QStringLiteral("你好"));
+    // Thinking blocks never surface as assistant text.
+    for (const AgentEvent& event : events) {
+        assert(!event.text.contains(QStringLiteral("先想想")) ||
+               event.type == AgentEventType::Ignored);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -151,6 +200,7 @@ int main() {
     testTolerance();
     testImageSummaryDoesNotLeakPayload();
     testErrorResult();
+    testPartialMessages();
     std::cout << "test_agent_stream_parser passed\n";
     return 0;
 }

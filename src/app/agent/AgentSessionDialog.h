@@ -101,6 +101,7 @@ private:
     // current text is passed as `--model` (an alias like "opus" or a full ID).
     QString selectedCliModel() const;
     void handleAssistantText(const QString& text);
+    void handleAssistantTextDelta(const QString& text);
     void handleToolCallStarted(const QString& toolName, const QString& callId,
                                const QJsonObject& input);
     void handleToolCallFinished(const QString& toolName, const QString& callId,

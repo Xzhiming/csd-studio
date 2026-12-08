@@ -244,6 +244,10 @@ QStringList AgentLauncher::argumentsFor(const QString& configPath,
         QStringLiteral("-p"),
         QStringLiteral("--output-format"), QStringLiteral("stream-json"),
         QStringLiteral("--verbose"),
+        // Forward the API's SSE frames so the panel can render text as it is
+        // generated instead of waiting for the whole message. The aggregated
+        // assistant event still follows and remains the authoritative text.
+        QStringLiteral("--include-partial-messages"),
     };
     // Empty means "let the CLI use whatever its own config selects".
     if (!model.trimmed().isEmpty()) {
@@ -461,6 +465,10 @@ void AgentLauncher::handleEvent(const AgentEvent& event) {
 
     case AgentEventType::AssistantText:
         emit assistantText(event.text);
+        break;
+
+    case AgentEventType::AssistantTextDelta:
+        emit assistantTextDelta(event.text);
         break;
 
     case AgentEventType::ToolCallStarted:

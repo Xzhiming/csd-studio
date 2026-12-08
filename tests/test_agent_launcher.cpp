@@ -149,6 +149,7 @@ void testHappyPath(const QString& dir) {
     assert(args.contains(QStringLiteral("--strict-mcp-config")));
     assert(args.contains(QStringLiteral("--output-format")));
     assert(args.contains(QStringLiteral("stream-json")));
+    assert(args.contains(QStringLiteral("--include-partial-messages")));
     assert(args.contains(QStringLiteral("--allowedTools")));
     assert(args.contains(QStringLiteral("mcp__csdstudio")));
     assert(args.contains(configPath));
@@ -179,6 +180,9 @@ void testArgumentsForModel() {
         QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"));
     assert(!defaults.contains(QStringLiteral("--model")));
     assert(defaults.last() == QStringLiteral("读取"));
+    // Streaming is requested on every launch; the aggregated message still
+    // arrives afterwards as the authoritative text.
+    assert(defaults.contains(QStringLiteral("--include-partial-messages")));
 
     const QStringList pinned = AgentLauncher::argumentsFor(
         QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"),
@@ -217,6 +221,64 @@ void testArgumentsForModel() {
         QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"), QString(),
         QStringLiteral("  "));
     assert(!noResume.contains(QStringLiteral("--resume")));
+}
+
+// With --include-partial-messages the CLI emits text deltas before the
+// aggregated assistant message; the launcher must surface both, in order.
+void testStreamingText(const QString& dir) {
+    const QString exePath = dir + QStringLiteral("/fake-claude-stream");
+    assert(writeExecutable(
+        exePath,
+        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_stream\"}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\","
+        "\"message\":{\"id\":\"msg_1\"}}}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
+        "\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"你\"}}}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
+        "\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考中\"}}}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
+        "\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"好\"}}}'\n"
+        "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
+        "{\"type\":\"text\",\"text\":\"你好\"}]}}'\n"
+        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
+        "\"result\":\"你好\",\"duration_ms\":9}'\n"
+        "exit 0\n"));
+
+    const QString configPath = dir + QStringLiteral("/mcp-stream.json");
+    writeConfig(configPath);
+
+    AgentLauncher launcher;
+    QString streamed;
+    int deltaCount = 0;
+    QStringList finalTexts;
+    bool sawResult = false;
+    QObject::connect(&launcher, &AgentLauncher::assistantTextDelta,
+                     [&](const QString& text) {
+                         ++deltaCount;
+                         streamed += text;
+                     });
+    QObject::connect(&launcher, &AgentLauncher::assistantText,
+                     [&](const QString& text) { finalTexts.append(text); });
+    QObject::connect(&launcher, &AgentLauncher::turnFinished,
+                     [&](bool ok, const QString&, qint64) { sawResult = ok; });
+
+    QEventLoop loop;
+    QObject::connect(&launcher, &AgentLauncher::finished,
+                     [&](int, QProcess::ExitStatus) { loop.quit(); });
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+
+    qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
+    QString error;
+    assert(launcher.start(configPath, QStringLiteral("打招呼"), &error));
+    loop.exec();
+    qunsetenv("CSDSTUDIO_CLAUDE_EXECUTABLE");
+
+    assert(deltaCount == 2);
+    assert(streamed == QStringLiteral("你好"));
+    // Thinking deltas never reach the transcript; the aggregated text does.
+    assert(finalTexts.size() == 1);
+    assert(finalTexts.first() == QStringLiteral("你好"));
+    assert(sawResult);
 }
 
 // Two launches against one fake CLI: the second must pass --resume with the
@@ -475,6 +537,7 @@ int main(int argc, char* argv[]) {
     testArgumentsForModel();
     testCliModelCatalog(dir.path());
     testResumeLifecycle(dir.path());
+    testStreamingText(dir.path());
     testAuthFailure(dir.path());
     testToolCallLifecycle(dir.path());
     testCancelLifecycle(dir.path());
