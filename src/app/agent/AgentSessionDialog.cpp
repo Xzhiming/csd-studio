@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
@@ -32,6 +33,7 @@
 #include <QPlainTextEdit>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -52,6 +54,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
 #include "app/agent/AgentPromptImages.h"
+#include "app/agent/AgentSessionExport.h"
 #include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTranscriptStore.h"
 #include "app/agent/BuiltinAgent.h"
@@ -764,6 +767,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     historyButton_ = new QPushButton(QStringLiteral("历史会话"), this);
     historyButton_->setToolTip(QStringLiteral(
         "回看已保存的会话记录（对话与 Review，只读）；发送新指令即回到当前会话。"));
+    exportButton_ = new QPushButton(QStringLiteral("导出会话"), this);
+    exportButton_->setToolTip(
+        QStringLiteral("把当前（或正在回看的）会话导出为 Markdown，"
+                       "包含对话、工具调用、Review 与用量。"));
     copyCommandButton_ = new QPushButton(QStringLiteral("复制命令"), this);
     copyCommandButton_->setToolTip(
         QStringLiteral("复制可直接在终端运行的兜底命令。"));
@@ -774,7 +781,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
     closeButton->setToolTip(
         QStringLiteral("隐藏面板并停止进程；会话记录保留，下次打开可继续。"));
-    for (QPushButton* button : {historyButton_, copyCommandButton_, restartButton_, closeButton}) {
+    for (QPushButton* button :
+         {historyButton_, exportButton_, copyCommandButton_, restartButton_, closeButton}) {
         button->setObjectName(QStringLiteral("ghostButton"));
         button->setCursor(Qt::PointingHandCursor);
     }
@@ -784,6 +792,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     auto* footer = new QHBoxLayout();
     footer->setSpacing(2);
     footer->addWidget(historyButton_);
+    footer->addWidget(exportButton_);
     footer->addWidget(restartButton_);
     footer->addWidget(copyCommandButton_);
     footer->addStretch(1);
@@ -797,6 +806,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
             &AgentSessionDialog::copyFallbackCommand);
     connect(historyButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::openHistoryPicker);
+    connect(exportButton_, &QPushButton::clicked, this,
+            &AgentSessionDialog::exportSession);
     connect(sendButton_, &QPushButton::clicked, this, &AgentSessionDialog::startAgent);
     // Enter in the composer sends the next turn, like a chat box; the key is
     // handled in eventFilter so Shift+Enter can still insert a newline.
@@ -1516,6 +1527,12 @@ void AgentSessionDialog::updateUi() {
     updateReplayUi();
     // History browsing is read-only; it needs no live turn and stays available.
     if (historyButton_) historyButton_->setEnabled(!running);
+    if (exportButton_) {
+        const bool hasTranscript =
+            conversationView_ && !conversationView_->exportEntries().isEmpty();
+        exportButton_->setEnabled(
+            !running && (hasTranscript || !reviewTurnId_.isEmpty() || historyReview_));
+    }
 
     if (copyCommandButton_) {
         copyCommandButton_->setVisible(!builtinMode() && sessionReady &&
@@ -2020,10 +2037,8 @@ void AgentSessionDialog::persistTranscript() {
                                          conversationView_->exportEntries());
 }
 
-void AgentSessionDialog::persistReview(const QString& turnId) {
-    if (replayMode_ || !bridge_ || turnId.isEmpty()) return;
-    const QString dir = bridge_->auditSessionDir();
-    if (dir.isEmpty()) return;
+QJsonObject AgentSessionDialog::reviewSnapshotForTurn(const QString& turnId) const {
+    if (!bridge_ || turnId.isEmpty()) return QJsonObject();
     const AgentBridge::TurnReview review = bridge_->turnReview(turnId);
     QJsonObject snapshot;
     snapshot.insert(QStringLiteral("turnId"), turnId);
@@ -2031,7 +2046,98 @@ void AgentSessionDialog::persistReview(const QString& turnId) {
     snapshot.insert(QStringLiteral("durationMs"), lastTurnDurationMs_);
     snapshot.insert(QStringLiteral("toolCalls"), review.toolCalls);
     snapshot.insert(QStringLiteral("nodeChanges"), review.nodeChanges);
-    AgentTranscriptStore::saveReview(dir, turnId, snapshot);
+    return snapshot;
+}
+
+void AgentSessionDialog::persistReview(const QString& turnId) {
+    if (replayMode_ || !bridge_ || turnId.isEmpty()) return;
+    const QString dir = bridge_->auditSessionDir();
+    if (dir.isEmpty()) return;
+    AgentTranscriptStore::saveReview(dir, turnId, reviewSnapshotForTurn(turnId));
+}
+
+void AgentSessionDialog::exportSession() {
+    if (!conversationView_) return;
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 运行中，结束本轮后再导出会话。")
+                      .arg(timestamp()));
+        return;
+    }
+
+    AgentSessionExport::SessionInfo info;
+    QJsonArray entries = conversationView_->exportEntries();
+    QJsonObject review;
+    QJsonObject meta;
+    bool haveMeta = false;
+    bool historical = false;
+    if (replayMode_ && !replayDir_.isEmpty()) {
+        historical = true;
+        info.sessionLabel = QFileInfo(replayDir_).fileName();
+        // Export the saved transcript itself, without the replay banner lines
+        // the panel adds to the view.
+        entries = AgentTranscriptStore::readEntries(replayDir_);
+        meta = AgentTranscriptStore::loadSessionMeta(replayDir_, &haveMeta);
+        review = AgentTranscriptStore::loadLatestReview(replayDir_);
+    } else if (historyReview_ && !restoredSessionDir_.isEmpty()) {
+        historical = true;
+        info.sessionLabel = QFileInfo(restoredSessionDir_).fileName();
+        meta = AgentTranscriptStore::loadSessionMeta(restoredSessionDir_, &haveMeta);
+        review = AgentTranscriptStore::loadLatestReview(restoredSessionDir_);
+    } else {
+        const QString dir = bridge_ ? bridge_->auditSessionDir() : QString();
+        if (!dir.isEmpty()) info.sessionLabel = QFileInfo(dir).fileName();
+        review = reviewSnapshotForTurn(reviewTurnId_);
+    }
+
+    if (haveMeta) {
+        info.projectRoot = meta.value(QStringLiteral("projectRoot")).toString();
+        info.runMode = meta.value(QStringLiteral("runMode")).toString();
+        info.model = meta.value(QStringLiteral("model")).toString();
+        info.profile = meta.value(QStringLiteral("profile")).toString();
+        info.updatedAt = meta.value(QStringLiteral("updatedAt")).toString();
+        info.usage = meta.value(QStringLiteral("usage")).toObject();
+    } else if (!historical) {
+        info.projectRoot =
+            bridge_ && bridge_->host() ? bridge_->host()->projectRoot() : QString();
+        info.runMode = builtinMode() ? QStringLiteral("builtin")
+                                     : QStringLiteral("cli");
+        if (builtinMode()) {
+            info.model = selectedBuiltinModel();
+        } else {
+            info.model = cliReportedModel_.isEmpty() ? selectedCliModel()
+                                                     : cliReportedModel_;
+        }
+        info.profile = selectedProfile() == Profile::Edit ? QStringLiteral("edit")
+                                                          : QStringLiteral("read");
+        info.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        info.usage = usageMeta();
+    }
+
+    if (entries.isEmpty() && review.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 当前没有可导出的会话内容。").arg(timestamp()));
+        return;
+    }
+    const QString markdown = AgentSessionExport::toMarkdown(info, entries, review);
+    const QString root =
+        info.projectRoot.isEmpty() ? QDir::homePath() : info.projectRoot;
+    const QString defaultPath =
+        QDir(root).filePath(AgentSessionExport::suggestedFileName());
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出会话"), defaultPath,
+        QStringLiteral("Markdown (*.md);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text) ||
+        file.write(markdown.toUtf8()) < 0 || !file.commit()) {
+        QMessageBox::warning(this, QStringLiteral("导出会话"),
+                             QStringLiteral("无法写入 %1。").arg(path));
+        appendLog(QStringLiteral("[%1] 导出会话失败：%2").arg(timestamp(), path));
+        return;
+    }
+    appendLog(QStringLiteral("[%1] 已导出会话到 %2（%3 字符）。")
+                  .arg(timestamp(), path)
+                  .arg(markdown.size()));
 }
 
 void AgentSessionDialog::openHistoryPicker() {
@@ -2251,17 +2357,10 @@ void AgentSessionDialog::replaySession(const QString& sessionDir) {
 bool AgentSessionDialog::showReviewSnapshot(const QString& sessionDir,
                                             const QString& statusText) {
     if (!reviewTree_ || sessionDir.isEmpty()) return false;
-    const QDir dir(sessionDir);
-    const QStringList reviews =
-        dir.entryList({QStringLiteral("review-*.json")}, QDir::Files, QDir::Time);
     QString lastTurnId;
-    if (!reviews.isEmpty()) {
-        const QString file = reviews.first();
-        lastTurnId = file.mid(7, file.size() - 7 - 5); // strip review- / .json
-    }
     bool found = false;
     const QJsonObject snapshot =
-        AgentTranscriptStore::loadReview(sessionDir, lastTurnId, &found);
+        AgentTranscriptStore::loadLatestReview(sessionDir, &lastTurnId, &found);
     reviewTree_->clear();
     if (found) {
         const QJsonArray calls = snapshot.value(QStringLiteral("toolCalls")).toArray();
@@ -2355,6 +2454,11 @@ void AgentSessionDialog::updateReplayUi() {
     if (undoButton_) undoButton_->setEnabled(false);
     if (undoDocButton_) undoDocButton_->setEnabled(false);
     if (rollbackButton_) rollbackButton_->setEnabled(false);
+    // The replayed transcript is exportable even though live actions are not.
+    if (exportButton_) {
+        exportButton_->setEnabled(conversationView_ &&
+                                  !conversationView_->exportEntries().isEmpty());
+    }
 }
 
 void AgentSessionDialog::updateCliModelLabel() {

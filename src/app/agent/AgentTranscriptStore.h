@@ -37,6 +37,10 @@ void saveReview(const QString& sessionDir, const QString& turnId,
 // one was found.
 QJsonObject loadReview(const QString& sessionDir, const QString& turnId,
                        bool* ok = nullptr);
+// Loads the newest review-*.json in the session directory (file mtime order).
+// `turnId` (when given) receives its turn id; `ok` reports whether one existed.
+QJsonObject loadLatestReview(const QString& sessionDir,
+                             QString* turnId = nullptr, bool* ok = nullptr);
 
 // Session directories under auditDirectory that have a transcript, newest
 // first, capped at maxSessions. Session ids start with the project tag, so

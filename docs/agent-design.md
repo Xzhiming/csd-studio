@@ -1718,6 +1718,16 @@ transcript、按 `canResumeSession` 校验工程与工具集指纹，并经 `--r
 内置运行时的用量也一并写进 meta，便于会话记录完整。`test_agent_conversation_view`
 覆盖工程前缀过滤、`canResumeSession` 的工程/指纹/会话 id 分支与用量 meta 往返。
 
+P3 进度（12-09）续三十二：会话导出——面板底部新增「导出会话」，可把当前、
+历史回放或恢复中的会话导出为 Markdown：头部包含会话 id、工程、时间、运行方式、
+模型、权限与 token/费用；正文按用户 / Agent / 系统行 / 工具调用展开，工具调用
+保留 OK/失败、耗时、参数与结果预览，未结束调用标「未完成」，截图标记「未随会话
+保存」；末尾附 Review 快照（节点属性 before → after、工具调用结果）。导出逻辑
+放在 `AgentSessionExport`（纯文本，可单测），回放时读取磁盘 transcript 而不是
+面板里的回放提示行；`AgentTranscriptStore::loadLatestReview` 统一读取最近一轮
+Review 快照（Review 页、导出、恢复共用）。`test_agent_session_export` 覆盖
+元数据、用量、工具状态、Review 属性差异与空会话输出。
+
 ---
 
 ## 16. 风险与开放问题

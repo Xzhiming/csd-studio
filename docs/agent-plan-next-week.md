@@ -360,3 +360,10 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   回看。用量随 `session-meta.json` 持久化（内置/CLI 都写），自动恢复与手动继续
   都显示累计 token/费用，下一轮继续累加。`test_agent_conversation_view` 覆盖
   前缀过滤、可继续判定分支与用量 meta 往返。
+- 12-09 续五十七（P3 会话导出）：面板底部新增「导出会话」，把当前 / 回放 /
+  恢复中的会话写成 Markdown：会话与用量元数据、对话与工具调用（OK/失败、耗时、
+  参数/结果、未完成与截图占位）、Review 节点属性 before → after 与工具结果。
+  导出为纯文本 `AgentSessionExport`（可单测），回放时读磁盘 transcript，避免
+  把回放提示行写进导出；`AgentTranscriptStore::loadLatestReview` 统一读取最近
+  一轮 Review 快照。`test_agent_session_export` 覆盖元数据、用量、工具状态、
+  Review 差异与空会话。

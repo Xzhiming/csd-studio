@@ -183,6 +183,8 @@ add_executable(CSDStudio
     src/app/agent/AgentPromptImages.cpp
     src/app/agent/AgentTranscriptStore.h
     src/app/agent/AgentTranscriptStore.cpp
+    src/app/agent/AgentSessionExport.h
+    src/app/agent/AgentSessionExport.cpp
     src/app/agent/BuiltinAgent.h
     src/app/agent/BuiltinAgent.cpp
     src/app/agent/AgentKeyStore.h
@@ -704,6 +706,16 @@ target_link_libraries(test_agent_conversation_view PRIVATE Qt6::Widgets)
 add_test(NAME test_agent_conversation_view COMMAND test_agent_conversation_view)
 set_tests_properties(test_agent_conversation_view PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_agent_session_export
+    tests/test_agent_session_export.cpp
+    src/app/agent/AgentSessionExport.h
+    src/app/agent/AgentSessionExport.cpp
+)
+target_include_directories(test_agent_session_export PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_session_export PRIVATE Qt6::Core)
+add_test(NAME test_agent_session_export COMMAND test_agent_session_export)
+set_tests_properties(test_agent_session_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_output_panel
     tests/test_output_panel.cpp
     src/app/panels/OutputPanel.cpp
@@ -741,6 +753,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_launcher
     test_agent_env_check
     test_agent_conversation_view
+    test_agent_session_export
     test_builtin_agent
 )
 foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)

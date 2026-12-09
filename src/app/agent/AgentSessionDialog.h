@@ -174,6 +174,11 @@ private:
     // read-only; sending exits the replay back into a live session.
     void persistTranscript();
     void persistReview(const QString& turnId);
+    // Same snapshot persistReview() writes, built on demand for export.
+    QJsonObject reviewSnapshotForTurn(const QString& turnId) const;
+    // Exports the live transcript (or the replayed one) plus Review and usage
+    // as Markdown, so a session can be shared or archived outside the app.
+    void exportSession();
     void openHistoryPicker();
     void replaySession(const QString& sessionDir);
     // Makes a saved CLI conversation the live one: restores its transcript,
@@ -292,6 +297,7 @@ private:
     QWidget* activityPage_ = nullptr;
     QTreeWidget* activityTree_ = nullptr;
     QPushButton* historyButton_ = nullptr;
+    QPushButton* exportButton_ = nullptr;
     QPushButton* copyCommandButton_ = nullptr;
     QLabel* replayBanner_ = nullptr;
     QPushButton* sendButton_ = nullptr;

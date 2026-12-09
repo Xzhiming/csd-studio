@@ -97,6 +97,22 @@ QJsonObject loadReview(const QString& sessionDir, const QString& turnId, bool* o
     return document.object();
 }
 
+QJsonObject loadLatestReview(const QString& sessionDir, QString* turnId, bool* ok) {
+    if (turnId) turnId->clear();
+    if (ok) *ok = false;
+    if (sessionDir.isEmpty()) return QJsonObject();
+
+    const QDir dir(sessionDir);
+    const QStringList reviews =
+        dir.entryList({QStringLiteral("review-*.json")}, QDir::Files, QDir::Time);
+    if (reviews.isEmpty()) return QJsonObject();
+    const QString file = reviews.first();
+    // "review-" (7) ... ".json" (5).
+    const QString id = file.mid(7, file.size() - 7 - 5);
+    if (turnId) *turnId = id;
+    return loadReview(sessionDir, id, ok);
+}
+
 QStringList transcriptSessionDirs(const QString& auditDirectory, int maxSessions,
                                   const QString& namePrefix) {
     QStringList result;
