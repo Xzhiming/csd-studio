@@ -413,6 +413,30 @@ int main(int argc, char* argv[]) {
     check(listed.size() == 2, "picker skips sessions without a transcript");
     check(listed.first() == newer, "picker lists newest first");
 
+    // A project-tag prefix keeps the picker inside the current project before
+    // the maxSessions cap is applied.
+    const QString otherProject =
+        auditRoot + QStringLiteral("/sessions/q-20260102-000000-eeeeeeee");
+    AgentTranscriptStore::saveTranscript(otherProject, exported);
+    check(AgentTranscriptStore::transcriptSessionDirs(auditRoot, 5).size() == 3,
+          "unprefixed listing sees every project");
+    const QStringList projectOnly =
+        AgentTranscriptStore::transcriptSessionDirs(auditRoot, 5, QStringLiteral("p-"));
+    check(projectOnly.size() == 2 && !projectOnly.contains(otherProject),
+          "prefix filter lists only the current project");
+    const QStringList otherOnly =
+        AgentTranscriptStore::transcriptSessionDirs(auditRoot, 5, QStringLiteral("q-"));
+    check(otherOnly.size() == 1 && otherOnly.first() == otherProject,
+          "prefix filter can select another project");
+    // Filtering must run before the cap: a newer other-project session must not
+    // consume the only slot requested for this project.
+    AgentTranscriptStore::saveTranscript(
+        auditRoot + QStringLiteral("/sessions/q-20260106-000000-ffffffff"), exported);
+    const QStringList capped =
+        AgentTranscriptStore::transcriptSessionDirs(auditRoot, 1, QStringLiteral("p-"));
+    check(capped.size() == 1 && capped.first() == newer,
+          "prefix filter applies before the maxSessions cap");
+
     // --- Cross-restart continuation metadata -------------------------------
     const QString cliSession =
         auditRoot + QStringLiteral("/sessions/p-20260104-000000-cccccccc");
@@ -423,6 +447,14 @@ int main(int argc, char* argv[]) {
     meta.insert(QStringLiteral("projectRoot"), QStringLiteral("/proj/a"));
     meta.insert(QStringLiteral("model"), QStringLiteral("provider/model"));
     meta.insert(QStringLiteral("toolFingerprint"), QStringLiteral("fp-abc123"));
+    QJsonObject usage;
+    usage.insert(QStringLiteral("inputTokens"), 1234);
+    usage.insert(QStringLiteral("outputTokens"), 567);
+    usage.insert(QStringLiteral("cacheReadTokens"), 89);
+    usage.insert(QStringLiteral("cacheWriteTokens"), 10);
+    usage.insert(QStringLiteral("costUsd"), 0.042);
+    usage.insert(QStringLiteral("priced"), true);
+    meta.insert(QStringLiteral("usage"), usage);
     AgentTranscriptStore::saveSessionMeta(cliSession, meta);
 
     bool metaFound = false;
@@ -431,6 +463,41 @@ int main(int argc, char* argv[]) {
     check(metaFound && readMeta.value(QStringLiteral("cliSessionId")).toString() ==
                           QStringLiteral("cli-123"),
           "session metadata round-trips");
+    check(readMeta.value(QStringLiteral("usage")).toObject()
+                  .value(QStringLiteral("inputTokens"))
+                  .toInteger() == 1234,
+          "session metadata carries usage totals");
+
+    // Only a CLI session of this project with the same tool surface may resume.
+    QString reason;
+    check(AgentTranscriptStore::canResumeSession(
+              readMeta, QStringLiteral("/proj/a"), QStringLiteral("fp-abc123"),
+              &reason),
+          "matching session can resume");
+    check(!AgentTranscriptStore::canResumeSession(
+              readMeta, QStringLiteral("/proj/b"), QStringLiteral("fp-abc123"),
+              &reason) &&
+              reason == QStringLiteral("属于其他工程"),
+          "other project blocks resume");
+    check(!AgentTranscriptStore::canResumeSession(
+              readMeta, QStringLiteral("/proj/a"), QStringLiteral("fp-other"),
+              &reason) &&
+              reason == QStringLiteral("工具集已变化"),
+          "changed tool surface blocks resume");
+    QJsonObject noIdMeta = readMeta;
+    noIdMeta.remove(QStringLiteral("cliSessionId"));
+    check(!AgentTranscriptStore::canResumeSession(
+              noIdMeta, QStringLiteral("/proj/a"), QStringLiteral("fp-abc123"),
+              &reason) &&
+              reason == QStringLiteral("会话已结束或未成功保存"),
+          "empty CLI session id blocks resume");
+    QJsonObject builtinRunMeta = readMeta;
+    builtinRunMeta.insert(QStringLiteral("runMode"), QStringLiteral("builtin"));
+    check(!AgentTranscriptStore::canResumeSession(
+              builtinRunMeta, QStringLiteral("/proj/a"), QStringLiteral("fp-abc123"),
+              &reason) &&
+              reason == QStringLiteral("不是 CLI 会话"),
+          "built-in session blocks CLI resume");
 
     AgentTranscriptStore::ResumableConversation resumable =
         AgentTranscriptStore::resumableCliConversation(auditRoot, QStringLiteral("/proj/a"), 10);
@@ -440,6 +507,10 @@ int main(int argc, char* argv[]) {
     check(!resumable.model.isEmpty(), "resumable entry carries the model");
     check(resumable.toolFingerprint == QStringLiteral("fp-abc123"),
           "resumable entry carries the tool fingerprint");
+    check(AgentTranscriptStore::resumableCliConversation(
+              auditRoot, QStringLiteral("/proj/a"), 10, QStringLiteral("p-"))
+              .sessionDir == cliSession,
+          "resume scan honours the project prefix");
     check(AgentTranscriptStore::resumableCliConversation(
               auditRoot, QStringLiteral("/proj/b"), 10)
               .sessionDir.isEmpty(),

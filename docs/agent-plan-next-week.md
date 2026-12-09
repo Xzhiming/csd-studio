@@ -352,3 +352,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   会话保存」（仅保留摘要），不会把 base64 写进 `transcript.jsonl`。
   `test_agent_stream_parser` 校验解码结果与摘要不泄漏 payload，
   `test_agent_conversation_view` 覆盖缩略图、transcript 无字节与回放占位。
+- 12-09 续五十六（P3 历史会话继续）：历史会话列表与恢复扫描按工程 tag 前缀过滤，
+  修复共用审计根目录时列出其他工程会话、并可能挤掉本工程最近记录的问题。选中
+  可继续的 CLI 会话后可「继续此会话 / 仅回看 / 取消」；继续会恢复 transcript、
+  用量与最近一轮 Review 快照，按 `canResumeSession` 校验工程、运行方式、会话 id
+  与工具集指纹，下一轮经 `--resume` 接续。不可继续的会话在列表里标注原因并只读
+  回看。用量随 `session-meta.json` 持久化（内置/CLI 都写），自动恢复与手动继续
+  都显示累计 token/费用，下一轮继续累加。`test_agent_conversation_view` 覆盖
+  前缀过滤、可继续判定分支与用量 meta 往返。

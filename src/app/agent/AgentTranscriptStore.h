@@ -39,9 +39,12 @@ QJsonObject loadReview(const QString& sessionDir, const QString& turnId,
                        bool* ok = nullptr);
 
 // Session directories under auditDirectory that have a transcript, newest
-// first, capped at maxSessions. The caller filters by project tag when needed.
+// first, capped at maxSessions. Session ids start with the project tag, so
+// `namePrefix` (usually "<tag>-") keeps the history picker inside one project;
+// an empty prefix lists every project sharing the audit root.
 QStringList transcriptSessionDirs(const QString& auditDirectory,
-                                  int maxSessions = 5);
+                                  int maxSessions = 5,
+                                  const QString& namePrefix = QString());
 
 // Per-session conversation metadata (session-meta.json in the session dir):
 // which runtime produced it, the CLI conversation id (for --resume), model and
@@ -70,7 +73,16 @@ struct ResumableConversation {
 // or explicitly ended) stops the search instead of resurrecting an older one.
 ResumableConversation resumableCliConversation(const QString& auditDirectory,
                                                const QString& projectRoot,
-                                               int maxSessions = 10);
+                                               int maxSessions = 10,
+                                               const QString& namePrefix = QString());
+
+// Whether one saved session can be resumed into the current editor state:
+// CLI runtime, non-empty CLI session id, same project, and the same tool
+// surface. `reason` (when given) explains the first failing condition so the
+// history picker can offer a read-only replay instead of silently failing.
+bool canResumeSession(const QJsonObject& meta, const QString& projectRoot,
+                      const QString& toolFingerprint,
+                      QString* reason = nullptr);
 
 } // namespace AgentTranscriptStore
 

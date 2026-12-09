@@ -97,7 +97,8 @@ QJsonObject loadReview(const QString& sessionDir, const QString& turnId, bool* o
     return document.object();
 }
 
-QStringList transcriptSessionDirs(const QString& auditDirectory, int maxSessions) {
+QStringList transcriptSessionDirs(const QString& auditDirectory, int maxSessions,
+                                  const QString& namePrefix) {
     QStringList result;
     if (auditDirectory.isEmpty() || maxSessions <= 0) return result;
 
@@ -105,12 +106,20 @@ QStringList transcriptSessionDirs(const QString& auditDirectory, int maxSessions
     if (!sessions.exists()) return result;
 
     // Directory names start with the project tag and a UTC timestamp, so name
-    // order is time order within a tag; newest first for the picker.
+    // order is time order within a tag; newest first for the picker. The prefix
+    // filter runs before the cap so another project's sessions cannot crowd
+    // this project out of the list.
     QStringList dirs =
         sessions.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    for (int i = dirs.size() - 1; i >= 0; --i) {
-        const QString dir = sessions.filePath(dirs.at(i));
-        if (!QFile::exists(transcriptPath(dir))) dirs.removeAt(i);
+    for (int i = 0; i < dirs.size();) {
+        const QString& name = dirs.at(i);
+        const QString dir = sessions.filePath(name);
+        if ((!namePrefix.isEmpty() && !name.startsWith(namePrefix)) ||
+            !QFile::exists(transcriptPath(dir))) {
+            dirs.removeAt(i);
+            continue;
+        }
+        ++i;
     }
     for (int i = dirs.size() - 1; i >= 0 && result.size() < maxSessions; --i) {
         result.append(sessions.filePath(dirs.at(i)));
@@ -150,9 +159,10 @@ void removeSessionMeta(const QString& sessionDir) {
 
 ResumableConversation resumableCliConversation(const QString& auditDirectory,
                                                const QString& projectRoot,
-                                               int maxSessions) {
+                                               int maxSessions,
+                                               const QString& namePrefix) {
     const QStringList dirs =
-        transcriptSessionDirs(auditDirectory, maxSessions);
+        transcriptSessionDirs(auditDirectory, maxSessions, namePrefix);
     for (const QString& dir : dirs) {
         bool found = false;
         const QJsonObject meta = loadSessionMeta(dir, &found);
@@ -179,6 +189,33 @@ ResumableConversation resumableCliConversation(const QString& auditDirectory,
         return out;
     }
     return ResumableConversation();
+}
+
+bool canResumeSession(const QJsonObject& meta, const QString& projectRoot,
+                      const QString& toolFingerprint, QString* reason) {
+    const auto fail = [reason](const QString& why) {
+        if (reason) *reason = why;
+        return false;
+    };
+    if (meta.isEmpty()) return fail(QStringLiteral("没有会话元数据"));
+    if (meta.value(QStringLiteral("projectRoot")).toString() != projectRoot) {
+        return fail(QStringLiteral("属于其他工程"));
+    }
+    if (meta.value(QStringLiteral("runMode")).toString() !=
+        QLatin1String("cli")) {
+        return fail(QStringLiteral("不是 CLI 会话"));
+    }
+    if (meta.value(QStringLiteral("cliSessionId")).toString().trimmed().isEmpty()) {
+        return fail(QStringLiteral("会话已结束或未成功保存"));
+    }
+    const QString storedFingerprint =
+        meta.value(QStringLiteral("toolFingerprint")).toString();
+    if (storedFingerprint.isEmpty() ||
+        storedFingerprint != toolFingerprint) {
+        return fail(QStringLiteral("工具集已变化"));
+    }
+    if (reason) reason->clear();
+    return true;
 }
 
 } // namespace csdstudio::app::agent::AgentTranscriptStore

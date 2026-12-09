@@ -135,6 +135,10 @@ private:
                          qint64 cacheReadTokens, qint64 cacheWriteTokens,
                          double costUsd);
     void resetCliUsage();
+    // Usage totals live in session-meta.json so a conversation restored after a
+    // restart (or continued from the history picker) keeps its token/cost line.
+    QJsonObject usageMeta() const;
+    void applyRestoredUsage(const QJsonObject& usage);
     // Cross-restart continuation: restores the newest CLI conversation of this
     // project and its transcript, and keeps --resume pointed at it. Metadata is
     // rewritten when a turn ends; explicit "重新开始 / 结束会话" forgets it.
@@ -172,6 +176,13 @@ private:
     void persistReview(const QString& turnId);
     void openHistoryPicker();
     void replaySession(const QString& sessionDir);
+    // Makes a saved CLI conversation the live one: restores its transcript,
+    // usage and last Review snapshot and points the next launch at --resume.
+    // The caller has already checked canResumeSession().
+    void continueSession(const QString& sessionDir);
+    // Renders the newest saved Review of a session (read-only); keeps the live
+    // refresh from replacing it until the next turn starts.
+    bool showReviewSnapshot(const QString& sessionDir, const QString& statusText);
     void exitReplay();
     void updateReplayUi();
 
@@ -195,6 +206,9 @@ private:
     // Read-only replay of a saved session; sending or restarting exits it.
     bool replayMode_ = false;
     QString replayDir_;
+    // The Review tab is showing a saved snapshot rather than the live bridge.
+    // refreshReview() leaves it alone until the next turn starts.
+    bool historyReview_ = false;
     QTimer* contextTimer_ = nullptr;
 
     QLabel* statusLabel_ = nullptr;
@@ -233,6 +247,10 @@ private:
     qint64 cliSessionCacheWriteTokens_ = 0;
     double cliSessionCostUsd_ = 0.0;
     bool cliSessionCostPriced_ = false;
+    // Latest built-in report; its session totals are persisted alongside the
+    // CLI ones so a replay/continuation can show what the conversation cost.
+    BuiltinAgent::UsageReport lastBuiltinUsage_;
+    bool hasBuiltinUsage_ = false;
     QWidget* builtinBox_ = nullptr;
     QLineEdit* apiKeyEdit_ = nullptr;
     QCheckBox* rememberKeyCheck_ = nullptr;
