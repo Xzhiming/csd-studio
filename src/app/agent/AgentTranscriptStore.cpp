@@ -71,6 +71,37 @@ QJsonArray readEntries(const QString& sessionDir, int maxEntries) {
     return result;
 }
 
+SessionSummary sessionSummary(const QString& sessionDir) {
+    SessionSummary summary;
+    if (sessionDir.isEmpty()) return summary;
+
+    const QFileInfo fileInfo(transcriptPath(sessionDir));
+    if (!fileInfo.exists()) return summary;
+    summary.hasTranscript = true;
+    summary.updatedAt = fileInfo.lastModified();
+
+    QFile file(fileInfo.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly)) return summary;
+    while (!file.atEnd()) {
+        const QByteArray line = file.readLine().trimmed();
+        if (line.isEmpty()) continue;
+        QJsonParseError parseError{};
+        const QJsonDocument document = QJsonDocument::fromJson(line, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            continue;
+        }
+        const QJsonObject entry = document.object();
+        ++summary.entryCount;
+        if (summary.firstUserText.isEmpty() &&
+            entry.value(QStringLiteral("kind")).toString() ==
+                QLatin1String("user")) {
+            summary.firstUserText =
+                entry.value(QStringLiteral("text")).toString().simplified().left(200);
+        }
+    }
+    return summary;
+}
+
 void saveReview(const QString& sessionDir, const QString& turnId,
                 const QJsonObject& review) {
     if (sessionDir.isEmpty() || turnId.isEmpty()) return;

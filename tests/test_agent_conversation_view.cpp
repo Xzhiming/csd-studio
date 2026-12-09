@@ -344,6 +344,14 @@ int main(int argc, char* argv[]) {
     AgentTranscriptStore::saveTranscript(sessionDir, exported);
     const QJsonArray readBack = AgentTranscriptStore::readEntries(sessionDir);
     check(readBack.size() == exported.size(), "save/read round-trips entry count");
+    const AgentTranscriptStore::SessionSummary summary =
+        AgentTranscriptStore::sessionSummary(sessionDir);
+    check(summary.hasTranscript, "session summary finds the transcript");
+    check(summary.entryCount == exported.size(),
+          "session summary counts entries");
+    check(summary.firstUserText == QStringLiteral("总结当前工程"),
+          "session summary keeps the first user prompt");
+    check(summary.updatedAt.isValid(), "session summary has an mtime");
     bool sawBigPayload = false;
     for (const QJsonValue& value : readBack) {
         const QString compact = QString::fromUtf8(

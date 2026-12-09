@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -28,6 +29,17 @@ void saveTranscript(const QString& sessionDir, const QJsonArray& entries);
 // Reads entries in file order, oldest first, capped at maxEntries (the tail is
 // kept). Malformed or partially written lines are skipped, like the audit reader.
 QJsonArray readEntries(const QString& sessionDir, int maxEntries = 2000);
+
+// Cheap per-session index for the history manager: valid transcript entry count,
+// the first user prompt (simplified, up to 200 chars) and transcript mtime.
+// Reads the file once and does not keep the entries in memory.
+struct SessionSummary {
+    int entryCount = 0;
+    QString firstUserText;
+    QDateTime updatedAt;
+    bool hasTranscript = false;
+};
+SessionSummary sessionSummary(const QString& sessionDir);
 
 // Overwrites the turn's Review snapshot. `turnId` is sanitized to a safe file
 // name; an empty id or dir is a no-op.

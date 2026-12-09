@@ -51,6 +51,7 @@
 #include "app/agent/AgentBridgeSupport.h"
 #include "app/agent/AgentConversationView.h"
 #include "app/agent/AgentEnvCheck.h"
+#include "app/agent/AgentHistoryDialog.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
 #include "app/agent/AgentPromptImages.h"
@@ -2151,74 +2152,55 @@ void AgentSessionDialog::openHistoryPicker() {
     const QString projectRoot =
         bridge_->host() ? bridge_->host()->projectRoot() : QString();
     // Session ids start with the project tag; filtering here also keeps another
-    // project's sessions from crowding this project out of the 5-entry list.
+    // project's sessions from crowding this project out of the list.
     const QString sessionPrefix = detail::projectTag(projectRoot) + QLatin1Char('-');
-    const QStringList dirs = AgentTranscriptStore::transcriptSessionDirs(
-        bridge_->auditDirectory(), 5, sessionPrefix);
-    if (dirs.isEmpty()) {
+    const QString auditDirectory = bridge_->auditDirectory();
+    if (AgentTranscriptStore::transcriptSessionDirs(auditDirectory, 1, sessionPrefix)
+            .isEmpty()) {
         QMessageBox::information(this, QStringLiteral("历史会话"),
                                  QStringLiteral("还没有已保存的会话记录。"));
         return;
     }
 
     const QString fingerprint = toolSurfaceFingerprint(selectedProfile());
-    struct PickerItem {
-        QString dir;
-        bool canContinue = false;
-        QString reason;
-    };
-    QVector<PickerItem> items;
-    QStringList labels;
-    for (const QString& dir : dirs) {
-        // Show the session's first prompt and whether it can be resumed, so the
-        // picker is recognisable without opening each transcript. The tail-
-        // capped reader scans the whole file.
-        QJsonArray all = AgentTranscriptStore::readEntries(dir, 2000);
-        QString firstUser;
-        for (const QJsonValue& value : all) {
-            const QJsonObject entry = value.toObject();
-            if (entry.value(QStringLiteral("kind")).toString() == QLatin1String("user")) {
-                firstUser = entry.value(QStringLiteral("text")).toString().simplified().left(40);
-                break;
-            }
+    QStringList protectedDirs;
+    for (const QString& dir :
+         {bridge_->auditSessionDir(), restoredSessionDir_, replayDir_}) {
+        if (!dir.isEmpty() && !protectedDirs.contains(dir)) {
+            protectedDirs.append(dir);
         }
-        bool metaFound = false;
-        const QJsonObject meta = AgentTranscriptStore::loadSessionMeta(dir, &metaFound);
-        QString reason;
-        const bool canContinue =
-            metaFound && AgentTranscriptStore::canResumeSession(
-                             meta, projectRoot, fingerprint, &reason);
-        if (!metaFound) reason = QStringLiteral("没有会话元数据");
-        const QString name = QFileInfo(dir).fileName();
-        QString when = name.section(QLatin1Char('-'), 1, 2);
-        if (when.isEmpty()) when = name; // unexpected/older session name
-        QString label = QStringLiteral("%1 · %2 条 · %3")
-                            .arg(when)
-                            .arg(all.size())
-                            .arg(canContinue ? QStringLiteral("可继续")
-                                             : QStringLiteral("仅回看 · %1").arg(reason));
-        if (!firstUser.isEmpty()) label += QStringLiteral(" · %1").arg(firstUser);
-        // QInputDialog returns the label text; make sure two same-minute
-        // sessions never collapse onto the first one.
-        while (labels.contains(label)) label += QStringLiteral(" ·");
-        labels << label;
-        items.append({dir, canContinue, reason});
     }
 
-    bool ok = false;
-    const QString choice = QInputDialog::getItem(
-        this, QStringLiteral("历史会话"),
-        QStringLiteral("选择要回看或继续的会话："), labels, 0, false, &ok);
-    if (!ok) return;
-    const int index = labels.indexOf(choice);
-    if (index < 0 || index >= items.size()) return;
-    const PickerItem& item = items.at(index);
-    if (!item.canContinue) {
+    const AgentHistoryResult history = showAgentHistoryDialog(
+        this, auditDirectory, projectRoot, sessionPrefix, fingerprint,
+        bridge_->auditSessionDir(), protectedDirs);
+    if (history.action == AgentHistoryResult::Action::None ||
+        history.sessionDir.isEmpty()) {
+        return;
+    }
+    const QString sessionDir = history.sessionDir;
+    if (!QFileInfo(sessionDir).isDir()) {
+        appendLog(QStringLiteral("[%1] 选中的会话已不存在。").arg(timestamp()));
+        return;
+    }
+
+    bool metaFound = false;
+    const QJsonObject meta =
+        AgentTranscriptStore::loadSessionMeta(sessionDir, &metaFound);
+    QString reason;
+    const bool canContinue =
+        metaFound && AgentTranscriptStore::canResumeSession(
+                         meta, projectRoot, fingerprint, &reason);
+    if (!canContinue) {
         if (!replayMode_) {
             appendLog(QStringLiteral("[%1] 该会话不能继续（%2），进入只读回看。")
-                          .arg(timestamp(), item.reason));
+                          .arg(timestamp(), reason));
         }
-        replaySession(item.dir);
+        replaySession(sessionDir);
+        return;
+    }
+    if (history.action == AgentHistoryResult::Action::Replay) {
+        replaySession(sessionDir);
         return;
     }
 
@@ -2226,7 +2208,6 @@ void AgentSessionDialog::openHistoryPicker() {
     box.setWindowTitle(QStringLiteral("历史会话"));
     box.setIcon(QMessageBox::Question);
     box.setText(QStringLiteral("继续该会话的上下文？"));
-    const QJsonObject meta = AgentTranscriptStore::loadSessionMeta(item.dir);
     const QString model = meta.value(QStringLiteral("model")).toString();
     QString details = QStringLiteral("下一轮将通过 --resume 接续 %1 的对话。")
                           .arg(meta.value(QStringLiteral("cliSessionId"))
@@ -2243,9 +2224,9 @@ void AgentSessionDialog::openHistoryPicker() {
     box.setDefaultButton(continueButton);
     box.exec();
     if (box.clickedButton() == continueButton) {
-        continueSession(item.dir);
+        continueSession(sessionDir);
     } else if (box.clickedButton() == replayButton) {
-        replaySession(item.dir);
+        replaySession(sessionDir);
     }
 }
 
@@ -2885,7 +2866,27 @@ void AgentSessionDialog::persistConversationMeta() {
     if (dir.isEmpty()) return;
 
     const bool builtin = builtinMode();
-    QJsonObject meta;
+    // Merge into the existing meta so user-facing fields such as the history
+    // title survive later turns, then overwrite every field this panel owns.
+    bool metaFound = false;
+    QJsonObject meta = AgentTranscriptStore::loadSessionMeta(dir, &metaFound);
+    if (!metaFound) meta = QJsonObject();
+    // Continuing a saved conversation creates a new audit directory on the next
+    // turn; carry the user's title over from the restored session so the new
+    // history entry keeps the same name.
+    // An existing key (even an empty one) means the user already decided the
+    // title, so don't re-inherit it from the restored session.
+    if (!meta.contains(QStringLiteral("title")) && !restoredSessionDir_.isEmpty() &&
+        restoredSessionDir_ != dir) {
+        bool restoredFound = false;
+        const QJsonObject restored =
+            AgentTranscriptStore::loadSessionMeta(restoredSessionDir_, &restoredFound);
+        if (restoredFound) {
+            const QString title =
+                restored.value(QStringLiteral("title")).toString().trimmed();
+            if (!title.isEmpty()) meta.insert(QStringLiteral("title"), title);
+        }
+    }
     meta.insert(QStringLiteral("runMode"),
                 builtin ? QStringLiteral("builtin") : QStringLiteral("cli"));
     // Empty means "the next app start must not continue this conversation"
@@ -2916,13 +2917,24 @@ void AgentSessionDialog::persistConversationMeta() {
 }
 
 void AgentSessionDialog::forgetResumableConversation() {
+    // Clear the resume ids but keep the metadata file: it also carries the
+    // user-visible history title, and an empty CLI id is already enough to stop
+    // auto-resume (resumableCliConversation() treats it as a hard stop).
+    auto forget = [](const QString& dir) {
+        bool found = false;
+        QJsonObject meta = AgentTranscriptStore::loadSessionMeta(dir, &found);
+        if (!found) return;
+        meta.insert(QStringLiteral("cliSessionId"), QString());
+        meta.insert(QStringLiteral("toolFingerprint"), QString());
+        AgentTranscriptStore::saveSessionMeta(dir, meta);
+    };
     // The restored session and the live audit session can differ: before the
     // first new turn the restored directory still holds the only metadata.
     if (bridge_ && !bridge_->auditSessionDir().isEmpty()) {
-        AgentTranscriptStore::removeSessionMeta(bridge_->auditSessionDir());
+        forget(bridge_->auditSessionDir());
     }
     if (!restoredSessionDir_.isEmpty()) {
-        AgentTranscriptStore::removeSessionMeta(restoredSessionDir_);
+        forget(restoredSessionDir_);
     }
     restoredSessionDir_.clear();
 }

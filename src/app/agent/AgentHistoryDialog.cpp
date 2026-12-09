@@ -1,0 +1,409 @@
+#include "app/agent/AgentHistoryDialog.h"
+
+#include <QAbstractItemView>
+#include <QDate>
+#include <QDateTime>
+#include <QDialog>
+#include <QDir>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTime>
+#include <QTimeZone>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <QVector>
+
+#include <utility>
+
+#include "app/agent/AgentTranscriptStore.h"
+
+namespace csdstudio::app::agent {
+
+namespace {
+
+constexpr int kMaxHistorySessions = 100;
+constexpr int kTitleRole = Qt::UserRole + 1;
+
+struct HistoryEntry {
+    QString sessionDir;
+    QString title;
+    QString firstUserText;
+    QString timeText;
+    QString statusText;
+    QString reason;
+    int entryCount = 0;
+    bool canContinue = false;
+    bool currentSession = false;
+    bool protectedSession = false;
+};
+
+QString fallbackTimeText(const QString& sessionDir) {
+    const QString name = QFileInfo(sessionDir).fileName();
+    const QString stamp = name.section(QLatin1Char('-'), 1, 2);
+    if (stamp.isEmpty()) return name;
+    const QDate date = QDate::fromString(stamp.left(8), QStringLiteral("yyyyMMdd"));
+    const QTime time = QTime::fromString(stamp.mid(9), QStringLiteral("HHmmss"));
+    if (!date.isValid() || !time.isValid()) return stamp;
+    const QDateTime when(date, time, QTimeZone::UTC);
+    return when.toLocalTime().toString(QStringLiteral("MM-dd HH:mm"));
+}
+
+class HistoryDialog : public QDialog {
+public:
+    HistoryDialog(QWidget* parent, QString auditDirectory, QString projectRoot,
+                  QString sessionPrefix, QString toolFingerprint,
+                  QString currentSessionDir, QStringList protectedDirs)
+        : QDialog(parent),
+          auditDirectory_(std::move(auditDirectory)),
+          projectRoot_(std::move(projectRoot)),
+          sessionPrefix_(std::move(sessionPrefix)),
+          toolFingerprint_(std::move(toolFingerprint)),
+          currentSessionDir_(std::move(currentSessionDir)),
+          protectedDirs_(std::move(protectedDirs)) {
+        setWindowTitle(QStringLiteral("历史会话"));
+        setMinimumSize(680, 420);
+        resize(780, 500);
+
+        auto* layout = new QVBoxLayout(this);
+        layout->setContentsMargins(16, 14, 16, 14);
+        layout->setSpacing(10);
+
+        search_ = new QLineEdit(this);
+        search_->setClearButtonEnabled(true);
+        search_->setPlaceholderText(
+            QStringLiteral("搜索标题、首条指令、时间或会话 id…"));
+        layout->addWidget(search_);
+
+        tree_ = new QTreeWidget(this);
+        tree_->setRootIsDecorated(false);
+        tree_->setAlternatingRowColors(true);
+        tree_->setUniformRowHeights(true);
+        tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+        tree_->setHeaderLabels(
+            {QStringLiteral("时间"), QStringLiteral("会话"),
+             QStringLiteral("状态"), QStringLiteral("条数")});
+        tree_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+        tree_->header()->resizeSection(0, 96);
+        tree_->header()->resizeSection(2, 150);
+        tree_->header()->resizeSection(3, 64);
+        layout->addWidget(tree_, 1);
+
+        emptyLabel_ = new QLabel(QStringLiteral("没有匹配的会话。"), this);
+        emptyLabel_->setAlignment(Qt::AlignCenter);
+        emptyLabel_->setObjectName(QStringLiteral("mutedLabel"));
+        layout->addWidget(emptyLabel_);
+
+        auto* buttons = new QHBoxLayout();
+        buttons->setSpacing(8);
+        continueButton_ = new QPushButton(QStringLiteral("继续此会话"), this);
+        continueButton_->setDefault(true);
+        replayButton_ = new QPushButton(QStringLiteral("仅回看"), this);
+        renameButton_ = new QPushButton(QStringLiteral("重命名"), this);
+        deleteButton_ = new QPushButton(QStringLiteral("删除"), this);
+        auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
+        buttons->addWidget(continueButton_);
+        buttons->addWidget(replayButton_);
+        buttons->addWidget(renameButton_);
+        buttons->addWidget(deleteButton_);
+        buttons->addStretch(1);
+        buttons->addWidget(closeButton);
+        layout->addLayout(buttons);
+
+        connect(search_, &QLineEdit::textChanged, this,
+                [this](const QString&) { applyFilter(); });
+        connect(tree_, &QTreeWidget::itemSelectionChanged, this,
+                [this] { updateButtons(); });
+        connect(tree_, &QTreeWidget::itemDoubleClicked, this,
+                [this](QTreeWidgetItem*, int) { activateSelected(); });
+        connect(continueButton_, &QPushButton::clicked, this, [this] {
+            acceptAction(AgentHistoryResult::Action::Continue);
+        });
+        connect(replayButton_, &QPushButton::clicked, this, [this] {
+            acceptAction(AgentHistoryResult::Action::Replay);
+        });
+        connect(renameButton_, &QPushButton::clicked, this,
+                [this] { renameSelected(); });
+        connect(deleteButton_, &QPushButton::clicked, this,
+                [this] { deleteSelected(); });
+        connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
+
+        reload();
+    }
+
+    const AgentHistoryResult& result() const { return result_; }
+
+private:
+    const HistoryEntry* selectedEntry() const {
+        const QTreeWidgetItem* item = tree_->currentItem();
+        if (!item) return nullptr;
+        const QString dir = item->data(0, Qt::UserRole).toString();
+        for (const HistoryEntry& entry : entries_) {
+            if (entry.sessionDir == dir) return &entry;
+        }
+        return nullptr;
+    }
+
+    void reload(const QString& selectDir = QString()) {
+        const QString preferred =
+            selectDir.isEmpty()
+                ? (selectedEntry() ? selectedEntry()->sessionDir : QString())
+                : selectDir;
+        entries_.clear();
+
+        const QStringList dirs = AgentTranscriptStore::transcriptSessionDirs(
+            auditDirectory_, kMaxHistorySessions, sessionPrefix_);
+        for (const QString& dir : dirs) {
+            bool metaFound = false;
+            const QJsonObject meta = AgentTranscriptStore::loadSessionMeta(dir, &metaFound);
+            const AgentTranscriptStore::SessionSummary summary =
+                AgentTranscriptStore::sessionSummary(dir);
+
+            HistoryEntry entry;
+            entry.sessionDir = dir;
+            entry.firstUserText = summary.firstUserText;
+            entry.entryCount = summary.entryCount;
+            entry.timeText = summary.updatedAt.isValid()
+                                 ? summary.updatedAt.toLocalTime().toString(
+                                       QStringLiteral("MM-dd HH:mm"))
+                                 : fallbackTimeText(dir);
+            const QString customTitle =
+                meta.value(QStringLiteral("title")).toString().trimmed();
+            entry.title = !customTitle.isEmpty()
+                              ? customTitle
+                              : (entry.firstUserText.isEmpty()
+                                     ? QStringLiteral("（无用户指令）")
+                                     : entry.firstUserText);
+
+            QString reason;
+            entry.canContinue =
+                metaFound && AgentTranscriptStore::canResumeSession(
+                                 meta, projectRoot_, toolFingerprint_, &reason);
+            if (!metaFound) reason = QStringLiteral("没有会话元数据");
+            entry.reason = reason;
+            entry.currentSession =
+                !currentSessionDir_.isEmpty() && dir == currentSessionDir_;
+            entry.protectedSession = protectedDirs_.contains(dir);
+            if (entry.currentSession) {
+                entry.statusText =
+                    entry.canContinue ? QStringLiteral("当前会话")
+                                      : QStringLiteral("当前会话 · 仅回看");
+            } else if (entry.protectedSession) {
+                entry.statusText =
+                    entry.canContinue
+                        ? QStringLiteral("已打开 · 可继续")
+                        : QStringLiteral("已打开 · 仅回看");
+            } else {
+                entry.statusText = entry.canContinue ? QStringLiteral("可继续")
+                                                     : QStringLiteral("仅回看");
+            }
+            entries_.append(entry);
+        }
+
+        rebuild();
+        selectSession(preferred);
+    }
+
+    void rebuild() {
+        tree_->clear();
+        for (const HistoryEntry& entry : entries_) {
+            auto* item = new QTreeWidgetItem(tree_);
+            item->setText(0, entry.timeText);
+            item->setText(1, entry.title);
+            item->setText(2, entry.statusText);
+            item->setText(3, QStringLiteral("%1 条").arg(entry.entryCount));
+            item->setData(0, Qt::UserRole, entry.sessionDir);
+            item->setData(0, kTitleRole,
+                          entry.firstUserText + QLatin1Char('\n') + entry.reason);
+            QString tip = entry.firstUserText;
+            if (!tip.isEmpty()) tip += QLatin1Char('\n');
+            tip += QFileInfo(entry.sessionDir).fileName();
+            if (!entry.canContinue && !entry.reason.isEmpty()) {
+                tip += QLatin1Char('\n') + entry.reason;
+            }
+            for (int column = 0; column < 4; ++column) item->setToolTip(column, tip);
+        }
+        applyFilter();
+    }
+
+    void applyFilter() {
+        const QString needle = search_->text().trimmed();
+        bool visible = false;
+        QTreeWidgetItem* firstVisible = nullptr;
+        for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+            QTreeWidgetItem* item = tree_->topLevelItem(i);
+            bool match = needle.isEmpty();
+            if (!match) {
+                for (int column = 0; column < 4 && !match; ++column) {
+                    match = item->text(column).contains(needle, Qt::CaseInsensitive);
+                }
+                if (!match) {
+                    match = item->data(0, Qt::UserRole)
+                                .toString()
+                                .contains(needle, Qt::CaseInsensitive);
+                }
+                if (!match) {
+                    match = item->data(0, kTitleRole)
+                                .toString()
+                                .contains(needle, Qt::CaseInsensitive);
+                }
+            }
+            item->setHidden(!match);
+            if (match) {
+                visible = true;
+                if (!firstVisible) firstVisible = item;
+            }
+        }
+        emptyLabel_->setVisible(!visible);
+        if (!visible) {
+            tree_->setCurrentItem(nullptr);
+        } else if (!tree_->currentItem() || tree_->currentItem()->isHidden()) {
+            tree_->setCurrentItem(firstVisible);
+        }
+        updateButtons();
+    }
+
+    void selectSession(const QString& sessionDir) {
+        if (tree_->topLevelItemCount() == 0) return;
+        QTreeWidgetItem* firstVisible = nullptr;
+        for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+            QTreeWidgetItem* item = tree_->topLevelItem(i);
+            if (item->isHidden()) continue;
+            if (!firstVisible) firstVisible = item;
+            if (!sessionDir.isEmpty() &&
+                item->data(0, Qt::UserRole).toString() == sessionDir) {
+                tree_->setCurrentItem(item);
+                return;
+            }
+        }
+        if (firstVisible) tree_->setCurrentItem(firstVisible);
+    }
+
+    void updateButtons() {
+        const HistoryEntry* entry = selectedEntry();
+        const bool has = entry != nullptr;
+        continueButton_->setEnabled(has && entry->canContinue && !entry->currentSession);
+        continueButton_->setToolTip(
+            has && entry->currentSession
+                ? QStringLiteral("这个会话已经打开。")
+                : QStringLiteral("用 --resume 接续该会话，下一轮继续原上下文。"));
+        replayButton_->setEnabled(has);
+        renameButton_->setEnabled(has);
+        deleteButton_->setEnabled(has && !entry->protectedSession);
+        deleteButton_->setToolTip(
+            has && entry->protectedSession
+                ? QStringLiteral("当前打开或回看的会话不能从历史里删除。")
+                : QStringLiteral("删除会话记录、Review 与元数据，无法恢复。"));
+    }
+
+    void activateSelected() {
+        const HistoryEntry* entry = selectedEntry();
+        if (!entry) return;
+        acceptAction(entry->canContinue && !entry->currentSession
+                        ? AgentHistoryResult::Action::Continue
+                        : AgentHistoryResult::Action::Replay);
+    }
+
+    void acceptAction(AgentHistoryResult::Action action) {
+        const HistoryEntry* entry = selectedEntry();
+        if (!entry || entry->sessionDir.isEmpty()) return;
+        if (action == AgentHistoryResult::Action::Continue &&
+            (!entry->canContinue || entry->currentSession)) {
+            return;
+        }
+        result_.action = action;
+        result_.sessionDir = entry->sessionDir;
+        accept();
+    }
+
+    void renameSelected() {
+        const HistoryEntry* entry = selectedEntry();
+        if (!entry) return;
+        bool ok = false;
+        const QString currentTitle =
+            entry->title == QStringLiteral("（无用户指令）") ? QString()
+                                                           : entry->title;
+        const QString text = QInputDialog::getText(
+            this, QStringLiteral("重命名会话"),
+            QStringLiteral("会话标题（留空恢复为默认）："), QLineEdit::Normal,
+            currentTitle, &ok);
+        if (!ok) return;
+
+        const QString dir = entry->sessionDir;
+        bool metaFound = false;
+        QJsonObject meta = AgentTranscriptStore::loadSessionMeta(dir, &metaFound);
+        if (!metaFound) meta = QJsonObject();
+        // Keep the key even when empty: an explicit clear must not be mistaken
+        // for "no title yet" and re-inherit the restored session's title.
+        meta.insert(QStringLiteral("title"), text.trimmed().left(80));
+        AgentTranscriptStore::saveSessionMeta(dir, meta);
+        reload(dir);
+    }
+
+    void deleteSelected() {
+        const HistoryEntry* entry = selectedEntry();
+        if (!entry || entry->protectedSession) return;
+
+        QMessageBox box(this);
+        box.setWindowTitle(QStringLiteral("删除会话"));
+        box.setIcon(QMessageBox::Warning);
+        // Titles come from user prompts; never let one turn into rich text.
+        box.setTextFormat(Qt::PlainText);
+        box.setText(QStringLiteral("删除会话“%1”？").arg(entry->title));
+        box.setInformativeText(
+            QStringLiteral("对话记录、Review 快照和会话元数据都会被删除，无法恢复。"));
+        QPushButton* removeButton =
+            box.addButton(QStringLiteral("删除"), QMessageBox::DestructiveRole);
+        QPushButton* cancelButton =
+            box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        box.setDefaultButton(cancelButton);
+        box.exec();
+        if (box.clickedButton() != removeButton) return;
+
+        const QString dir = entry->sessionDir;
+        if (!QDir(dir).removeRecursively()) {
+            QMessageBox::warning(
+                this, QStringLiteral("删除会话"),
+                QStringLiteral("无法删除 %1，请检查文件权限。").arg(dir));
+            return;
+        }
+        reload();
+    }
+
+    QString auditDirectory_;
+    QString projectRoot_;
+    QString sessionPrefix_;
+    QString toolFingerprint_;
+    QString currentSessionDir_;
+    QStringList protectedDirs_;
+    QVector<HistoryEntry> entries_;
+    AgentHistoryResult result_;
+
+    QLineEdit* search_ = nullptr;
+    QTreeWidget* tree_ = nullptr;
+    QLabel* emptyLabel_ = nullptr;
+    QPushButton* continueButton_ = nullptr;
+    QPushButton* replayButton_ = nullptr;
+    QPushButton* renameButton_ = nullptr;
+    QPushButton* deleteButton_ = nullptr;
+};
+
+} // namespace
+
+AgentHistoryResult showAgentHistoryDialog(
+    QWidget* parent, const QString& auditDirectory, const QString& projectRoot,
+    const QString& sessionPrefix, const QString& toolFingerprint,
+    const QString& currentSessionDir, const QStringList& protectedDirs) {
+    HistoryDialog dialog(parent, auditDirectory, projectRoot, sessionPrefix,
+                         toolFingerprint, currentSessionDir, protectedDirs);
+    dialog.exec();
+    return dialog.result();
+}
+
+} // namespace csdstudio::app::agent

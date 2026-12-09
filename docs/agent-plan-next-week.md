@@ -375,3 +375,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `includePacked=true` 可重新分析已有图集。分组与边长估算为纯函数
   `AtlasSuggestion`，`test_atlas_suggestion` 覆盖前缀聚类、目录回退与重名、拆组、
   超大图跳过、组数上限与空输入；`csd-atlas-packing` Skill 同步补充建议步骤。
+- 12-09 续五十九（P3 历史会话管理）：「历史会话」改为可搜索的管理窗口（时间 /
+  标题 / 状态 / 条数，最多 100 条），搜索匹配标题、首条指令、时间、会话 id、目录名
+  与不可继续原因；支持重命名（`session-meta.json` 的 `title`，留空恢复默认）与
+  删除（二次确认，当前 / 恢复中 / 回放中的会话受保护）；当前会话的「继续」禁用。
+  标题在新审计目录与「结束会话」后仍保留；对话框只返回选择，面板随后重新校验
+  `canResumeSession`。
+  `AgentTranscriptStore::sessionSummary` 提供条数、首条指令与 mtime，
+  `test_agent_conversation_view` 覆盖摘要读取。

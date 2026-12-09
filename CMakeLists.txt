@@ -185,6 +185,8 @@ add_executable(CSDStudio
     src/app/agent/AgentTranscriptStore.cpp
     src/app/agent/AgentSessionExport.h
     src/app/agent/AgentSessionExport.cpp
+    src/app/agent/AgentHistoryDialog.h
+    src/app/agent/AgentHistoryDialog.cpp
     src/app/agent/BuiltinAgent.h
     src/app/agent/BuiltinAgent.cpp
     src/app/agent/AgentKeyStore.h
