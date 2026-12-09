@@ -25,6 +25,7 @@
 
 #include "app/EditorDocument.h"
 #include "app/PathUtils.h"
+#include "app/ResourceAudit.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentSkills.h"
@@ -1391,6 +1392,157 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                    scan.checkedReferences);
                 result.data.insert(QStringLiteral("truncated"),
                                    issues.size() < scan.totalIssues);
+                return result;
+            });
+    }
+
+    // Reverse resource lookup: which .csd/.csi nodes point at this file (or at
+    // any file below this directory)? Useful before renaming/deleting an asset
+    // or before repacking an atlas. Read-only.
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("path"),
+            stringProp(QStringLiteral("Workspace-relative file or directory, e.g. "
+                                      "images/bg.png or images/icons.")));
+        properties.insert(
+            QStringLiteral("limit"),
+            integerProp(1, 2000, 200,
+                        QStringLiteral("Maximum references to return.")));
+        registry.add(
+            makeMeta(
+                QStringLiteral("find_resource_references"),
+                QStringLiteral("查找资源引用"),
+                QStringLiteral("Find .csd/.csi nodes that reference a workspace file "
+                               "or every file under a directory. Read-only."),
+                {ToolEffect::ProjectRead}, QStringLiteral("resource"),
+                objectSchema(properties, {QStringLiteral("path")})),
+            [](const QJsonObject& arguments, const ToolContext& context) {
+                QString input =
+                    arguments.value(QStringLiteral("path")).toString().trimmed();
+                input = QDir::fromNativeSeparators(input);
+                if (input.isEmpty()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("缺少 path。"));
+                }
+                const int limit = std::clamp(
+                    arguments.value(QStringLiteral("limit")).toInt(200), 1, 2000);
+
+                AgentHost* host = context.host;
+                if (!host || host->projectRoot().isEmpty()) {
+                    return ToolResult::failure(QStringLiteral("INTERNAL"),
+                                               QStringLiteral("无法确定工程根目录。"));
+                }
+                const core::WorkspacePaths paths(
+                    pathFromQString(host->projectRoot()));
+
+                // resolveAsset() also checks COCOS_EXTRA_RES_ROOT; mirror that
+                // root here so a file mounted there can be queried too.
+                QStringList allowedRoots;
+                for (const std::filesystem::path& root :
+                     {paths.csdRoot(), paths.csbRoot()}) {
+                    if (root.empty()) continue;
+                    const QString canonical =
+                        canonicalExistingPath(pathToQString(root));
+                    if (!canonical.isEmpty() && !allowedRoots.contains(canonical)) {
+                        allowedRoots.append(canonical);
+                    }
+                }
+                const QString extraRoot = canonicalExistingPath(
+                    qEnvironmentVariable("COCOS_EXTRA_RES_ROOT").trimmed());
+                if (!extraRoot.isEmpty() && !allowedRoots.contains(extraRoot)) {
+                    allowedRoots.append(extraRoot);
+                }
+
+                QString target;
+                const auto resolved = paths.resolveAsset(input.toStdString());
+                if (!resolved.empty()) target = pathToQString(resolved);
+                if (target.isEmpty()) {
+                    for (const QString& root : allowedRoots) {
+                        const QFileInfo info(QDir(root).filePath(input));
+                        if (info.exists() && info.isDir()) {
+                            target = info.absoluteFilePath();
+                            break;
+                        }
+                    }
+                }
+                if (target.isEmpty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("NOT_FOUND"),
+                        QStringLiteral("资源不存在：%1").arg(input),
+                        QStringLiteral("用 get_resources 查看工程内可用资源。"));
+                }
+
+                const QString canonicalTarget = canonicalExistingPath(target);
+                bool insideRoot = false;
+                for (const QString& root : allowedRoots) {
+                    if (isInsideRoot(root, canonicalTarget)) {
+                        insideRoot = true;
+                        break;
+                    }
+                }
+                if (!insideRoot) {
+                    return ToolResult::failure(
+                        QStringLiteral("OUT_OF_SCOPE"),
+                        QStringLiteral("path 必须是工程资源根内的文件或目录。"));
+                }
+
+                // Drop references from documents that are symlinked out of the
+                // allowed roots; findReferencesTo() only knows the path it walks.
+                QVector<ResourceReference> references;
+                QSet<QString> checkedSources;
+                QSet<QString> allowedSources;
+                for (const ResourceReference& reference :
+                     findReferencesTo(paths, canonicalTarget)) {
+                    if (!checkedSources.contains(reference.sourceFile)) {
+                        checkedSources.insert(reference.sourceFile);
+                        const QString source =
+                            canonicalExistingPath(reference.sourceFile);
+                        for (const QString& root : allowedRoots) {
+                            if (isInsideRoot(root, source)) {
+                                allowedSources.insert(reference.sourceFile);
+                                break;
+                            }
+                        }
+                    }
+                    if (allowedSources.contains(reference.sourceFile)) {
+                        references.append(reference);
+                    }
+                }
+                const int total = references.size();
+                QJsonArray items;
+                for (int i = 0; i < total && i < limit; ++i) {
+                    const ResourceReference& reference = references.at(i);
+                    // sourceFile comes from WorkspacePaths, whose roots are
+                    // canonicalized; bridge.displayPath() compares against the
+                    // host's (possibly non-canonical) roots and would fall back
+                    // to a bare file name on macOS temp paths.
+                    QString file = reference.sourceFile;
+                    const QString relative = QString::fromStdString(
+                        paths.toRelativeAssetPath(pathFromQString(reference.sourceFile)));
+                    if (!relative.isEmpty() && !QDir::isAbsolutePath(relative)) {
+                        file = QDir::fromNativeSeparators(relative);
+                    }
+                    QJsonObject item;
+                    item.insert(QStringLiteral("file"), file);
+                    item.insert(QStringLiteral("nodeName"), reference.nodeName);
+                    item.insert(QStringLiteral("referencePath"),
+                                reference.referencePath);
+                    items.append(item);
+                }
+
+                ToolResult result;
+                result.summary =
+                    total == 0
+                        ? QStringLiteral("未找到对 %1 的引用。").arg(input)
+                        : QStringLiteral("找到 %1 处对 %2 的引用。").arg(total).arg(input);
+                result.data.insert(QStringLiteral("path"), input);
+                result.data.insert(QStringLiteral("isDirectory"),
+                                   QFileInfo(canonicalTarget).isDir());
+                result.data.insert(QStringLiteral("totalReferences"), total);
+                result.data.insert(QStringLiteral("returned"), items.size());
+                result.data.insert(QStringLiteral("truncated"), items.size() < total);
+                result.data.insert(QStringLiteral("references"), items);
                 return result;
             });
     }

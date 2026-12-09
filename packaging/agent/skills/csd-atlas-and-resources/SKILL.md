@@ -1,7 +1,7 @@
 ---
 name: csd-atlas-and-resources
 description: Bind images, .csi atlases and sub-frames to Cocos Studio nodes without breaking resource references, using read-before-write checks.
-revision: 2
+revision: 3
 ---
 
 # 适用场景
@@ -14,6 +14,8 @@ revision: 2
 - `get_resources(kind="image"|"atlas"|"csd")` 确认项目内相对路径存在。
 - 图集帧用 `get_atlas_frames(plistPath)` 读取帧名与尺寸，不要猜 `frame`。
 - 读取节点当前资源槽：`get_node` 的 resources 字段。
+- 重命名、删除或重新合图前，用 `find_resource_references(path=...)` 反查引用；
+  传目录会匹配该目录下所有文件，结果里的 `file` 是 csdRoot 相对路径。
 
 # 标准流程
 
@@ -26,7 +28,7 @@ revision: 2
 
 # 工具白名单
 
-`get_resources` `get_atlas_frames` `get_node` `set_node_resource` `get_lint_issues` `run_lint`
+`get_resources` `find_resource_references` `get_atlas_frames` `get_node` `set_node_resource` `get_lint_issues` `run_lint`
 
 # 完成证据
 

@@ -390,3 +390,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   未上报时只提示、不误报超支；重新开始 / 结束会话或改预算会重置提醒。阈值逻辑抽成
   `AgentCostBudget`，`test_agent_cost_budget` 覆盖边界；新增
   `--smoke-agent-settings` 展开设置区截图。
+- 12-09 续六十一（P3 资源引用反查）：新增只读工具 `find_resource_references`，
+  按文件或目录反查 `.csd` / `.csi` 引用（`file` / `nodeName` / `referencePath`，
+  目录匹配其下所有文件），支持 `limit` 与 `truncated`；工程资源根之外的路径
+  （含 `..` 与目录符号链接）返回 `OUT_OF_SCOPE`。复用
+  `ResourceAudit::findReferencesTo`，并用 `WorkspacePaths::toRelativeAssetPath`
+  输出相对路径；引用来源按 canonical 路径过滤，符号链接到工程外的文档不计入。
+  `csd-atlas-and-resources` Skill 升到 revision 3，`test_agent_bridge` 覆盖
+  文件 / 目录查询、截断、越界拒绝、符号链接来源过滤与额外资源根。

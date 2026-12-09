@@ -1,5 +1,5 @@
 {
-  "revision": 6,
+  "revision": 7,
   "skills": [
     {
       "name": "csd-ui-composition",
@@ -39,11 +39,12 @@
     },
     {
       "name": "csd-atlas-and-resources",
-      "revision": 2,
-      "sha256": "ffb4df3ecb259f5e431baf8f5273e57423634a4d9423060d2309141a8c2ad178",
+      "revision": 3,
+      "sha256": "3049c8b23fc4fa360efcecceba6ed34474ef440967344f91a7e084cc2e42184c",
       "description": "Bind images, .csi atlases and sub-frames to Cocos Studio nodes without breaking resource references, using read-before-write checks.",
       "tools": [
         "get_resources",
+        "find_resource_references",
         "get_atlas_frames",
         "get_node",
         "set_node_resource",

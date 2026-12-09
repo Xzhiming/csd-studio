@@ -537,6 +537,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `run_lint` | 重新运行 `CsdLinter` 并返回结构化问题 | `docId` |
 | `export_document` | 按项目设置导出 CSB 或 JSON；默认先保存；按需生成图集；自定义 `outDir` 需 `full` 档位 | `docId`, `format?`, `saveFirst?`, `outDir?` |
 | `verify_workspace_resources` | 扫描缺失/失效资源引用；支持限制范围 | `docIds?`, `dir?`, `limit?` |
+| `find_resource_references` | 反查资源被哪些 `.csd`/`.csi` 节点引用；目录匹配其下所有文件 | `path`, `limit?` |
 
 > `get_lint_issues` 只读取当前缓存的检查结果；`run_lint` 会重新执行检查并刷新缓存。两者都不要在未授权情况下修改文档。
 >
@@ -1227,7 +1228,8 @@ P2 遗留工具补齐（12-07）：
 - `get_layout_bounds`：只读工具，复用适配预览的确定性布局（percent/edge/stretch），
   返回节点在指定设备下的世界坐标包围盒；`deviceId` 缺失/无效回退设计尺寸。
 
-只读工具总数为 19（新增 `get_layout_bounds`、`list_skills`、`read_skill`、`verify_workspace_resources`）。
+只读工具总数为 22（新增 `get_layout_bounds`、`list_skills`、`read_skill`、
+`verify_workspace_resources`、`suggest_atlas_groups`、`find_resource_references`）。
 
 P2 时间轴工具（12-07）：
 
@@ -1766,6 +1768,18 @@ P3 进度（12-09）续三十五：会话费用预算——「设置」新增费
 文案抽成纯函数 `AgentCostBudget`，`test_agent_cost_budget` 覆盖未设置、尚无用量、
 无定价、80%/100%/超支与负值钳制；新增 `--smoke-agent-settings` 展开设置区截图，
 便于回归预算行与运行方式表单的布局。
+
+P3 进度（12-09）续三十六：资源引用反查——新增只读工具
+`find_resource_references`：传入 csdRoot 相对的文件或目录，返回所有引用它的
+`.csd` / `.csi` 节点（`file`、`nodeName`、`referencePath`）；目录会匹配其下所有
+文件，适合重命名、删除或重新合图前确认影响面。工具拒绝工程资源根之外的路径
+（含 `..` 与目录符号链接），支持 `limit`（默认 200）与 `truncated`。实现复用
+`ResourceAudit::findReferencesTo`，文件路径用 `WorkspacePaths::toRelativeAssetPath`
+转换，避免 macOS 临时目录 canonical 路径差异导致只剩文件名；引用来源也按
+canonical 路径过滤，符号链接到工程外的 `.csd` / `.csi` 不计入。
+`csd-atlas-and-resources` Skill 增加反查步骤并升到 revision 3；
+`test_agent_bridge` 覆盖文件 / 目录查询、截断、缺失资源、越界拒绝、符号链接来源
+过滤与 `COCOS_EXTRA_RES_ROOT`。
 
 ---
 

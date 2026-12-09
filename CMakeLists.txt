@@ -590,6 +590,7 @@ set_tests_properties(test_workspace_controller PROPERTIES ENVIRONMENT "QT_QPA_PL
 add_executable(test_agent_bridge
     tests/test_agent_bridge.cpp
     src/app/EditorDocument.cpp
+    src/app/ResourceAudit.cpp
     src/app/document/DocumentViewState.h
     src/app/document/DocumentViewState.cpp
     src/app/agent/AgentTypes.h

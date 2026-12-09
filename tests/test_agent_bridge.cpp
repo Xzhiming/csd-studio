@@ -796,7 +796,7 @@ int main(int argc, char** argv) {
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
 
-        // P0 acceptance: exactly the 21 read tools, nothing that writes or
+        // P0 acceptance: exactly the 22 read tools, nothing that writes or
         // reaches the shell/filesystem.
         const QSet<QString> expected = {
             QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
@@ -810,6 +810,7 @@ int main(int argc, char** argv) {
             QStringLiteral("get_layout_bounds"), QStringLiteral("capture_viewport"),
             QStringLiteral("read_asset_image"),
             QStringLiteral("verify_workspace_resources"),
+            QStringLiteral("find_resource_references"),
             QStringLiteral("list_skills"),      QStringLiteral("read_skill")};
         assert(names == expected);
     }
@@ -1418,6 +1419,175 @@ int main(int argc, char** argv) {
         assert(resources.size() == 1);
         assert(resources.first().toObject().value(QStringLiteral("path")).toString() ==
                QStringLiteral("ui/Test.csd"));
+    }
+
+    // find_resource_references: reverse lookup by file and by directory, with
+    // limit/truncation, missing paths and workspace-escape rejection. Fixtures
+    // live under refs/ so they do not change the resource counts asserted above.
+    {
+        const QString refsDir = csdRoot + QStringLiteral("/refs");
+        assert(QDir().mkpath(refsDir));
+        // Use refs-local images so these fixtures do not join an atlas or change
+        // how existing image resources are classified elsewhere in the suite.
+        for (const QString& name : {QStringLiteral("fixture.png"),
+                                    QStringLiteral("fixture2.png")}) {
+            QImage image(4, 4, QImage::Format_ARGB32);
+            image.fill(Qt::green);
+            assert(image.save(refsDir + QLatin1Char('/') + name, "PNG"));
+        }
+        writeFile(refsDir + QStringLiteral("/a.csd"),
+                  QByteArray(R"js(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children>
+        <AbstractNodeData Name="BgA" ctype="SpriteObjectData">
+          <FileData Type="Normal" Path="refs/fixture.png" Plist="" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)js"));
+        writeFile(refsDir + QStringLiteral("/b.csi"),
+                  QByteArray(R"js(<SpriteSheet>
+  <FilePathData Path="refs/fixture.png" />
+  <FilePathData Path="refs/fixture2.png" />
+</SpriteSheet>)js"));
+        // A .csd symlinked from outside the workspace must not contribute refs.
+        const QString outsideRef = outsideDir + QStringLiteral("/refs-outside.csd");
+        writeFile(outsideRef,
+                  QByteArray(R"js(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children>
+        <AbstractNodeData Name="OutsideRef" ctype="SpriteObjectData">
+          <FileData Type="Normal" Path="refs/fixture.png" Plist="" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)js"));
+        const bool refLinked =
+            QFile::link(outsideRef, csdRoot + QStringLiteral("/refs-link.csd"));
+#ifndef Q_OS_WIN
+        assert(refLinked);
+#else
+        Q_UNUSED(refLinked);
+#endif
+
+        auto callRefs = [&](QJsonObject arguments) {
+            return callTool(port, turn.token.toLatin1(), sessionId,
+                            QStringLiteral("find_resource_references"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        const QJsonObject byFile =
+            callRefs(QJsonObject{{QStringLiteral("path"),
+                                  QStringLiteral("refs/fixture.png")}});
+        assert(byFile.value(QStringLiteral("ok")).toBool());
+        const QJsonObject fileData = byFile.value(QStringLiteral("data")).toObject();
+        assert(!fileData.value(QStringLiteral("isDirectory")).toBool());
+        assert(fileData.value(QStringLiteral("totalReferences")).toInt() == 2);
+        assert(fileData.value(QStringLiteral("returned")).toInt() == 2);
+        assert(!fileData.value(QStringLiteral("truncated")).toBool());
+        QSet<QString> files;
+        bool sawNode = false;
+        for (const QJsonValue& value :
+             fileData.value(QStringLiteral("references")).toArray()) {
+            const QJsonObject reference = value.toObject();
+            files.insert(reference.value(QStringLiteral("file")).toString());
+            if (reference.value(QStringLiteral("file")).toString() ==
+                    QStringLiteral("refs/a.csd") &&
+                reference.value(QStringLiteral("nodeName")).toString() ==
+                    QStringLiteral("BgA")) {
+                sawNode = true;
+            }
+        }
+        assert(files == QSet<QString>({QStringLiteral("refs/a.csd"),
+                                       QStringLiteral("refs/b.csi")}));
+        assert(sawNode);
+
+        const QJsonObject byDir =
+            callRefs(QJsonObject{{QStringLiteral("path"),
+                                  QStringLiteral("refs")}});
+        assert(byDir.value(QStringLiteral("ok")).toBool());
+        const QJsonObject dirData = byDir.value(QStringLiteral("data")).toObject();
+        assert(dirData.value(QStringLiteral("isDirectory")).toBool());
+        assert(dirData.value(QStringLiteral("totalReferences")).toInt() == 3);
+
+        const QJsonObject capped =
+            callRefs(QJsonObject{{QStringLiteral("path"), QStringLiteral("refs")},
+                                 {QStringLiteral("limit"), 1}});
+        const QJsonObject cappedData =
+            capped.value(QStringLiteral("data")).toObject();
+        assert(cappedData.value(QStringLiteral("returned")).toInt() == 1);
+        assert(cappedData.value(QStringLiteral("totalReferences")).toInt() == 3);
+        assert(cappedData.value(QStringLiteral("truncated")).toBool());
+
+        const QJsonObject noPath = callRefs(QJsonObject());
+        assert(!noPath.value(QStringLiteral("ok")).toBool());
+        assert(noPath.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("INVALID_ARGS"));
+
+        const QJsonObject missing =
+            callRefs(QJsonObject{{QStringLiteral("path"),
+                                  QStringLiteral("images/nope.png")}});
+        assert(!missing.value(QStringLiteral("ok")).toBool());
+        assert(missing.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("NOT_FOUND"));
+
+        const QJsonObject escape =
+            callRefs(QJsonObject{{QStringLiteral("path"),
+                                  QStringLiteral("../outside/secret.png")}});
+        assert(!escape.value(QStringLiteral("ok")).toBool());
+        assert(escape.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("OUT_OF_SCOPE"));
+
+        // COCOS_EXTRA_RES_ROOT is one of the allowed resolveAsset() roots.
+        const QString extraRoot = root + QStringLiteral("/extra");
+        assert(QDir().mkpath(extraRoot));
+        {
+            QImage image(4, 4, QImage::Format_ARGB32);
+            image.fill(Qt::yellow);
+            assert(image.save(extraRoot + QStringLiteral("/shared.png"), "PNG"));
+        }
+        writeFile(refsDir + QStringLiteral("/extra.csd"),
+                  QByteArray(R"js(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children>
+        <AbstractNodeData Name="Shared" ctype="SpriteObjectData">
+          <FileData Type="Normal" Path="shared.png" Plist="" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)js"));
+        const QByteArray previousExtra = qgetenv("COCOS_EXTRA_RES_ROOT");
+        qputenv("COCOS_EXTRA_RES_ROOT", extraRoot.toUtf8());
+        const QJsonObject extra =
+            callRefs(QJsonObject{{QStringLiteral("path"),
+                                  QStringLiteral("shared.png")}});
+        if (previousExtra.isNull()) {
+            qunsetenv("COCOS_EXTRA_RES_ROOT");
+        } else {
+            qputenv("COCOS_EXTRA_RES_ROOT", previousExtra);
+        }
+        assert(extra.value(QStringLiteral("ok")).toBool());
+        const QJsonObject extraData = extra.value(QStringLiteral("data")).toObject();
+        assert(extraData.value(QStringLiteral("totalReferences")).toInt() == 1);
+        assert(extraData.value(QStringLiteral("references"))
+                   .toArray()
+                   .first()
+                   .toObject()
+                   .value(QStringLiteral("file"))
+                   .toString() == QStringLiteral("refs/extra.csd"));
     }
 
     // suggest_atlas_groups scans loose images, skips images already listed by a
