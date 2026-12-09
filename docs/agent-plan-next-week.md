@@ -383,3 +383,10 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `canResumeSession`。
   `AgentTranscriptStore::sessionSummary` 提供条数、首条指令与 mtime，
   `test_agent_conversation_view` 覆盖摘要读取。
+- 12-09 续六十（P3 会话费用预算）：「设置」新增费用预算（美元，0 = 不限制，跨启动
+  保留），CLI 与内置 Agent 共用；实时显示已用 / 预算 / 百分比（顶部徽标也带
+  「预算 N%」），80% 标黄并在轮次结束时提醒一次，100% 标红且下次发送前二次确认
+  （默认取消），不硬性阻断。费用
+  未上报时只提示、不误报超支；重新开始 / 结束会话或改预算会重置提醒。阈值逻辑抽成
+  `AgentCostBudget`，`test_agent_cost_budget` 覆盖边界；新增
+  `--smoke-agent-settings` 展开设置区截图。

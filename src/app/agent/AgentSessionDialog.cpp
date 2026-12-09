@@ -11,6 +11,7 @@
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
+#include <QDoubleSpinBox>
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -604,6 +605,36 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     form->addRow(QStringLiteral("MCP 端点"), endpointEdit_);
     form->addRow(QStringLiteral("本轮 token"), tokenEdit_);
     form->addRow(QStringLiteral("MCP 配置"), configEdit_);
+    // Soft per-session cost ceiling. It is shared by both runtimes: CLI reports
+    // total_cost_usd per turn, the built-in runner prices its models locally.
+    auto* budgetRow = new QHBoxLayout();
+    budgetRow->setSpacing(8);
+    costBudgetSpin_ = new QDoubleSpinBox(settingsPanel);
+    costBudgetSpin_->setRange(0.0, 1000.0);
+    costBudgetSpin_->setDecimals(2);
+    costBudgetSpin_->setSingleStep(1.0);
+    costBudgetSpin_->setPrefix(QStringLiteral("$ "));
+    costBudgetSpin_->setSpecialValueText(QStringLiteral("不限制"));
+    costBudgetSpin_->setMinimumWidth(110);
+    costBudgetSpin_->setToolTip(QStringLiteral(
+        "本次会话的估算费用上限（美元）。0 表示不限制；达到 80% 会在会话里提醒，"
+        "达到预算后发送前会二次确认。实际费用以服务商账单为准。"));
+    costBudgetSpin_->setValue(
+        QSettings().value(QStringLiteral("agent/costBudgetUsd"), 0.0).toDouble());
+    budgetStatusLabel_ = new QLabel(settingsPanel);
+    budgetStatusLabel_->setWordWrap(true);
+    budgetStatusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    budgetRow->addWidget(costBudgetSpin_);
+    budgetRow->addWidget(budgetStatusLabel_, 1);
+    form->addRow(QStringLiteral("费用预算"), budgetRow);
+    connect(costBudgetSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this, [this](double value) {
+                QSettings().setValue(QStringLiteral("agent/costBudgetUsd"), value);
+                budgetWarningAnnounced_ = false;
+                budgetExceededAnnounced_ = false;
+                updateBudgetStatus();
+            });
+    updateBudgetStatus();
     // updateRunModeUi() toggles these two boxes so the settings always match the
     // selected runtime.
     form->addRow(cliBox_);
@@ -1176,6 +1207,22 @@ void AgentSessionDialog::startAgent() {
         appendLog(QStringLiteral("[%1] Agent 已在运行。").arg(timestamp()));
         return;
     }
+    // Validate and confirm before any side effect: an empty send or a declined
+    // budget prompt must not leave replay mode (or start the bridge) behind.
+    const QString prompt = promptEdit_->toPlainText().trimmed();
+    // An image-only prompt is valid: "what is wrong with this mock-up?" is
+    // implied by the picture in both runtimes.
+    if (prompt.isEmpty() && promptImages_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
+                      .arg(timestamp()));
+        return;
+    }
+    if (!confirmBudgetForSend()) {
+        appendLog(QStringLiteral("[%1] 已取消发送（本会话已达到费用预算）。")
+                      .arg(timestamp()));
+        return;
+    }
+
     // Sending from a history replay returns to the live session: the saved
     // transcript stays on disk, the view starts clean for the new turn.
     if (replayMode_) exitReplay();
@@ -1189,15 +1236,7 @@ void AgentSessionDialog::startAgent() {
     if (turnConsumed_) prepareTurn();
     if (turnId_.isEmpty()) return;
 
-    const QString prompt = promptEdit_->toPlainText().trimmed();
     const bool builtin = builtinMode();
-    // An image-only prompt is valid: "what is wrong with this mock-up?" is
-    // implied by the picture in both runtimes.
-    if (prompt.isEmpty() && promptImages_.isEmpty()) {
-        appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
-                      .arg(timestamp()));
-        return;
-    }
 
     // CLI turns carry images as staged files rather than image blocks. Stage
     // before recording the turn so a write failure does not leave a half-shown
@@ -1945,6 +1984,9 @@ void AgentSessionDialog::updateRunModeUi() {
     if (builtinBox_) builtinBox_->setVisible(builtinMode());
     if (cliModelCombo_) cliModelCombo_->setVisible(!builtinMode());
     if (builtinModelCombo_) builtinModelCombo_->setVisible(builtinMode());
+    // The two runtimes keep separate session totals; the budget row must
+    // follow the one whose usage is currently shown.
+    updateBudgetStatus();
 }
 
 void AgentSessionDialog::reloadCliModelCatalog() {
@@ -2580,6 +2622,7 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
                 .arg(ok ? QStringLiteral("成功") : QStringLiteral("失败"))
                 .arg(durationMs >= 0 ? QStringLiteral(" · %1 ms").arg(durationMs)
                                      : QString()));
+        announceBudgetMilestones();
     }
     // Build the authoritative ChangeSet now that the runtime is done, so the
     // Review tab shows the turn's writes without waiting for a restart.
@@ -2599,6 +2642,7 @@ void AgentSessionDialog::updateUsageDisplay(
         if (report.priced) {
             badge += QStringLiteral(" · $%1").arg(formatCostUsd(report.turnCostUsd));
         }
+        badge += headerBudgetSuffix(report.sessionCostUsd, report.priced);
         headerUsageLabel_->setText(badge);
     }
     if (!usageLabel_) return;
@@ -2627,6 +2671,7 @@ void AgentSessionDialog::updateUsageDisplay(
         text += QStringLiteral(" · 费用估算不可用（模型价格未内置）");
     }
     usageLabel_->setText(text);
+    updateBudgetStatus();
 }
 
 void AgentSessionDialog::handleTurnUsage(qint64 inputTokens,
@@ -2671,6 +2716,7 @@ void AgentSessionDialog::handleTurnUsage(qint64 inputTokens,
                             .arg(formatTokenCount(hasIn ? inputTokens : 0),
                                  formatTokenCount(hasOut ? outputTokens : 0));
         if (hasCost) badge += QStringLiteral(" · $%1").arg(formatCostUsd(costUsd));
+        badge += headerBudgetSuffix(cliSessionCostUsd_, cliSessionCostPriced_);
         headerUsageLabel_->setText(badge);
     }
 
@@ -2698,6 +2744,7 @@ void AgentSessionDialog::handleTurnUsage(qint64 inputTokens,
         text += QStringLiteral(" · $%1").arg(formatCostUsd(cliSessionCostUsd_));
     }
     cliUsageLabel_->setText(text);
+    updateBudgetStatus();
 }
 
 void AgentSessionDialog::resetCliUsage() {
@@ -2709,8 +2756,11 @@ void AgentSessionDialog::resetCliUsage() {
     cliSessionCostPriced_ = false;
     lastBuiltinUsage_ = BuiltinAgent::UsageReport();
     hasBuiltinUsage_ = false;
+    budgetWarningAnnounced_ = false;
+    budgetExceededAnnounced_ = false;
     if (cliUsageLabel_) cliUsageLabel_->setText(QStringLiteral("尚未调用模型。"));
     if (headerUsageLabel_) headerUsageLabel_->clear();
+    updateBudgetStatus();
 }
 
 QJsonObject AgentSessionDialog::usageMeta() const {
@@ -2784,7 +2834,111 @@ void AgentSessionDialog::applyRestoredUsage(const QJsonObject& usage) {
         if (cliSessionCostPriced_) {
             badge += QStringLiteral(" · $%1").arg(formatCostUsd(cliSessionCostUsd_));
         }
+        badge += headerBudgetSuffix(cliSessionCostUsd_, cliSessionCostPriced_);
         headerUsageLabel_->setText(badge);
+    }
+    updateBudgetStatus();
+}
+
+double AgentSessionDialog::costBudgetUsd() const {
+    return costBudgetSpin_ ? costBudgetSpin_->value() : 0.0;
+}
+
+void AgentSessionDialog::currentSessionUsage(double* costUsd, bool* priced,
+                                             bool* hasUsage) const {
+    if (costUsd) *costUsd = 0.0;
+    if (priced) *priced = false;
+    if (hasUsage) *hasUsage = false;
+    if (builtinMode()) {
+        if (!hasBuiltinUsage_) return;
+        if (hasUsage) *hasUsage = true;
+        if (costUsd) *costUsd = lastBuiltinUsage_.sessionCostUsd;
+        if (priced) *priced = lastBuiltinUsage_.priced;
+        return;
+    }
+    const bool used = cliSessionInputTokens_ != 0 || cliSessionOutputTokens_ != 0 ||
+                      cliSessionCacheReadTokens_ != 0 ||
+                      cliSessionCacheWriteTokens_ != 0 || cliSessionCostPriced_;
+    if (hasUsage) *hasUsage = used;
+    if (costUsd) *costUsd = cliSessionCostUsd_;
+    if (priced) *priced = cliSessionCostPriced_;
+}
+
+QString AgentSessionDialog::headerBudgetSuffix(double costUsd, bool priced) const {
+    const CostBudgetStatus status =
+        evaluateCostBudget(costUsd, priced, true, costBudgetUsd());
+    if (!status.enabled || !status.priced) return QString();
+    if (status.exceeded) return QStringLiteral(" · 超预算");
+    return QStringLiteral(" · 预算 %1%")
+        .arg(QString::number(status.usedPercent, 'f', 0));
+}
+
+void AgentSessionDialog::updateBudgetStatus() {
+    if (!budgetStatusLabel_) return;
+    double used = 0.0;
+    bool priced = false;
+    bool hasUsage = false;
+    currentSessionUsage(&used, &priced, &hasUsage);
+    const CostBudgetStatus status =
+        evaluateCostBudget(used, priced, hasUsage, costBudgetUsd());
+    budgetStatusLabel_->setText(status.text);
+    if (status.exceeded) {
+        budgetStatusLabel_->setStyleSheet(QStringLiteral("color:#e8a29e;"));
+    } else if (status.warning) {
+        budgetStatusLabel_->setStyleSheet(QStringLiteral("color:#e0b15c;"));
+    } else {
+        budgetStatusLabel_->setStyleSheet(QString());
+    }
+    budgetStatusLabel_->setToolTip(
+        status.enabled
+            ? QStringLiteral("达到 80% 会在会话里提醒；达到预算后发送前会二次确认。"
+                             "实际费用以服务商账单为准。")
+            : QStringLiteral("设置本次会话的估算费用上限；0 表示不限制。"));
+}
+
+bool AgentSessionDialog::confirmBudgetForSend() {
+    double used = 0.0;
+    bool priced = false;
+    bool hasUsage = false;
+    currentSessionUsage(&used, &priced, &hasUsage);
+    const CostBudgetStatus status =
+        evaluateCostBudget(used, priced, hasUsage, costBudgetUsd());
+    if (!status.enabled || !status.priced || !status.exceeded) return true;
+
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("费用预算"));
+    box.setIcon(QMessageBox::Warning);
+    box.setTextFormat(Qt::PlainText);
+    box.setText(QStringLiteral("本会话估算费用已达到预算。"));
+    box.setInformativeText(
+        QStringLiteral("%1\n继续发送可能产生更多费用。").arg(status.text));
+    QPushButton* sendButton =
+        box.addButton(QStringLiteral("仍然发送"), QMessageBox::AcceptRole);
+    QPushButton* cancelButton =
+        box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(cancelButton);
+    box.exec();
+    return box.clickedButton() == sendButton;
+}
+
+void AgentSessionDialog::announceBudgetMilestones() {
+    if (!conversationView_) return;
+    double used = 0.0;
+    bool priced = false;
+    bool hasUsage = false;
+    currentSessionUsage(&used, &priced, &hasUsage);
+    const CostBudgetStatus status =
+        evaluateCostBudget(used, priced, hasUsage, costBudgetUsd());
+    if (!status.enabled || !status.priced) return;
+    if (status.exceeded && !budgetExceededAnnounced_) {
+        budgetExceededAnnounced_ = true;
+        budgetWarningAnnounced_ = true;
+        conversationView_->addSystemLine(
+            QStringLiteral("费用提醒 · %1；再次发送前会确认。").arg(status.text));
+    } else if (status.warning && !budgetWarningAnnounced_) {
+        budgetWarningAnnounced_ = true;
+        conversationView_->addSystemLine(
+            QStringLiteral("费用提醒 · %1").arg(status.text));
     }
 }
 

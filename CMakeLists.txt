@@ -185,6 +185,8 @@ add_executable(CSDStudio
     src/app/agent/AgentTranscriptStore.cpp
     src/app/agent/AgentSessionExport.h
     src/app/agent/AgentSessionExport.cpp
+    src/app/agent/AgentCostBudget.h
+    src/app/agent/AgentCostBudget.cpp
     src/app/agent/AgentHistoryDialog.h
     src/app/agent/AgentHistoryDialog.cpp
     src/app/agent/BuiltinAgent.h
@@ -722,6 +724,15 @@ target_link_libraries(test_agent_session_export PRIVATE Qt6::Core)
 add_test(NAME test_agent_session_export COMMAND test_agent_session_export)
 set_tests_properties(test_agent_session_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_agent_cost_budget
+    tests/test_agent_cost_budget.cpp
+    src/app/agent/AgentCostBudget.h
+    src/app/agent/AgentCostBudget.cpp
+)
+target_include_directories(test_agent_cost_budget PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_cost_budget PRIVATE Qt6::Core)
+add_test(NAME test_agent_cost_budget COMMAND test_agent_cost_budget)
+
 add_executable(test_atlas_suggestion
     tests/test_atlas_suggestion.cpp
     src/app/atlas/AtlasSuggestion.h
@@ -769,6 +780,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_env_check
     test_agent_conversation_view
     test_agent_session_export
+    test_agent_cost_budget
     test_atlas_suggestion
     test_builtin_agent
 )

@@ -4,11 +4,13 @@
 #include <QString>
 #include <QWidget>
 
+#include "app/agent/AgentCostBudget.h"
 #include "app/agent/AgentTypes.h"
 #include "app/agent/BuiltinAgent.h"
 
 class QComboBox;
 class QCheckBox;
+class QDoubleSpinBox;
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
@@ -146,6 +148,15 @@ private:
     void persistConversationMeta();
     void forgetResumableConversation();
     void updateUsageDisplay(const BuiltinAgent::UsageReport& report);
+    // Cost budget: a soft per-session USD guardrail. It warns at 80%, asks for
+    // confirmation before sending at 100%, and never blocks a determined user.
+    double costBudgetUsd() const;
+    void currentSessionUsage(double* costUsd, bool* priced, bool* hasUsage) const;
+    // Compact "预算 24%" / "超预算" suffix for the header usage badge.
+    QString headerBudgetSuffix(double costUsd, bool priced) const;
+    void updateBudgetStatus();
+    bool confirmBudgetForSend();
+    void announceBudgetMilestones();
     void reportAgentError(const QString& message);
     void reportCanceled(const QString& message);
 
@@ -266,6 +277,12 @@ private:
     // are dropped before a request once the budget is exceeded.
     QComboBox* contextBudgetCombo_ = nullptr;
     QLabel* usageLabel_ = nullptr;
+    // Per-session cost ceiling (USD). 0 disables the guardrail; the status label
+    // shows the live percentage next to it.
+    QDoubleSpinBox* costBudgetSpin_ = nullptr;
+    QLabel* budgetStatusLabel_ = nullptr;
+    bool budgetWarningAnnounced_ = false;
+    bool budgetExceededAnnounced_ = false;
     QLineEdit* endpointEdit_ = nullptr;
     QLineEdit* tokenEdit_ = nullptr;
     QLineEdit* configEdit_ = nullptr;

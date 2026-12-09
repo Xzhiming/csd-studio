@@ -36,7 +36,8 @@ bool SmokeRunner::Options::isSmokeRun() const {
            !creates.isEmpty() || !checkboxText.isEmpty() || skewSet ||
            !dropCtype.isEmpty() || !atlasPlist.isEmpty() || atlasClickRow >= 0 ||
            !imageViewerPath.isEmpty() || !previewDevice.isEmpty() ||
-           !exportCsbDir.isEmpty() || agentPanel || !agentImagePath.isEmpty();
+           !exportCsbDir.isEmpty() || agentPanel || agentSettings ||
+           !agentImagePath.isEmpty();
 }
 
 bool SmokeRunner::parseArguments(int argc, char* argv[], Options* out, QString* error) {
@@ -94,6 +95,9 @@ bool SmokeRunner::parseArguments(int argc, char* argv[], Options* out, QString* 
         } else if (arg == QLatin1String("--smoke-timeline")) {
             out->timeline = true;
         } else if (arg == QLatin1String("--smoke-agent")) {
+            out->agentPanel = true;
+        } else if (arg == QLatin1String("--smoke-agent-settings")) {
+            out->agentSettings = true;
             out->agentPanel = true;
         } else if (arg == QLatin1String("--smoke-agent-image") && i + 1 < argc) {
             out->agentImagePath = QString::fromLocal8Bit(argv[++i]);
@@ -320,6 +324,23 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
             } else {
                 viewer->close();
             }
+        });
+    }
+
+    if (options.agentSettings) {
+        // Let the dock build the panel first, then expand 设置 for a layout
+        // screenshot (the budget row and runtime forms live there).
+        QTimer::singleShot(600, &window_, [this]() {
+            QWidget* panel = window_.findChild<QWidget*>(
+                QStringLiteral("agentPanel"));
+            auto* toggle = panel ? panel->findChild<QToolButton*>(
+                                       QStringLiteral("advancedToggle"))
+                                 : nullptr;
+            if (!toggle) {
+                qCritical("--smoke-agent-settings failed: settings toggle not found");
+                return;
+            }
+            if (!toggle->isChecked()) toggle->click();
         });
     }
 
