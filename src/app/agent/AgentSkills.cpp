@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -114,7 +115,137 @@ std::vector<AgentSkill> loadManifestSkills(const QString& dir, const QString& so
     return skills;
 }
 
+// Reads one `key: value` line from a SKILL.md YAML frontmatter block. Only the
+// handful of keys the manager needs are understood; a full YAML parser would be
+// overkill for `name` / `description` / `revision` / `allowed-tools`.
+QString frontmatterValue(const QString& text, const QString& key) {
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    if (lines.isEmpty() || lines.first().trimmed() != QLatin1String("---")) {
+        return QString();
+    }
+    for (int i = 1; i < lines.size(); ++i) {
+        const QString line = lines.at(i);
+        if (line.trimmed() == QLatin1String("---")) break;
+        const int colon = line.indexOf(QLatin1Char(':'));
+        if (colon <= 0) continue;
+        if (line.left(colon).trimmed() != key) continue;
+        QString value = line.mid(colon + 1).trimmed();
+        if (value.size() >= 2 && ((value.startsWith(QLatin1Char('"')) &&
+                                   value.endsWith(QLatin1Char('"'))) ||
+                                  (value.startsWith(QLatin1Char('\'')) &&
+                                   value.endsWith(QLatin1Char('\''))))) {
+            value = value.mid(1, value.size() - 2);
+        }
+        return value;
+    }
+    return QString();
+}
+
+bool isSafeSkillName(const QString& name) {
+    return !name.isEmpty() && !name.contains(QLatin1Char('/')) &&
+           !name.contains(QLatin1Char('\\')) && name != QLatin1String(".") &&
+           name != QLatin1String("..");
+}
+
+// User Skills are plain directories (`<name>/SKILL.md` + frontmatter), matching
+// the Claude Skill layout, so upstream edits are picked up without a manifest.
+std::vector<AgentSkill> loadLooseSkills(const QString& dir, const QString& source,
+                                        QString* errorOut) {
+    std::vector<AgentSkill> skills;
+    const QDir root(dir);
+    if (!root.exists()) {
+        if (errorOut) *errorOut = QStringLiteral("目录不存在。");
+        return skills;
+    }
+    const QFileInfoList entries =
+        root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    QSet<QString> seen;
+    for (const QFileInfo& entry : entries) {
+        const QString skillFile = entry.absoluteFilePath() + QStringLiteral("/SKILL.md");
+        if (!QFileInfo::exists(skillFile)) continue;
+        QFile file(skillFile);
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const QByteArray content = file.readAll();
+        const QString text = QString::fromUtf8(content);
+        const QString declared = frontmatterValue(text, QStringLiteral("name"));
+        AgentSkill skill;
+        skill.name = declared.isEmpty() ? entry.fileName() : declared;
+        if (!isSafeSkillName(skill.name) || seen.contains(skill.name)) continue;
+        seen.insert(skill.name);
+        skill.source = source;
+        skill.sourcePath = skillFile;
+        skill.content = content;
+        skill.sha256 = sha256Hex(content);
+        skill.description = frontmatterValue(text, QStringLiteral("description"));
+        skill.revision = frontmatterValue(text, QStringLiteral("revision")).toInt();
+        const QString tools = frontmatterValue(text, QStringLiteral("allowed-tools"));
+        if (!tools.isEmpty()) {
+            for (const QString& tool : tools.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                const QString name = tool.trimmed();
+                if (!name.isEmpty()) skill.tools.append(name);
+            }
+        }
+        skill.available = true;
+        skill.editable = true;
+        skills.push_back(std::move(skill));
+    }
+    return skills;
+}
+
 } // namespace
+
+QStringList userSkillDirs() {
+    QStringList dirs;
+    // Override for tests and portable installs; otherwise the canonical Claude
+    // Skill tree wins over the app's own user directory.
+    const QString envDir = qEnvironmentVariable("CSDSTUDIO_USER_SKILLS_DIR");
+    if (!envDir.isEmpty()) {
+        dirs.append(envDir);
+        return dirs; // explicit override: do not also scan the home directory
+    }
+    const QString home = QDir::homePath();
+    if (!home.isEmpty()) {
+        dirs.append(home + QStringLiteral("/.claude/skills"));
+        dirs.append(home + QStringLiteral("/.csdstudio/skills"));
+    }
+    return dirs;
+}
+
+QString userSkillsWriteDir() {
+    const QString envDir = qEnvironmentVariable("CSDSTUDIO_USER_SKILLS_DIR");
+    if (!envDir.isEmpty()) return envDir;
+    return QDir::homePath() + QStringLiteral("/.csdstudio/skills");
+}
+
+bool copySkillToUserDir(const AgentSkill& skill, QString* targetPath,
+                        QString* errorOut) {
+    const auto fail = [errorOut](const QString& why) {
+        if (errorOut) *errorOut = why;
+        return false;
+    };
+    if (skill.sourcePath.isEmpty()) return fail(QStringLiteral("Skill 没有文件路径。"));
+    const QFileInfo sourceInfo(skill.sourcePath);
+    const QString sourceDir = sourceInfo.absolutePath();
+    const QString destDir = userSkillsWriteDir() + QLatin1Char('/') + skill.name;
+    QDir(destDir).removeRecursively();
+    if (!QDir().mkpath(destDir)) return fail(QStringLiteral("无法创建用户 Skill 目录。"));
+
+    QDirIterator it(sourceDir,
+                    QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString from = it.next();
+        const QString relative = QDir(sourceDir).relativeFilePath(from);
+        const QString to = destDir + QLatin1Char('/') + relative;
+        QDir().mkpath(QFileInfo(to).absolutePath());
+        // A partially copied Skill would be worse than none: stop on failure.
+        if (!QFile::copy(from, to)) return fail(QStringLiteral("复制 %1 失败。").arg(relative));
+    }
+    if (targetPath) {
+        *targetPath = destDir + QStringLiteral("/SKILL.md");
+    }
+    if (errorOut) errorOut->clear();
+    return true;
+}
 
 QString projectSkillsDir(const QString& projectRoot) {
     if (projectRoot.isEmpty()) return QString();
@@ -139,43 +270,53 @@ void AgentSkillLibrary::refresh() {
     sourceDir_.clear();
     loaded_ = false;
 
-    QString dir;
+    // Higher-priority sources first: a trusted project Skill overrides a user
+    // Skill, which overrides a built-in with the same name. Overridden entries
+    // are kept (shadowed) so the manager can show what is being hidden.
+    std::vector<AgentSkill> projectSkills;
+    if (projectSkillsEnabled_ && !projectRoot_.isEmpty()) {
+        const QString projectDir = projectSkillsDir(projectRoot_);
+        if (QFileInfo::exists(projectDir + QStringLiteral("/manifest.json"))) {
+            projectSkills =
+                loadManifestSkills(projectDir, QStringLiteral("project"), nullptr);
+            if (sourceDir_.isEmpty()) sourceDir_ = projectDir;
+        }
+    }
+    std::vector<AgentSkill> userSkills;
+    for (const QString& userDir : userSkillDirs()) {
+        if (!QDir(userDir).exists()) continue;
+        std::vector<AgentSkill> batch =
+            loadLooseSkills(userDir, QStringLiteral("user"), nullptr);
+        for (AgentSkill& skill : batch) userSkills.push_back(std::move(skill));
+    }
+    std::vector<AgentSkill> builtinSkills;
     for (const QString& candidate : candidateSkillDirs()) {
         if (QFileInfo::exists(candidate + QStringLiteral("/manifest.json"))) {
-            dir = QDir(candidate).absolutePath();
+            sourceDir_ = QDir(candidate).absolutePath();
+            builtinSkills =
+                loadManifestSkills(sourceDir_, QStringLiteral("builtin"), nullptr);
             break;
         }
     }
-    if (!dir.isEmpty()) {
-        sourceDir_ = dir;
-        skills_ = loadManifestSkills(dir, QStringLiteral("builtin"), nullptr);
-        loaded_ = true;
-    }
 
-    if (!projectSkillsEnabled_ || projectRoot_.isEmpty()) return;
-    const QString projectDir = projectSkillsDir(projectRoot_);
-    if (!QFileInfo::exists(projectDir + QStringLiteral("/manifest.json"))) return;
-
-    std::vector<AgentSkill> projectSkills =
-        loadManifestSkills(projectDir, QStringLiteral("project"), nullptr);
-    if (projectSkills.empty()) return;
-
-    // A trusted project Skill overrides a built-in with the same name.
-    QSet<QString> projectNames;
-    for (const AgentSkill& skill : projectSkills) projectNames.insert(skill.name);
-    skills_.erase(std::remove_if(skills_.begin(), skills_.end(),
-                                 [&projectNames](const AgentSkill& skill) {
-                                     return projectNames.contains(skill.name);
-                                 }),
-                  skills_.end());
-    for (AgentSkill& skill : projectSkills) skills_.push_back(std::move(skill));
-    if (sourceDir_.isEmpty()) sourceDir_ = projectDir;
-    loaded_ = true;
+    QSet<QString> seen;
+    auto append = [this, &seen](std::vector<AgentSkill>&& batch, bool editable) {
+        for (AgentSkill& skill : batch) {
+            skill.editable = editable;
+            skill.shadowed = seen.contains(skill.name);
+            if (!skill.shadowed) seen.insert(skill.name);
+            skills_.push_back(std::move(skill));
+        }
+    };
+    append(std::move(projectSkills), /*editable=*/true);
+    append(std::move(userSkills), /*editable=*/true);
+    append(std::move(builtinSkills), /*editable=*/false);
+    loaded_ = !skills_.empty();
 }
 
 const AgentSkill* AgentSkillLibrary::find(const QString& name) const {
     for (const AgentSkill& skill : skills_) {
-        if (skill.name == name) return &skill;
+        if (skill.name == name && !skill.shadowed) return &skill;
     }
     return nullptr;
 }
@@ -209,11 +350,15 @@ QString skillIndexText() {
     if (library.skills().empty()) return QString();
     QString text = QStringLiteral("Skills (read full text with read_skill):");
     for (const AgentSkill& skill : library.skills()) {
+        if (skill.shadowed) continue;
+        QString tag;
+        if (skill.source == QLatin1String("project")) {
+            tag = QStringLiteral(" [project]");
+        } else if (skill.source == QLatin1String("user")) {
+            tag = QStringLiteral(" [user]");
+        }
         text += QStringLiteral("\n- %1: %2%3%4")
-                    .arg(skill.name, skill.description,
-                         skill.source == QLatin1String("project")
-                             ? QStringLiteral(" [project]")
-                             : QString(),
+                    .arg(skill.name, skill.description, tag,
                          skill.available ? QString()
                                          : QStringLiteral(" (unavailable: %1)")
                                                .arg(skill.unavailableReason));

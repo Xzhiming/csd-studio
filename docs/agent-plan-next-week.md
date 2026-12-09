@@ -462,3 +462,12 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   「结束会话」删除 `conversation.json` 但保留 transcript 供回看。
   `test_builtin_agent` 覆盖恢复后继续、坏条目拒绝与用量播种，
   `test_agent_conversation_view` 覆盖内置会话的可续判定与最新会话扫描。
+- 12-09 续六十八（Skill 多来源与可视管理）：此前 app 只认 `packaging/agent/skills`
+  与工程目录，上游 `~/.claude/skills/cocos-ui-rebuild` 的改动只能靠手抄，`check_sync.py`
+  也只能窄口径比对。现在 Skill 库新增用户级来源：`~/.claude/skills`（Claude 规范目录，
+  无 manifest、按 `SKILL.md` frontmatter 解析）与 `~/.csdstudio/skills`（管理器写入与
+  复制落点），可用 `CSDSTUDIO_USER_SKILLS_DIR` 覆盖。合并优先级 工程 > 用户 > 内置，
+  被覆盖的同名条目仍保留但标记 `shadowed`，不进模型索引、`list_skills`/`read_skill`
+  也不返回。新增「技能」管理器对话框：按来源列出全部 Skill 与状态，支持打开/编辑
+  （内置先复制到用户目录，绝不动安装包）、新建用户 Skill、刷新。`agent_bridge` 覆盖
+  用户级覆盖内置、shadow 标记、索引 `[user]` 标注与内置复制到用户目录。

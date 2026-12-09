@@ -60,6 +60,7 @@
 #include "app/agent/AgentSessionExport.h"
 #include "app/agent/AgentUsageStats.h"
 #include "app/agent/AgentSkills.h"
+#include "app/agent/AgentSkillsDialog.h"
 #include "app/agent/AgentTranscriptStore.h"
 #include "app/agent/BuiltinAgent.h"
 #include "app/agent/AgentKeyStore.h"
@@ -798,6 +799,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     exportButton_->setToolTip(
         QStringLiteral("把当前（或正在回看的）会话导出为 Markdown，"
                        "包含对话、工具调用、Review 与用量。"));
+    skillsButton_ = new QPushButton(QStringLiteral("技能"), this);
+    skillsButton_->setToolTip(
+        QStringLiteral("查看用户 / 工程 / 内置 Skill，打开编辑、新建或复制。"));
     copyCommandButton_ = new QPushButton(QStringLiteral("复制命令"), this);
     copyCommandButton_->setToolTip(
         QStringLiteral("复制可直接在终端运行的兜底命令。"));
@@ -808,8 +812,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
     closeButton->setToolTip(
         QStringLiteral("隐藏面板并停止进程；会话记录保留，下次打开可继续。"));
-    for (QPushButton* button :
-         {historyButton_, exportButton_, copyCommandButton_, restartButton_, closeButton}) {
+    for (QPushButton* button : {historyButton_, exportButton_, skillsButton_,
+                                copyCommandButton_, restartButton_, closeButton}) {
         button->setObjectName(QStringLiteral("ghostButton"));
         button->setCursor(Qt::PointingHandCursor);
     }
@@ -819,6 +823,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     auto* footer = new QHBoxLayout();
     footer->setSpacing(2);
     footer->addWidget(historyButton_);
+    footer->addWidget(skillsButton_);
     footer->addWidget(exportButton_);
     footer->addWidget(restartButton_);
     footer->addWidget(copyCommandButton_);
@@ -831,6 +836,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
 
     connect(copyCommandButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::copyFallbackCommand);
+    connect(skillsButton_, &QPushButton::clicked, this, [this]() {
+        showAgentSkillsDialog(this);
+    });
     connect(historyButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::openHistoryPicker);
     connect(exportButton_, &QPushButton::clicked, this,
@@ -1560,6 +1568,9 @@ void AgentSessionDialog::updateUi() {
     updateReplayUi();
     // History browsing is read-only; it needs no live turn and stays available.
     if (historyButton_) historyButton_->setEnabled(!running);
+    // Editing a Skill mid-turn would change the tool surface the running turn
+    // was built against, so the manager waits until the turn finishes.
+    if (skillsButton_) skillsButton_->setEnabled(!running);
     if (exportButton_) {
         const bool hasTranscript =
             conversationView_ && !conversationView_->exportEntries().isEmpty();

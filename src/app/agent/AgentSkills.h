@@ -7,12 +7,14 @@
 
 namespace csdstudio::app::agent {
 
-// One Skill loaded from a manifest. Built-in Skills come from
-// packaging/agent/skills; project Skills come from <project>/.csdstudio/skills
-// and are only loaded after the user explicitly trusts that project. The
-// manifest pins the file hash; a mismatch keeps the entry visible
-// (available=false) but hides its content, so the model can report the problem
-// instead of trusting it.
+// One Skill. Built-in Skills come from packaging/agent/skills; project Skills
+// come from <project>/.csdstudio/skills and are only loaded after the user
+// explicitly trusts that project; user Skills are manifest-less directories
+// under ~/.claude/skills (the canonical Claude tree) and ~/.csdstudio/skills.
+// Built-in and project entries pin the file hash via the manifest; a mismatch
+// keeps the entry visible (available=false) but hides its content, so the model
+// can report the problem instead of trusting it. User entries are trusted as the
+// user's own files and are hash-recorded on load.
 struct AgentSkill {
     QString name;
     QString description;
@@ -21,10 +23,18 @@ struct AgentSkill {
     QStringList tools;
     QStringList requires;
     QString sourcePath;
-    QString source; // "builtin" | "project"
+    QString source; // "builtin" | "project" | "user"
     QByteArray content;
     bool available = false;
     QString unavailableReason;
+    // A higher-priority source already defines a Skill with this name. Shadowed
+    // entries are listed in the manager UI (so you can see what is overridden)
+    // but never injected into the model's index or readable via read_skill.
+    bool shadowed = false;
+    // The Skill file is outside the read-only app bundle, so the manager can
+    // edit it in place. A built-in Skill is edited by copying it to the user
+    // directory first.
+    bool editable = false;
 };
 
 // Metadata shown in the project-settings confirmation before enabling project
@@ -73,6 +83,17 @@ private:
 
 // Directory holding a project's Skills (may not exist).
 QString projectSkillsDir(const QString& projectRoot);
+
+// User-level Skill roots, highest priority first. Missing directories are
+// ignored: `~/.claude/skills` is the canonical Claude Skill tree (so upstream
+// edits take effect without copying), `~/.csdstudio/skills` is where the
+// manager writes new Skills and copies built-ins the user chose to edit.
+QStringList userSkillDirs();
+QString userSkillsWriteDir();
+// Copies a built-in Skill directory into the user write dir so it can be edited
+// without touching the app bundle. A same-named user Skill is overwritten.
+bool copySkillToUserDir(const AgentSkill& skill, QString* targetPath = nullptr,
+                        QString* errorOut = nullptr);
 
 // Parses <projectRoot>/.csdstudio/skills/manifest.json for the confirmation UI.
 std::vector<AgentSkillPreview> previewProjectSkills(const QString& projectRoot,

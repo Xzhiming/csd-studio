@@ -566,6 +566,12 @@ int main(int argc, char** argv) {
     QTemporaryDir temporary;
     assert(temporary.isValid());
     const QString root = temporary.path();
+
+    // Keep the developer's real user Skills out of the assertions: the tests
+    // that care about user Skills point this at their own temp directory.
+    QTemporaryDir userSkillsTmp;
+    assert(userSkillsTmp.isValid());
+    qputenv("CSDSTUDIO_USER_SKILLS_DIR", userSkillsTmp.path().toUtf8());
     const QString csdRoot = root + QStringLiteral("/cocosstudio");
     const QString csbRoot = root + QStringLiteral("/res");
     assert(QDir().mkpath(csdRoot + QStringLiteral("/ui")));
@@ -1218,6 +1224,88 @@ int main(int argc, char** argv) {
         library.setProjectRoot(QString());
         library.refresh();
         assert(library.find(QStringLiteral("project-demo")) == nullptr);
+    }
+
+    // User-level skills are manifest-less (Claude Skill layout) and override a
+    // built-in of the same name; the built-in stays listed but shadowed.
+    {
+        QTemporaryDir builtinDir;
+        QTemporaryDir userDir;
+        assert(builtinDir.isValid() && userDir.isValid());
+        const QString builtinRoot = builtinDir.path();
+        const QString userRoot = userDir.path();
+
+        const QByteArray demoContent = "# Demo\n\nbuiltin body\n";
+        const QByteArray copyContent = "# Copy Me\n\nbuiltin copy\n";
+        assert(QDir().mkpath(builtinRoot + QStringLiteral("/demo")));
+        assert(QDir().mkpath(builtinRoot + QStringLiteral("/copyme")));
+        writeFile(builtinRoot + QStringLiteral("/demo/SKILL.md"), demoContent);
+        writeFile(builtinRoot + QStringLiteral("/copyme/SKILL.md"), copyContent);
+        auto entryFor = [](const QString& name, const QByteArray& content) {
+            QJsonObject entry;
+            entry.insert(QStringLiteral("name"), name);
+            entry.insert(QStringLiteral("description"), name + QStringLiteral(" builtin"));
+            entry.insert(QStringLiteral("revision"), 1);
+            entry.insert(QStringLiteral("sha256"),
+                         QString::fromLatin1(
+                             QCryptographicHash::hash(content, QCryptographicHash::Sha256)
+                                 .toHex()));
+            return entry;
+        };
+        const QJsonObject manifest{
+            {QStringLiteral("skills"),
+             QJsonArray{entryFor(QStringLiteral("demo"), demoContent),
+                        entryFor(QStringLiteral("copyme"), copyContent)}}};
+        writeFile(builtinRoot + QStringLiteral("/manifest.json"),
+                  QJsonDocument(manifest).toJson());
+
+        assert(QDir().mkpath(userRoot + QStringLiteral("/demo")));
+        writeFile(userRoot + QStringLiteral("/demo/SKILL.md"),
+                  QByteArray("---\nname: demo\ndescription: User demo.\n---\n\n"
+                             "# User demo\n\nuser body\n"));
+
+        const QByteArray prevSkills = qgetenv("CSDSTUDIO_SKILLS_DIR");
+        const QByteArray prevUser = qgetenv("CSDSTUDIO_USER_SKILLS_DIR");
+        qputenv("CSDSTUDIO_SKILLS_DIR", builtinRoot.toUtf8());
+        qputenv("CSDSTUDIO_USER_SKILLS_DIR", userRoot.toUtf8());
+        AgentSkillLibrary& library = AgentSkillLibrary::instance();
+        library.refresh();
+
+        const AgentSkill* demo = library.find(QStringLiteral("demo"));
+        assert(demo != nullptr);
+        assert(demo->source == QStringLiteral("user"));
+        assert(demo->available);
+        assert(demo->content.contains("user body"));
+        assert(demo->description == QStringLiteral("User demo."));
+
+        bool builtinShadowed = false;
+        for (const AgentSkill& skill : library.skills()) {
+            if (skill.name == QStringLiteral("demo") &&
+                skill.source == QStringLiteral("builtin")) {
+                builtinShadowed = skill.shadowed;
+            }
+        }
+        assert(builtinShadowed);
+        assert(skillIndexText().contains(QStringLiteral("[user]")));
+
+        // Editing a built-in copies it into the user directory instead of
+        // touching the packaged tree.
+        const AgentSkill* copyme = library.find(QStringLiteral("copyme"));
+        assert(copyme != nullptr && copyme->source == QStringLiteral("builtin"));
+        assert(!copyme->editable);
+        QString copiedPath;
+        QString copyError;
+        assert(copySkillToUserDir(*copyme, &copiedPath, &copyError));
+        assert(QFileInfo::exists(copiedPath));
+        library.refresh();
+        const AgentSkill* copied = library.find(QStringLiteral("copyme"));
+        assert(copied != nullptr && copied->source == QStringLiteral("user"));
+
+        if (prevSkills.isEmpty()) qunsetenv("CSDSTUDIO_SKILLS_DIR");
+        else qputenv("CSDSTUDIO_SKILLS_DIR", prevSkills);
+        if (prevUser.isEmpty()) qunsetenv("CSDSTUDIO_USER_SKILLS_DIR");
+        else qputenv("CSDSTUDIO_USER_SKILLS_DIR", prevUser);
+        library.refresh();
     }
 
     // Activity timeline replays the persisted audit trail and tolerates a

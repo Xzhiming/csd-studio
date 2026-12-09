@@ -1570,6 +1570,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 QJsonArray entries;
                 bool foundRequested = requested.isEmpty();
                 for (const AgentSkill& skill : library.skills()) {
+                    if (skill.shadowed) continue; // overridden by a higher-priority source
                     if (!requested.isEmpty() && skill.name != requested) continue;
                     foundRequested = true;
                     QJsonObject entry;

@@ -175,6 +175,8 @@ add_executable(CSDStudio
     src/app/agent/AgentToolsTurn.cpp
     src/app/agent/AgentSkills.h
     src/app/agent/AgentSkills.cpp
+    src/app/agent/AgentSkillsDialog.h
+    src/app/agent/AgentSkillsDialog.cpp
     src/app/agent/AgentActivity.h
     src/app/agent/AgentActivity.cpp
     src/app/agent/LiveContext.h

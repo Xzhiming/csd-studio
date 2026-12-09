@@ -322,6 +322,7 @@ private:
     QWidget* activityPage_ = nullptr;
     QTreeWidget* activityTree_ = nullptr;
     QPushButton* historyButton_ = nullptr;
+    QPushButton* skillsButton_ = nullptr;
     QPushButton* exportButton_ = nullptr;
     QPushButton* copyCommandButton_ = nullptr;
     QLabel* replayBanner_ = nullptr;

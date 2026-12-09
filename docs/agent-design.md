@@ -698,6 +698,7 @@ bool undoTurn(const std::vector<std::string>& stepIds, std::string* err);
 
 - Skill 随应用发布：源码位于 `packaging/agent/skills/<name>/SKILL.md`，构建时复制到 app bundle 的 `Resources/agent/skills`（Windows 为可执行文件旁的 `agent/skills`）；开发态直接读源目录。
 - 清单：`packaging/agent/skills/manifest.json`，包含 `name`、`revision`、`sha256`、`description`、`tools`、`requires`（所需工具/效果）。
+- 多来源：除随包发布的内置 Skill 外，还读取用户级目录 `~/.claude/skills`（Claude 规范目录，无 manifest，按 `SKILL.md` frontmatter 解析 `name`/`description`/`revision`/`allowed-tools`）与 `~/.csdstudio/skills`（管理器写入与「编辑内置」时的复制落点），可用 `CSDSTUDIO_USER_SKILLS_DIR` 覆盖。优先级 工程 > 用户 > 内置；被覆盖的同名条目保留但标记 `shadowed`，不进入模型索引，也不被 `list_skills`/`read_skill` 返回。面板「技能」对话框列出全部来源并支持编辑：内置 Skill 先整目录复制到用户目录再打开，安装包保持只读。上游 `cocos-ui-rebuild` 的更新因此可直接生效，`check_sync.py` 退化为没有用户目录时的兜底校验。
 - 启动时校验哈希；不匹配则拒绝加载该 Skill。
 - 注入方式（运行时无关）：
   1. Agent 启动时在 system prompt / 首条上下文中注入 Skill 索引（名称 + 一句话描述 + 所需工具是否可用）。
