@@ -187,6 +187,8 @@ add_executable(CSDStudio
     src/app/agent/AgentEnvCheck.cpp
     src/app/agent/AgentPromptImages.h
     src/app/agent/AgentPromptImages.cpp
+    src/app/agent/AgentSessionRetention.h
+    src/app/agent/AgentSessionRetention.cpp
     src/app/agent/AgentTranscriptStore.h
     src/app/agent/AgentTranscriptStore.cpp
     src/app/agent/AgentSessionExport.h
@@ -652,6 +654,10 @@ add_executable(test_agent_bridge
     src/app/agent/AgentActivity.cpp
     src/app/agent/AgentPromptImages.h
     src/app/agent/AgentPromptImages.cpp
+    src/app/agent/AgentSessionRetention.h
+    src/app/agent/AgentSessionRetention.cpp
+    src/app/agent/AgentTranscriptStore.h
+    src/app/agent/AgentTranscriptStore.cpp
     src/app/services/NodeEditService.cpp
     src/app/atlas/AtlasSourceIndex.cpp
     src/app/atlas/AtlasAuthoring.h
@@ -725,6 +731,8 @@ add_executable(test_agent_conversation_view
     tests/test_agent_conversation_view.cpp
     src/app/agent/AgentConversationView.h
     src/app/agent/AgentConversationView.cpp
+    src/app/agent/AgentSessionRetention.h
+    src/app/agent/AgentSessionRetention.cpp
     src/app/agent/AgentTranscriptStore.h
     src/app/agent/AgentTranscriptStore.cpp
     src/app/ImageViewerDialog.h
@@ -764,6 +772,15 @@ add_executable(test_agent_usage_stats
 target_include_directories(test_agent_usage_stats PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_usage_stats PRIVATE Qt6::Core)
 add_test(NAME test_agent_usage_stats COMMAND test_agent_usage_stats)
+
+add_executable(test_agent_session_retention
+    tests/test_agent_session_retention.cpp
+    src/app/agent/AgentSessionRetention.h
+    src/app/agent/AgentSessionRetention.cpp
+)
+target_include_directories(test_agent_session_retention PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_session_retention PRIVATE Qt6::Core)
+add_test(NAME test_agent_session_retention COMMAND test_agent_session_retention)
 
 add_executable(test_agent_screenshot_annotator
     tests/test_agent_screenshot_annotator.cpp
@@ -834,6 +851,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_session_export
     test_agent_cost_budget
     test_agent_usage_stats
+    test_agent_session_retention
     test_agent_screenshot_annotator
     test_atlas_suggestion
     test_builtin_agent

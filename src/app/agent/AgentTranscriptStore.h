@@ -5,6 +5,9 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <QVector>
+
+#include "app/agent/AgentSessionRetention.h"
 
 namespace csdstudio::app::agent {
 
@@ -61,6 +64,23 @@ QJsonObject loadLatestReview(const QString& sessionDir,
 QStringList transcriptSessionDirs(const QString& auditDirectory,
                                   int maxSessions = 5,
                                   const QString& namePrefix = QString());
+
+// Every session directory under auditDirectory (name order, oldest first), as
+// retention sees it: whether a transcript exists, whether the caller protects
+// it, and its size on disk. `protectedDirs` is matched by canonical path, so a
+// caller can pass the live/restored/replay dirs without worrying about
+// trailing slashes. `computeSizes` is off for callers that only need the
+// selection rules: sizing walks every file and the automatic pass runs on each
+// session start.
+QVector<SessionRecord> sessionRecords(const QString& auditDirectory,
+                                      const QString& namePrefix,
+                                      const QStringList& protectedDirs,
+                                      bool computeSizes = true);
+
+// Removes the given session directories, returning how many were deleted. A
+// directory that fails to delete is skipped rather than aborting the pass, so
+// one permission problem cannot keep the rest of the cleanup from running.
+int removeSessionDirs(const QStringList& sessionDirs);
 
 // Per-session conversation metadata (session-meta.json in the session dir):
 // which runtime produced it, the CLI conversation id (for --resume), model and

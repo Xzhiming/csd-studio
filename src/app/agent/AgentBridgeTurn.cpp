@@ -21,6 +21,7 @@
 #include "app/EditorDocument.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentTools.h"
+#include "app/agent/AgentTranscriptStore.h"
 #include "core/scene/SceneModel.h"
 
 #ifndef CSDSTUDIO_APP_VERSION
@@ -435,17 +436,21 @@ QString AgentBridge::ensureAuditSession() {
     auditProjectRoot_ = projectRoot;
     audit_.reset();
 
-    // Keep only the most recent sessions for this project. Date order still holds
-    // within a tag because the timestamp follows the fixed tag. The new session
-    // directory does not exist yet, so leave room for it.
-    QStringList existing =
-        sessions.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    for (int i = existing.size() - 1; i >= 0; --i) {
-        if (!existing.at(i).startsWith(tag + QLatin1Char('-'))) existing.removeAt(i);
-    }
-    for (int i = 0; i + (kAuditKeepSessions - 1) < existing.size(); ++i) {
-        QDir(sessions.filePath(existing.at(i))).removeRecursively();
-    }
+    // Scratch audit output is capped per project, but sessions the user actually
+    // talked to are history: they carry transcript.jsonl / review snapshots /
+    // session-meta.json that the history picker and the usage panel report on,
+    // so retention must never delete them behind the user's back. Only
+    // audit-only directories beyond the newest few are dropped; clearing real
+    // history is an explicit action in the history dialog.
+    // The directory for the new auditSessionId_ does not exist yet, so nothing
+    // needs protecting here; keeping one slot free is what stops this pass from
+    // eating the session that is about to be written. After it the project holds
+    // at most kAuditKeepSessions audit-only directories.
+    const QStringList stale = staleAuditOnlySessions(
+        AgentTranscriptStore::sessionRecords(auditDirectory_, tag + QLatin1Char('-'),
+                                             QStringList(), /*computeSizes=*/false),
+        kAuditKeepSessions - 1);
+    for (const QString& dir : stale) QDir(dir).removeRecursively();
     return auditSessionId_;
 }
 

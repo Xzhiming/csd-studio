@@ -419,3 +419,13 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   解析 / 聚合 / 格式化抽成 `AgentUsageStats`，面板原有 `formatTokenCount` /
   `formatCostUsd` 一并迁入共用；`test_agent_usage_stats` 覆盖缺失、部分、异常字段、
   各种定价组合与 100 条上限文案。
+- 12-09 续六十四（P3 会话保留策略与清理入口）：修掉 `ensureAuditSession()` 的静默
+  数据丢失——它原先只按数量裁剪每个项目的会话目录，不看目录里有没有对话，会连同
+  `transcript.jsonl` / `review-*.json` / `session-meta.json` 一起删掉历史窗口与用量面板
+  正在统计的内容。现在自动清理只删**没有对话记录的纯审计目录**（每项目保留最近 5 个），
+  带对话记录的会话与面板正在写入的会话永不自动删除。新增 `AgentSessionRetention`
+  纯函数（`staleAuditOnlySessions` / `clearableSessions` / `formatByteSize` /
+  `cleanupConfirmText`）与 `AgentTranscriptStore::sessionRecords` /
+  `removeSessionDirs`；历史窗口新增「清空本工程会话」，扫描本项目全部会话后报出可删
+  数量与占用空间再二次确认，当前打开 / 恢复来源 / 回放中的会话保留，个别目录删除失败
+  只提示失败数量。`test_agent_session_retention` 覆盖选择规则与格式化，全量测试 34/34。

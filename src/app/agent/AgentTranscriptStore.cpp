@@ -2,9 +2,11 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRegularExpression>
+#include <QSet>
 
 namespace csdstudio::app::agent::AgentTranscriptStore {
 
@@ -12,6 +14,22 @@ namespace {
 
 QString transcriptPath(const QString& sessionDir) {
     return QDir(sessionDir).filePath(QStringLiteral("transcript.jsonl"));
+}
+
+// Total bytes of the regular files under one session directory. The cleanup
+// confirmation quotes a size, so an unreadable subdirectory counts as 0 rather
+// than aborting the walk.
+qint64 directorySize(const QString& path) {
+    qint64 total = 0;
+    const QDir dir(path);
+    const QFileInfoList entries =
+        dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo& entry : entries) {
+        if (entry.isSymLink()) continue; // never follow a link out of the dir
+        total += entry.isDir() ? directorySize(entry.absoluteFilePath())
+                               : entry.size();
+    }
+    return total;
 }
 
 // Turn ids are bridge-generated, but a snapshot file name must never be able
@@ -172,6 +190,53 @@ QStringList transcriptSessionDirs(const QString& auditDirectory, int maxSessions
         result.append(sessions.filePath(dirs.at(i)));
     }
     return result;
+}
+
+QVector<SessionRecord> sessionRecords(const QString& auditDirectory,
+                                      const QString& namePrefix,
+                                      const QStringList& protectedDirs,
+                                      bool computeSizes) {
+    QVector<SessionRecord> records;
+    if (auditDirectory.isEmpty()) return records;
+
+    const QDir sessions(QDir(auditDirectory).filePath(QStringLiteral("sessions")));
+    if (!sessions.exists()) return records;
+
+    QSet<QString> protectedPaths;
+    for (const QString& dir : protectedDirs) {
+        if (dir.isEmpty()) continue;
+        // A caller often protects the session it just created, which may not exist
+        // on disk yet: canonicalFilePath() is then empty, and inserting that would
+        // make every unreadable session look protected.
+        const QString canonical = QFileInfo(dir).canonicalFilePath();
+        if (!canonical.isEmpty()) protectedPaths.insert(canonical);
+    }
+
+    // Name order is time order within a project tag (the tag is fixed and the
+    // UTC timestamp follows it), so oldest first is the order retention needs.
+    const QStringList names =
+        sessions.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString& name : names) {
+        if (!namePrefix.isEmpty() && !name.startsWith(namePrefix)) continue;
+        const QString dir = sessions.filePath(name);
+        SessionRecord record;
+        record.sessionDir = dir;
+        record.hasTranscript = QFile::exists(transcriptPath(dir));
+        record.protectedSession =
+            protectedPaths.contains(QFileInfo(dir).canonicalFilePath());
+        record.bytes = computeSizes ? directorySize(dir) : 0;
+        records.append(record);
+    }
+    return records;
+}
+
+int removeSessionDirs(const QStringList& sessionDirs) {
+    int removed = 0;
+    for (const QString& dir : sessionDirs) {
+        if (dir.isEmpty()) continue;
+        if (QDir(dir).removeRecursively()) ++removed;
+    }
+    return removed;
 }
 
 void saveSessionMeta(const QString& sessionDir, const QJsonObject& meta) {

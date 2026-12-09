@@ -124,12 +124,14 @@ public:
         replayButton_ = new QPushButton(QStringLiteral("仅回看"), this);
         renameButton_ = new QPushButton(QStringLiteral("重命名"), this);
         deleteButton_ = new QPushButton(QStringLiteral("删除"), this);
+        clearButton_ = new QPushButton(QStringLiteral("清空本工程会话"), this);
         auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
         buttons->addWidget(continueButton_);
         buttons->addWidget(replayButton_);
         buttons->addWidget(renameButton_);
         buttons->addWidget(deleteButton_);
         buttons->addStretch(1);
+        buttons->addWidget(clearButton_);
         buttons->addWidget(closeButton);
         layout->addLayout(buttons);
 
@@ -149,6 +151,8 @@ public:
                 [this] { renameSelected(); });
         connect(deleteButton_, &QPushButton::clicked, this,
                 [this] { deleteSelected(); });
+        connect(clearButton_, &QPushButton::clicked, this,
+                [this] { clearAllSessions(); });
         connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
 
         reload();
@@ -348,6 +352,8 @@ private:
             has && entry->protectedSession
                 ? QStringLiteral("当前打开或回看的会话不能从历史里删除。")
                 : QStringLiteral("删除会话记录、Review 与元数据，无法恢复。"));
+        clearButton_->setToolTip(
+            QStringLiteral("删除本工程的全部会话记录（当前打开或回看的会话除外）。"));
     }
 
     void activateSelected() {
@@ -424,6 +430,58 @@ private:
         reload();
     }
 
+    // "Delete all session data" (design doc 5.5): the one place that removes
+    // history the user did not ask about one session at a time. It scans every
+    // session of this project (not just the 100 rows the table shows) so the
+    // confirmation quotes the real amount, and it always keeps the sessions this
+    // panel still has open — their files are in use.
+    void clearAllSessions() {
+        // currentSessionDir_ is normally also in protectedDirs_, but the panel is
+        // the last line of defence: deleting the session it is writing to would
+        // truncate the audit trail mid-turn.
+        QStringList keep = protectedDirs_;
+        if (!currentSessionDir_.isEmpty() && !keep.contains(currentSessionDir_)) {
+            keep.append(currentSessionDir_);
+        }
+        const QVector<SessionRecord> all =
+            AgentTranscriptStore::sessionRecords(auditDirectory_, sessionPrefix_, keep);
+        const QVector<SessionRecord> targets = clearableSessions(all);
+        if (targets.isEmpty()) {
+            QMessageBox::information(
+                this, QStringLiteral("清空本工程会话"),
+                all.isEmpty() ? QStringLiteral("本工程还没有会话记录。")
+                              : QStringLiteral("只有当前打开的会话，无法清空。"));
+            return;
+        }
+
+        QMessageBox box(this);
+        box.setWindowTitle(QStringLiteral("清空本工程会话"));
+        box.setIcon(QMessageBox::Warning);
+        box.setTextFormat(Qt::PlainText);
+        box.setText(cleanupConfirmText(targets));
+        box.setInformativeText(
+            QStringLiteral("对话记录、Review 快照与审计日志都会被删除，无法恢复。"));
+        QPushButton* clearButton =
+            box.addButton(QStringLiteral("全部删除"), QMessageBox::DestructiveRole);
+        QPushButton* cancelButton =
+            box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        box.setDefaultButton(cancelButton);
+        box.exec();
+        if (box.clickedButton() != clearButton) return;
+
+        QStringList dirs;
+        dirs.reserve(targets.size());
+        for (const SessionRecord& target : targets) dirs.append(target.sessionDir);
+        const int removed = AgentTranscriptStore::removeSessionDirs(dirs);
+        if (removed != dirs.size()) {
+            QMessageBox::warning(
+                this, QStringLiteral("清空本工程会话"),
+                QStringLiteral("有 %1 个会话未能删除，请检查文件权限。")
+                    .arg(dirs.size() - removed));
+        }
+        reload();
+    }
+
     QString auditDirectory_;
     QString projectRoot_;
     QString sessionPrefix_;
@@ -441,6 +499,7 @@ private:
     QPushButton* replayButton_ = nullptr;
     QPushButton* renameButton_ = nullptr;
     QPushButton* deleteButton_ = nullptr;
+    QPushButton* clearButton_ = nullptr;
 };
 
 } // namespace
