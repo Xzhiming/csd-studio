@@ -56,6 +56,7 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentLauncher.h"
 #include "app/agent/AgentPromptImages.h"
+#include "app/agent/AgentScreenshotAnnotator.h"
 #include "app/agent/AgentSessionExport.h"
 #include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTranscriptStore.h"
@@ -267,6 +268,10 @@ QToolButton#thumbPreview:hover { background:#2b2f36; border-radius:4px; }
 QToolButton#thumbRemove { background:#121418; color:#c8ccd4; border:1px solid #4a4e59;
                           border-radius:8px; font-size:10px; padding:0; }
 QToolButton#thumbRemove:hover { background:#b9544f; border-color:#d66b64; color:#ffffff; }
+QToolButton#thumbAnnotate { background:#121418; color:#c8ccd4; border:1px solid #4a4e59;
+                            border-radius:4px; font-size:10px; padding:0; }
+QToolButton#thumbAnnotate:hover { background:#3d6cb9; border-color:#5c9dff; color:#ffffff; }
+QToolButton#thumbAnnotate:disabled { color:#5f656f; border-color:#33363e; }
 /* Five short tabs fit the panel width without the scroll arrows the global
    90px minimum used to force. */
 QTabBar::tab { min-width: 0px; padding: 6px 12px; }
@@ -560,9 +565,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
         QStringLiteral("最多 4 张，单张压缩后 ≤3 MB。CLI 模式会暂存为临时文件，"
                        "由 read_asset_image 读取。");
     addImageButton_->setToolTip(attachmentHint);
-    captureButton_->setToolTip(
-        QStringLiteral("截取当前视口（不含选中框/网格）作为附件，"
-                       "让 Agent 对照当前界面。"));
+    captureButton_->setToolTip(QStringLiteral(
+        "点击进入全屏框选截图（带放大镜与浮动标注条：矩形/椭圆/箭头/画笔/马赛克/文字/序号，"
+        "双击或回车直接完成，Esc 取消）。"));
     pasteImageButton_->setToolTip(QStringLiteral("也可在指令框里按 Cmd/Ctrl+V。"));
     clearImagesButton_->setToolTip(QStringLiteral("移除未发送的图片。"));
     attachmentsLabel_->setToolTip(attachmentHint);
@@ -575,7 +580,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     connect(addImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::chooseImageAttachments);
     connect(captureButton_, &QPushButton::clicked, this,
-            &AgentSessionDialog::captureViewportAttachment);
+            &AgentSessionDialog::captureScreenAttachment);
     connect(pasteImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::pasteImageAttachment);
     connect(clearImagesButton_, &QPushButton::clicked, this,
@@ -1762,24 +1767,84 @@ void AgentSessionDialog::removeImageAttachment(int index) {
     refreshAttachmentUi();
 }
 
-void AgentSessionDialog::captureViewportAttachment() {
+bool AgentSessionDialog::replaceImageAttachment(int index, const QImage& image) {
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 运行中，结束后再修改图片。").arg(timestamp()));
+        return false;
+    }
+    if (index < 0 || index >= promptImages_.size() || image.isNull()) return false;
+    QString mimeType;
+    const QByteArray data = encodePromptImage(image, &mimeType);
+    if (data.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 标注后的图片「%2」无法编码或超过单张上限，未更新。")
+                      .arg(timestamp(), promptImages_.at(index).name));
+        return false;
+    }
+    promptImages_[index].data = data;
+    promptImages_[index].mimeType = mimeType;
+    refreshAttachmentUi();
+    appendLog(QStringLiteral("[%1] 已更新标注图片「%2」（%3 KB，%4）。")
+                  .arg(timestamp(), promptImages_.at(index).name)
+                  .arg(static_cast<qint64>(data.size()) / 1024)
+                  .arg(mimeType));
+    return true;
+}
+
+void AgentSessionDialog::annotateImageAttachment(int index) {
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] Agent 运行中，结束后再标注图片。").arg(timestamp()));
+        return;
+    }
+    if (index < 0 || index >= promptImages_.size()) return;
+    const BuiltinAgent::PromptImage current = promptImages_.at(index);
+    const QImage image = QImage::fromData(current.data);
+    if (image.isNull()) {
+        appendLog(QStringLiteral("[%1] 无法读取图片「%2」。").arg(timestamp(), current.name));
+        return;
+    }
+    const auto annotated = ScreenshotAnnotatorDialog::annotateImage(
+        image, QStringLiteral("标注：%1").arg(current.name), this);
+    if (!annotated.has_value()) return;
+    replaceImageAttachment(index, *annotated);
+}
+
+void AgentSessionDialog::captureScreenAttachment() {
     if (agentRunning()) {
         appendLog(QStringLiteral("[%1] Agent 运行中，结束后再截图。").arg(timestamp()));
         return;
     }
-    if (!bridge_ || !bridge_->host()) {
-        appendLog(QStringLiteral("[%1] 当前没有可截图的编辑器视口。").arg(timestamp()));
+    if (activeCapture_) {
+        appendLog(QStringLiteral("[%1] 已有截图正在进行中。").arg(timestamp()));
         return;
     }
-    QString error;
-    const QImage image = bridge_->host()->captureViewport(false, &error);
-    if (image.isNull()) {
-        appendLog(QStringLiteral("[%1] 截图失败：%2")
-                      .arg(timestamp(), error.isEmpty() ? QStringLiteral("没有活动文档。")
-                                                        : error));
+    if (promptImages_.size() >= kMaxPromptImages) {
+        appendLog(QStringLiteral("[%1] 最多附加 %2 张图片。")
+                      .arg(timestamp())
+                      .arg(kMaxPromptImages));
         return;
     }
-    addImageAttachment(image, QStringLiteral("视口截图"));
+    QPointer<AgentSessionDialog> self(this);
+    activeCapture_ = startInteractiveScreenCapture(
+        this, [self](const QImage& image, const QString& error) {
+            if (!self) return;
+            self->activeCapture_.clear();
+            self->refreshAttachmentUi();
+            if (!error.isEmpty()) {
+                self->appendLog(
+                    QStringLiteral("[%1] 屏幕截图失败：%2").arg(timestamp(), error));
+                return;
+            }
+            if (image.isNull()) {
+                // User pressed Esc or right-clicked to cancel.
+                return;
+            }
+            if (QWidget* top = self->window()) {
+                top->raise();
+                top->activateWindow();
+            }
+            self->addImageAttachment(image, QStringLiteral("屏幕截图"));
+        });
+    refreshAttachmentUi();
 }
 
 void AgentSessionDialog::clearImageAttachments() {
@@ -1863,7 +1928,7 @@ void AgentSessionDialog::refreshAttachmentUi() {
     // run in progress.
     const bool canAttach = !agentRunning();
     if (addImageButton_) addImageButton_->setEnabled(canAttach);
-    if (captureButton_) captureButton_->setEnabled(canAttach);
+    if (captureButton_) captureButton_->setEnabled(canAttach && !activeCapture_);
     if (pasteImageButton_) pasteImageButton_->setEnabled(canAttach);
     if (clearImagesButton_) {
         clearImagesButton_->setEnabled(canAttach && !promptImages_.isEmpty());
@@ -1934,6 +1999,18 @@ void AgentSessionDialog::refreshAttachmentUi() {
             remove->move(kThumbSize - 18, 0);
             connect(remove, &QToolButton::clicked, this,
                     [this, i]() { removeImageAttachment(i); });
+
+            auto* annotate = new QToolButton(card);
+            annotate->setText(QStringLiteral("标"));
+            annotate->setObjectName(QStringLiteral("thumbAnnotate"));
+            annotate->setToolTip(QStringLiteral("标注 / 裁剪这张图片"));
+            annotate->setCursor(Qt::PointingHandCursor);
+            annotate->setFixedSize(22, 18);
+            annotate->move(kThumbSize - 22, kThumbSize - 18);
+            annotate->setEnabled(canAttach && !image.isNull());
+            connect(annotate, &QToolButton::clicked, this,
+                    [this, i]() { annotateImageAttachment(i); });
+
             attachmentThumbs_->addWidget(card, 0, Qt::AlignLeft);
         }
         attachmentThumbs_->addStretch(1);

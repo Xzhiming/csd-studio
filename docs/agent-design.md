@@ -1781,6 +1781,26 @@ canonical 路径过滤，符号链接到工程外的 `.csd` / `.csi` 不计入�
 `test_agent_bridge` 覆盖文件 / 目录查询、截断、缺失资源、越界拒绝、符号链接来源
 过滤与 `COCOS_EXTRA_RES_ROOT`。
 
+P3 进度（12-09）续三十七：微信式交互截图与实时标注——原先的「截图」按钮只能直接截取
+编辑器画布，无法框选屏幕任意区域或在截屏时直接标注。现在新增 `AgentScreenshotAnnotator`：
+- **全屏冻结与微信式框选**（`ScreenCaptureOverlay` + `startInteractiveScreenCapture`）：
+  macOS 上先经 `AgentScreenshotMac` 校验 `CGPreflightScreenCaptureAccess()`（未授权时触发系统权限请求并引导打开「录屏与系统录音」，避免系统静默只返回桌面背景），再异步调用 `/usr/sbin/screencapture -x -R` 静默抓取各显示器原始像素（失败时回退 `QScreen::grabWindow(0)`）；冻结层通过 `NSScreenSaverWindowLevel` 与 `CanJoinAllSpaces | FullScreenAuxiliary` 直接盖在当前桌面/全屏空间上方（不切换桌面、不被菜单栏顶偏）。
+  选区前/拖拽中实时显示 4× 像素放大镜（十字准星、像素坐标 / 选区宽高、RGB/HEX 取色，
+  自动避让屏幕边缘）。框选松手后停留在当前屏幕（不弹第二个窗口），提供 8 方向缩放手柄、
+  选区整体拖动与实时 `W × H` 像素尺寸标牌；双击选区或按 `Enter` 直接完成并附到 Agent，
+  右键逐级退回（取消输入 → 退出工具 → 重选 → 退出截图）。
+- **选区下方浮动标注条与样式子条**：内置矢量图标工具栏，支持矩形（`R`）、椭圆（`E`）、
+  箭头（`A`）、画笔（`P`）、马赛克（`M`，按块像素化遮挡敏感信息）、文字（`T`，原位行内
+  输入）、序号气泡（`N`，1/2/3… 递增）、撤销/重做（`Cmd/Ctrl+Z` / `Shift+Z`）、复制
+  到剪贴板（`Cmd/Ctrl+C`）、取消（`×` / `Esc`）与完成（`✓` / `Enter`）；激活任意绘制
+  工具时下方弹出 3 档线宽点与 6 色色板子条，再次点击工具按钮回到选区调整态。
+- **面板集成与二次标注**：`AgentSessionDialog` 的「截图」按钮直接点击即可进入微信式全屏
+  截图与标注（无多余折叠菜单）；每张附件缩略图右下角新增「标」按钮，对已粘贴 / 拖入 / 添加的任意图片都可随时通过
+  `ScreenshotAnnotatorDialog`（共享同一 `AnnotationState` 渲染模型与马赛克工具）二次标注
+  或裁剪并原地替换。
+`test_agent_screenshot_annotator` 覆盖全部 7 种标注工具（含马赛克像素化）、序号递增/回退、
+撤销/重做/清空、裁剪钳制与合成、`ScreenCaptureOverlay` 全流程交互与快捷键。
+
 ---
 
 ## 16. 风险与开放问题

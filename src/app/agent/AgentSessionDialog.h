@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QPointer>
 #include <QString>
 #include <QWidget>
 
@@ -96,9 +97,12 @@ private:
     // here, so the runtime receives bytes ready for base64 or temp staging.
     void chooseImageAttachments();
     void pasteImageAttachment();
-    // Captures the editor viewport (no overlay) as an attachment.
-    void captureViewportAttachment();
+    // WeChat-style interactive full-screen capture with inline annotation.
+    void captureScreenAttachment();
+    // Opens the annotation editor on an already-attached image and replaces it.
+    void annotateImageAttachment(int index);
     bool addImageAttachment(const QImage& image, const QString& name);
+    bool replaceImageAttachment(int index, const QImage& image);
     void removeImageAttachment(int index);
     void clearImageAttachments();
     // Rebuilds the thumbnail strip and the attachment-dependent button states.
@@ -295,6 +299,7 @@ private:
     QHBoxLayout* attachmentThumbs_ = nullptr;
     QPushButton* addImageButton_ = nullptr;
     QPushButton* captureButton_ = nullptr;
+    QPointer<QObject> activeCapture_;
     QPushButton* pasteImageButton_ = nullptr;
     QPushButton* clearImagesButton_ = nullptr;
     QPushButton* designButton_ = nullptr;

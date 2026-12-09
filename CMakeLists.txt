@@ -5,6 +5,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -193,6 +199,8 @@ add_executable(CSDStudio
     src/app/agent/BuiltinAgent.cpp
     src/app/agent/AgentKeyStore.h
     src/app/agent/AgentKeyStore.cpp
+    src/app/agent/AgentScreenshotAnnotator.h
+    src/app/agent/AgentScreenshotAnnotator.cpp
     src/app/agent/AgentSessionDialog.h
     src/app/agent/AgentSessionDialog.cpp
     src/app/agent/AgentConversationView.h
@@ -252,8 +260,18 @@ target_link_libraries(CSDStudio PRIVATE
 )
 
 if(APPLE)
-    # AgentKeyStore keeps the built-in agent's API key in the Keychain.
-    target_link_libraries(CSDStudio PRIVATE "-framework Security")
+    # AgentKeyStore keeps the built-in agent's API key in the Keychain;
+    # AgentScreenshotMac checks Screen Recording permission and configures the
+    # full-screen capture overlay NSWindow level and Space behavior.
+    target_sources(CSDStudio PRIVATE
+        src/app/agent/AgentScreenshotMac.h
+        src/app/agent/AgentScreenshotMac.mm
+    )
+    target_link_libraries(CSDStudio PRIVATE
+        "-framework Security"
+        "-framework CoreGraphics"
+        "-framework AppKit"
+    )
 endif()
 
 csdstudio_enable_warnings(CSDStudio)
@@ -734,6 +752,26 @@ target_include_directories(test_agent_cost_budget PRIVATE "${CMAKE_CURRENT_SOURC
 target_link_libraries(test_agent_cost_budget PRIVATE Qt6::Core)
 add_test(NAME test_agent_cost_budget COMMAND test_agent_cost_budget)
 
+add_executable(test_agent_screenshot_annotator
+    tests/test_agent_screenshot_annotator.cpp
+    src/app/agent/AgentScreenshotAnnotator.h
+    src/app/agent/AgentScreenshotAnnotator.cpp
+)
+target_include_directories(test_agent_screenshot_annotator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_screenshot_annotator PRIVATE Qt6::Widgets)
+if(APPLE)
+    target_sources(test_agent_screenshot_annotator PRIVATE
+        src/app/agent/AgentScreenshotMac.h
+        src/app/agent/AgentScreenshotMac.mm
+    )
+    target_link_libraries(test_agent_screenshot_annotator PRIVATE
+        "-framework CoreGraphics"
+        "-framework AppKit"
+    )
+endif()
+add_test(NAME test_agent_screenshot_annotator COMMAND test_agent_screenshot_annotator)
+set_tests_properties(test_agent_screenshot_annotator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_atlas_suggestion
     tests/test_atlas_suggestion.cpp
     src/app/atlas/AtlasSuggestion.h
@@ -782,6 +820,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_conversation_view
     test_agent_session_export
     test_agent_cost_budget
+    test_agent_screenshot_annotator
     test_atlas_suggestion
     test_builtin_agent
 )

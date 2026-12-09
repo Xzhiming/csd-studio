@@ -398,3 +398,14 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   输出相对路径；引用来源按 canonical 路径过滤，符号链接到工程外的文档不计入。
   `csd-atlas-and-resources` Skill 升到 revision 3，`test_agent_bridge` 覆盖
   文件 / 目录查询、截断、越界拒绝、符号链接来源过滤与额外资源根。
+- 12-09 续六十二（P3 微信式截图与标注）：新增 `AgentScreenshotAnnotator`（纯模型
+  `AnnotationState` + 全屏叠加层 `ScreenCaptureOverlay` + 独立标注弹窗
+  `ScreenshotAnnotatorDialog`）与 macOS 原生辅助 `AgentScreenshotMac`。macOS 启动截图前先
+  校验「屏幕录制」权限（未授权时弹窗引导前往系统设置，避免系统静默仅返回桌面背景），
+  静默 `screencapture -x -R` 冻结画面后通过 `NSScreenSaverWindowLevel` 与
+  `CanJoinAllSpaces | FullScreenAuxiliary` 直接在当前空间进入微信式单步交互：4× 像素放大镜
+  取色、拖拽框选、8 方向手柄缩放与整体移动、选区下方浮动矢量工具条与二级线宽/色板条
+  （矩形 / 椭圆 / 箭头 / 画笔 / 马赛克 / 原位文字 / 序号气泡 / 撤销重做 / 复制 / 取消 /
+  完成），双击或回车直接附到 Agent，右键逐级退回。面板保留单一「截图」按钮（无多余折叠
+  项），附件缩略图新增「标」按钮支持二次标注。`test_agent_screenshot_annotator` 覆盖含
+  马赛克在内的全部渲染与 overlay 交互流程，全量测试 32/32。
