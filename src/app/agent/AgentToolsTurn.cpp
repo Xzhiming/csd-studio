@@ -42,12 +42,10 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
         properties.insert(QStringLiteral("turnId"),
                           stringProp(QStringLiteral("Turn ID to revert, as reported in a "
                                                     "previous tool result.")));
-        properties.insert(QStringLiteral("confirm"),
-                          boolProp(false, QStringLiteral("Must be true. Ask the user first.")));
         ToolMeta meta = makeMeta(
             QStringLiteral("undo_turn"), QStringLiteral("撤销 Agent 轮次"),
             QStringLiteral("Revert every document change made by one earlier turn as an "
-                           "all-or-nothing unit. Ask the user before calling."),
+                           "all-or-nothing unit. The user is asked to approve the call."),
             {ToolEffect::UndoRedo}, QStringLiteral("turn"),
             objectSchema(properties, {QStringLiteral("turnId")}), false);
         meta.minProfile = Profile::Edit;
@@ -74,12 +72,6 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
                     QStringLiteral("NOT_FOUND"),
                     QStringLiteral("未知的 Turn：%1").arg(turnId),
                     QStringLiteral("只提供本会话中记录过的 turnId。"));
-            }
-            if (!arguments.value(QStringLiteral("confirm")).toBool(false)) {
-                return ToolResult::failure(
-                    QStringLiteral("NEEDS_CONFIRMATION"),
-                    QStringLiteral("撤销整轮需要用户确认。"),
-                    QStringLiteral("先向用户说明影响，得到同意后带 confirm=true 重试。"));
             }
 
             QString error;

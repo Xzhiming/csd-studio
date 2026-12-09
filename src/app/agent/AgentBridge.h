@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "app/agent/AgentHost.h"
 #include "app/agent/AgentTypes.h"
 #include "app/agent/McpHttpServer.h"
 #include "app/agent/ToolRegistry.h"
@@ -193,6 +194,12 @@ private:
     void logToolCall(const Turn& turn, const QString& tool, const QString& callId,
                      const QJsonObject& arguments, const ToolResult& result,
                      qint64 durationMs);
+    // Audits one confirmation decision ("approved" / "denied" / "timed_out" /
+    // "unavailable"). Kept separate from tool.call so a refused call is not
+    // indistinguishable from one the tier blocked.
+    void logToolConfirmation(const Turn& turn, const QString& tool,
+                             const QString& callId, const QString& decision,
+                             qint64 durationMs);
     // Session directory for the current project root, created on demand.
     QString ensureAuditSession();
     void beginSessionTurn(const Turn& turn);
@@ -224,6 +231,9 @@ private:
 
     core::TurnManager turnManager_;
     QHash<QString, TurnReview> reviews_;    // turnId -> review record
+    // True while a confirmation dialog is open. The dialog nests an event loop,
+    // so re-entrant MCP requests are refused instead of running concurrently.
+    bool confirmationPending_ = false;
 
     QHash<EditorDocument*, QString> docIds_;
     QHash<QString, EditorDocument*> docsById_;

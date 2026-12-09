@@ -26,6 +26,25 @@ struct WorkspaceResourceScan {
     int totalIssues = 0;
 };
 
+// One destructive tool call awaiting the user's approval (design doc 10.2).
+// The bridge blocks the call until the host answers, then maps no/never-asked to
+// PERMISSION_DENIED and a timeout to NEEDS_CONFIRMATION. NotHandled means the host
+// has no UI to ask with, which the bridge treats as a refusal so a dangerous tool
+// never runs unattended.
+struct ToolCallConfirmation {
+    enum class Decision {
+        Approved,
+        Denied,
+        TimedOut,
+        NotHandled,
+    };
+
+    QString tool;
+    QString title;
+    QString description;
+    QJsonObject arguments;
+};
+
 // Narrow interface between the MCP bridge and the running editor. Implemented by
 // MainWindowAgentHost for the app and by a fake host in tests, so the bridge can be
 // exercised without constructing a full MainWindow.
@@ -201,6 +220,15 @@ public:
         Q_UNUSED(errorCodeOut);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持导出。");
         return false;
+    }
+
+    // Asks the user to approve one destructive tool call before it runs (design
+    // doc 10.2). The bridge suspends the call until this returns. The default
+    // NotHandled means "no UI to ask with", which the bridge treats as a refusal.
+    virtual ToolCallConfirmation::Decision confirmToolCall(
+        const ToolCallConfirmation& request) {
+        Q_UNUSED(request);
+        return ToolCallConfirmation::Decision::NotHandled;
     }
 
     // Creates/updates a .csi atlas project and packs it into the res root. The

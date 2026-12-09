@@ -223,6 +223,9 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             false);
         meta.minProfile = Profile::Edit;
         meta.destructive = true;
+        // Deleting nodes is undoable as a turn step, but a wrong subtree is easy
+        // to miss in the agent's summary, so the panel asks first (design doc 10.2).
+        meta.requiresConfirmation = true;
 
         registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
             EditorDocument* document = nullptr;

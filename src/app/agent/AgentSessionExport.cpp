@@ -5,6 +5,7 @@
 #include <QStringList>
 
 #include "app/agent/AgentUsageStats.h"
+#include "app/agent/AgentTypes.h"
 
 namespace csdstudio::app::agent::AgentSessionExport {
 
@@ -67,9 +68,16 @@ QString runModeLabel(const QString& mode) {
 }
 
 QString profileLabel(const QString& profile) {
-    if (profile == QLatin1String("edit")) return QStringLiteral("可编辑");
-    if (profile == QLatin1String("read")) return QStringLiteral("只读");
-    return profile;
+    // Unknown values (a transcript written by a newer build) pass through
+    // verbatim rather than being mislabelled as 只读. Fully qualified because
+    // this namespace has its own profileLabel.
+    const csdstudio::app::agent::Profile parsed =
+        csdstudio::app::agent::profileFromName(profile,
+                                               csdstudio::app::agent::Profile::Read);
+    if (csdstudio::app::agent::profileName(parsed) != profile.trimmed().toLower()) {
+        return profile;
+    }
+    return csdstudio::app::agent::profileLabel(parsed);
 }
 
 QString usageText(const QJsonObject& usage) {

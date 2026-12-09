@@ -1,5 +1,5 @@
 {
-  "revision": 7,
+  "revision": 8,
   "skills": [
     {
       "name": "csd-ui-composition",
@@ -24,8 +24,8 @@
     },
     {
       "name": "csd-text-and-fonts",
-      "revision": 1,
-      "sha256": "2a69e33d7ac8e3365a8fbd88893da60bc89a921594dd63045cd16f982bfeee6f",
+      "revision": 2,
+      "sha256": "a217450e749b99f5fd773ae29c69943e6c8407c33d6f75d4c8cccc2fa76dac1c",
       "description": "Choose and configure Cocos Studio text widgets, fonts, alignment, outline and shadow correctly across Text, TextField, BMFont and TextAtlas.",
       "tools": [
         "get_node",
@@ -33,7 +33,8 @@
         "set_node_text",
         "set_node_resource",
         "set_node_color",
-        "set_node_alpha"
+        "set_node_alpha",
+        "set_node_transform"
       ],
       "requires": ["ProjectRead", "NodePropertyWrite"]
     },
@@ -117,8 +118,8 @@
     },
     {
       "name": "csd-design-to-ui",
-      "revision": 4,
-      "sha256": "36dc95ae5344579d1880584f8f499b33b6d720c5737c089544677567b6d80d2f",
+      "revision": 5,
+      "sha256": "6d36e99ce49365d7bbfdc9bdb36d0666773dd7c0bc8232e6e2cb1627738981a9",
       "description": "Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy and properties, then verify with a viewport capture.",
       "tools": [
         "read_skill",

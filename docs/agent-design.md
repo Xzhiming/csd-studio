@@ -529,7 +529,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `select_nodes` | 修改编辑器选择（非撤销副作用） | `nodeIds[]` |
 | `set_preview_device` | 切换适配预览设备（非撤销副作用） | `deviceId` |
 | `set_timeline_frame` / `play_timeline` | 预览动画 | `frame`, `playing` |
-| `undo_turn` | 仅在用户明确要求时撤销本会话某轮 Agent 改动；Turn 进行中不可用；需 `turnId` + 用户确认；不提供通用 undo/redo | `turnId`, `confirm` |
+| `undo_turn` | 仅在用户明确要求时撤销本会话某轮 Agent 改动；Turn 进行中不可用；调用时面板弹窗请用户确认；不提供通用 undo/redo | `turnId` |
 
 #### 导出与校验
 
@@ -829,7 +829,7 @@ revision: 1
   - `edit`：+ 文档/场景/动画写入 + 图集合图（`pack_atlas`，写 `.csi` 与 res 输出）+ 保存 + 删除节点（需确认）。
   - `export`：+ CSB/JSON 导出 + 导出时补齐引用图集。
   - `full`：+ 自定义导出目录 + 批量覆盖 + 更高写入上限。
-- 危险操作（删除节点、覆盖导出文件、保存未命名文档）默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝或超时返回 `PERMISSION_DENIED` / `NEEDS_CONFIRMATION`。调用方必须把 MCP 客户端超时配置得大于该值；不要要求 Agent 通过重复调用来“碰运气”。
+- 危险操作默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝返回 `PERMISSION_DENIED`，超时返回 `NEEDS_CONFIRMATION`，宿主没有确认 UI 时按拒绝处理。当前生效的工具是 `delete_nodes` 与 `undo_turn`；门禁在 `AgentBridge::dispatchTool` 的档位检查之后、处理器之前统一执行，工具自身不再要求模型传 `confirm`。等待确认期间 HTTP 请求超时暂停计时，避免用户在弹窗里思考时被 408 打断；调用方仍须把 MCP 客户端超时配置得大于该值，不要要求 Agent 通过重复调用来“碰运气”。确认结论写入审计事件 `tool.confirm`（`approved` / `denied` / `timed_out` / `unavailable`）。
 - 权限档位在 Turn 开始时绑定到 token，Turn 进行中不可切换；面板上的档位切换对**下一轮**生效（每轮新 token 自带新档位）。工具集随档位变化，而 Claude Code 只能通过 API beta 在会话中途增删工具定义，代理模型无法消费；因此切换档位会**丢弃 CLI 会话续接**（`--resume`），下一轮新建 CLI 会话，面板上的对话记录保留。
 - 单轮最多写入次数/节点数设上限（如 500 次工具调用、2000 个节点变更），超出终止并提示用户拆分任务。
 - 所有写入必须带 `expectedRevision`；不匹配返回 `STALE_REVISION`，避免覆盖用户并行修改。
@@ -1206,7 +1206,7 @@ AgentEvent {
 > 选中项对齐/分布（世界坐标，考虑旋转/缩放）；P2 起 `relativeTo` 支持 `selection` /
 > `parent` / `canvas`（`parent` 要求同父，`canvas` 允许跨父级）；目标文档须为
 > 当前活动标签，锁定节点跳过并提示；位置变化逐节点记入 Review，可按轮撤销。
-> 与 `undo_turn`（需 `confirm`，二次确认后按 `stepId` 校验并撤销整轮）。写工具
+> 与 `undo_turn`（面板确认后按 `stepId` 校验并撤销整轮）。写工具
 > `minProfile=Edit`，只读档位下不可见且被拒；所有写入携带 `expectedRevision`，与当前
 > `revision` 不符返回 `STALE_REVISION`（附 `currentRevision`），节点不存在返回 `STALE_NODE`，
 > 无实际变化不递增 revision。`AgentBridge::turnReview` 由工具实际结果生成变更节点列表与

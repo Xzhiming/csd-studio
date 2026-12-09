@@ -436,6 +436,14 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
             QStringLiteral("未注册的工具：%1").arg(name),
             QStringLiteral("先调用 tools/list 查看可用工具。")));
     }
+    // The confirmation dialog runs a nested event loop, so another MCP request
+    // can arrive while it is open. Serving it would interleave two writes.
+    if (confirmationPending_) {
+        return finish(ToolResult::failure(
+            QStringLiteral("BUSY"),
+            QStringLiteral("正在等待用户确认上一个危险操作。"),
+            QStringLiteral("等确认结束后再重试。")));
+    }
     if (!profileAllows(turn.profile, toolMeta->effects)) {
         return finish(ToolResult::failure(
             QStringLiteral("PERMISSION_DENIED"),
@@ -446,6 +454,59 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
     if (!toolHandler) {
         return finish(ToolResult::failure(QStringLiteral("INTERNAL"),
                                           QStringLiteral("工具处理器缺失。")));
+    }
+
+    // Destructive tools suspend here until the panel answers (design doc 10.2).
+    // The confirmation has its own budget, so the HTTP server's 30 s timer must
+    // not fail the request while the user is still deciding.
+    QString confirmationDecision;
+    if (toolMeta->requiresConfirmation) {
+        ToolCallConfirmation request;
+        request.tool = name;
+        request.title = toolMeta->title;
+        request.description = toolMeta->description;
+        request.arguments = arguments;
+
+        // Set and cleared around the host call only, so every early return below
+        // already sees the normal state again.
+        confirmationPending_ = true;
+        if (http_) http_->setRequestTimeoutSuspended(true);
+        QElapsedTimer confirmTimer;
+        confirmTimer.start();
+        const ToolCallConfirmation::Decision decision =
+            host_ ? host_->confirmToolCall(request)
+                  : ToolCallConfirmation::Decision::NotHandled;
+        const qint64 confirmMs = confirmTimer.elapsed();
+        confirmationPending_ = false;
+        if (http_) http_->setRequestTimeoutSuspended(false);
+
+        switch (decision) {
+            case ToolCallConfirmation::Decision::Approved:
+                confirmationDecision = QStringLiteral("approved");
+                break;
+            case ToolCallConfirmation::Decision::Denied:
+                confirmationDecision = QStringLiteral("denied");
+                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
+                return finish(ToolResult::failure(
+                    QStringLiteral("PERMISSION_DENIED"),
+                    QStringLiteral("用户拒绝执行「%1」。").arg(name),
+                    QStringLiteral("不要重试该操作；先向用户确认需求或改用其他方式。")));
+            case ToolCallConfirmation::Decision::TimedOut:
+                confirmationDecision = QStringLiteral("timed_out");
+                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
+                return finish(ToolResult::failure(
+                    QStringLiteral("NEEDS_CONFIRMATION"),
+                    QStringLiteral("等待用户确认「%1」超时。").arg(name),
+                    QStringLiteral("不要自动重试；请用户主动确认后重新发起。")));
+            case ToolCallConfirmation::Decision::NotHandled:
+                confirmationDecision = QStringLiteral("unavailable");
+                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
+                return finish(ToolResult::failure(
+                    QStringLiteral("PERMISSION_DENIED"),
+                    QStringLiteral("当前环境无法请求用户确认，已拒绝「%1」。").arg(name),
+                    QStringLiteral("需要用户手动执行该操作。")));
+        }
+        logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
     }
 
     ToolContext context;

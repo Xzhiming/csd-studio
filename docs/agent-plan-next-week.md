@@ -429,3 +429,24 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `removeSessionDirs`；历史窗口新增「清空本工程会话」，扫描本项目全部会话后报出可删
   数量与占用空间再二次确认，当前打开 / 恢复来源 / 回放中的会话保留，个别目录删除失败
   只提示失败数量。`test_agent_session_retention` 覆盖选择规则与格式化，全量测试 34/34。
+- 12-09 续六十五（P3 档位与危险操作门禁）：面板档位下拉补上 `export` / `full`，
+  `export_document`（`minProfile=Export`）与自定义 `outDir`（`Full`）终于可达；
+  档位文案收敛到 `AgentTypes` 的 `profileLabel` / `profileDescription`，面板、导出
+  记录与会话 meta 不再各写一份。`requiresConfirmation` 从「只写进 `_meta` 没人读」
+  变成真门禁：`AgentBridge::dispatchTool` 在档位检查后调用
+  `AgentHost::confirmToolCall`，`MainWindowAgentHost` 弹模态确认框（拒绝为默认按钮，
+  120 秒倒计时后按超时处理），拒绝返回 `PERMISSION_DENIED`、超时返回
+  `NEEDS_CONFIRMATION`、宿主无 UI 按拒绝处理；`delete_nodes` 补上
+  `requiresConfirmation`，`undo_turn` 不再要求模型自报 `confirm`。等待确认期间
+  `McpHttpServer` 暂停 30 秒请求超时（确认有自己的 120 秒预算），审计新增
+  `tool.confirm`（`approved` / `denied` / `timed_out` / `unavailable`）并在 Activity
+  显示「危险操作确认」。`test_agent_bridge` 覆盖批准 / 拒绝 / 超时 / 无 UI 四种决策、
+  确认参数透传与 Export 档位的工具列表，全量测试 34/34。
+- 12-09 续六十六（Skill 与上游同步）：app 的 Agent 只读 `packaging/agent/skills`，
+  `~/.claude/skills/cocos-ui-rebuild` 里的斜体与像素测坐标规则从未同步过来，重建
+  倾斜文字时只能输出直立文本、坐标靠肉眼摆。`csd-text-and-fonts` 补「斜体」一节
+  （单边 `RotationSkewX`，经 `set_node_transform` 的 `rotationSkew`，7–10°、±45° 内），
+  `csd-design-to-ui` 补「坐标与样式还原」（按像素量包围盒、显式 `AnchorPoint`、样式
+  不切图），manifest 升到 revision 8。新增 `packaging/agent/skills/check_sync.py`：
+  按规则表比对上游 Skill，并校验每个 Skill 的 sha256 与 frontmatter/manifest revision；
+  注册为 CTest `agent_skill_sync`，没有 `~/.claude/skills` 时只跳过上游比对、仍校验 manifest。

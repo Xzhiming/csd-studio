@@ -328,6 +328,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME architecture_dependencies
              COMMAND ${Python3_EXECUTABLE}
                      ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_architecture.py)
+    # The app Agent reads only packaging/agent/skills, so its prose is a manual
+    # copy of the canonical Claude Skill and silently drifts. Fails on drift;
+    # skips when ~/.claude/skills is absent (CI, other machines).
+    add_test(NAME agent_skill_sync
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/packaging/agent/skills/check_sync.py)
 endif()
 add_executable(test_csdstudio_core
     tests/test_csdstudio_core.cpp
@@ -749,6 +755,8 @@ add_executable(test_agent_session_export
     src/app/agent/AgentSessionExport.cpp
     src/app/agent/AgentUsageStats.h
     src/app/agent/AgentUsageStats.cpp
+    src/app/agent/AgentTypes.h
+    src/app/agent/AgentTypes.cpp
 )
 target_include_directories(test_agent_session_export PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_session_export PRIVATE Qt6::Core)

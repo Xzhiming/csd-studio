@@ -85,6 +85,7 @@ QString activityEventLabel(const QString& event) {
     if (event == QLatin1String("turn.begin")) return QStringLiteral("轮次开始");
     if (event == QLatin1String("turn.end")) return QStringLiteral("轮次结束");
     if (event == QLatin1String("tool.call")) return QStringLiteral("工具调用");
+    if (event == QLatin1String("tool.confirm")) return QStringLiteral("危险操作确认");
     if (event == QLatin1String("turn.undo")) return QStringLiteral("撤销本轮");
     if (event == QLatin1String("turn.undo_document")) return QStringLiteral("撤销文档变更");
     if (event == QLatin1String("turn.force_rollback")) return QStringLiteral("强制回滚");
@@ -278,12 +279,16 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     configEdit_ = new QLineEdit(this);
     configEdit_->setReadOnly(true);
     profileCombo_ = new QComboBox(this);
-    profileCombo_->addItem(QStringLiteral("只读（read）"),
-                           static_cast<int>(Profile::Read));
-    profileCombo_->addItem(QStringLiteral("可编辑（edit）"),
-                           static_cast<int>(Profile::Edit));
-    profileCombo_->setToolTip(QStringLiteral(
-        "只读：仅读取工具。可编辑：额外开放写入，全部进撤销栈，可在 Review 页整轮撤销。"));
+    for (const Profile profile : {Profile::Read, Profile::Edit, Profile::Export,
+                                 Profile::Full}) {
+        profileCombo_->addItem(
+            QStringLiteral("%1（%2）").arg(profileLabel(profile), profileName(profile)),
+            static_cast<int>(profile));
+    }
+    profileCombo_->setToolTip(
+        QStringLiteral("只读：%1\n可编辑：%2\n可导出：%3\n完全：%4")
+            .arg(profileDescription(Profile::Read), profileDescription(Profile::Edit),
+                 profileDescription(Profile::Export), profileDescription(Profile::Full)));
     {
         // Remember the last explicit choice: every launch used to reset to
         // read, so a user who switched to edit had to switch again after each
@@ -327,7 +332,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     statusLabel_->setObjectName(QStringLiteral("agentStatus"));
     statusLabel_->setToolTip(QStringLiteral(
         "可编辑档位的写入全部进撤销栈，可在 Review 页整轮撤销；"
-        "只读档位的 token 仅本轮有效。"));
+        "可导出档位额外开放 export_document；完全档位允许自定义导出目录。"
+        "所有档位的 token 仅本轮有效。"));
     // Compact token readout: with the settings folded away, usage would otherwise
     // be invisible until the user opens 设置.
     headerUsageLabel_ = new QLabel(header);
@@ -1498,19 +1504,17 @@ void AgentSessionDialog::updateUi() {
 
     // Short state + profile; the "writes are undoable" detail is in the profile
     // tooltip and the Review tab, not repeated in every status line.
-    const QString profileName =
-        selectedProfile() == Profile::Edit ? QStringLiteral("可编辑")
-                                           : QStringLiteral("只读");
+    const QString profileText = profileLabel(selectedProfile());
     QString status;
     if (running) {
         status = QStringLiteral("%1运行中 · %2")
                      .arg(builtinMode() ? QStringLiteral("内置 Agent")
                                         : QStringLiteral("Agent"),
-                          profileName);
+                          profileText);
     } else if (!lastError_.isEmpty()) {
         status = QStringLiteral("异常 · %1").arg(lastError_.left(120));
     } else if (sessionReady) {
-        status = QStringLiteral("就绪 · %1").arg(profileName);
+        status = QStringLiteral("就绪 · %1").arg(profileText);
     } else {
         status = QStringLiteral("未启动");
     }
@@ -2211,8 +2215,7 @@ void AgentSessionDialog::exportSession() {
             info.model = cliReportedModel_.isEmpty() ? selectedCliModel()
                                                      : cliReportedModel_;
         }
-        info.profile = selectedProfile() == Profile::Edit ? QStringLiteral("edit")
-                                                          : QStringLiteral("read");
+        info.profile = profileName(selectedProfile());
         info.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
         info.usage = usageMeta();
     }
@@ -3118,11 +3121,7 @@ void AgentSessionDialog::persistConversationMeta() {
                 : (cliReportedModel_.isEmpty() ? selectedCliModel()
                                                : cliReportedModel_);
     meta.insert(QStringLiteral("model"), model);
-    const int profile = profileCombo_ ? profileCombo_->currentData().toInt() : 0;
-    meta.insert(QStringLiteral("profile"),
-                profile == static_cast<int>(Profile::Edit)
-                    ? QStringLiteral("edit")
-                    : QStringLiteral("read"));
+    meta.insert(QStringLiteral("profile"), profileName(selectedProfile()));
     meta.insert(QStringLiteral("projectRoot"),
                 bridge_->host() ? bridge_->host()->projectRoot() : QString());
     meta.insert(QStringLiteral("usage"), usageMeta());
@@ -3510,6 +3509,17 @@ void AgentSessionDialog::appendActivity(const QJsonObject& entry, bool scroll) {
         result = ok ? summary : entry.value(QStringLiteral("errorCode")).toString();
         if (!ok && !summary.isEmpty()) {
             result += QStringLiteral(": ") + summary;
+        }
+    } else if (event == QLatin1String("tool.confirm")) {
+        const QString decision = entry.value(QStringLiteral("decision")).toString();
+        if (decision == QLatin1String("approved")) {
+            result = QStringLiteral("已允许");
+        } else if (decision == QLatin1String("denied")) {
+            result = QStringLiteral("已拒绝");
+        } else if (decision == QLatin1String("timed_out")) {
+            result = QStringLiteral("确认超时");
+        } else {
+            result = QStringLiteral("无法确认");
         }
     } else if (event == QLatin1String("turn.end")) {
         const int changed = entry.value(QStringLiteral("changedDocuments")).toInt();

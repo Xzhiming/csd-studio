@@ -51,6 +51,10 @@ bool profileAllows(Profile profile, const std::vector<ToolEffect>& effects);
 
 QString profileName(Profile profile);
 Profile profileFromName(const QString& name, Profile fallback = Profile::Read);
+// Human label for the four tiers. Kept next to profileName so the panel, the
+// exported transcript and the audit trail cannot drift apart.
+QString profileLabel(Profile profile);
+QString profileDescription(Profile profile);
 
 struct ToolMeta {
     QString name;

@@ -100,6 +100,30 @@ Profile profileFromName(const QString& name, Profile fallback) {
     return fallback;
 }
 
+QString profileLabel(Profile profile) {
+    switch (profile) {
+        case Profile::Read: return QStringLiteral("只读");
+        case Profile::Edit: return QStringLiteral("可编辑");
+        case Profile::Export: return QStringLiteral("可导出");
+        case Profile::Full: return QStringLiteral("完全");
+    }
+    return QStringLiteral("只读");
+}
+
+QString profileDescription(Profile profile) {
+    switch (profile) {
+        case Profile::Read:
+            return QStringLiteral("仅读取工具。");
+        case Profile::Edit:
+            return QStringLiteral("额外开放写入，全部进撤销栈，可在 Review 页整轮撤销。");
+        case Profile::Export:
+            return QStringLiteral("额外开放导出（export_document），导出到默认输出目录。");
+        case Profile::Full:
+            return QStringLiteral("额外允许自定义导出目录，其余与可导出相同。");
+    }
+    return QString();
+}
+
 ToolResult ToolResult::failure(const QString& code, const QString& message,
                                const QString& hint, const QJsonObject& details) {
     ToolResult result;

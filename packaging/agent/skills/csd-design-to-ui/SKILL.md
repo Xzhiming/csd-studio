@@ -1,7 +1,7 @@
 ---
 name: csd-design-to-ui
 description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
-revision: 4
+revision: 5
 ---
 
 # 适用场景
@@ -27,17 +27,30 @@ revision: 4
   并在汇报里列出缺少的素材，绝不引用不存在的路径。只有散图、需要合图时读
   `csd-atlas-packing`，用 `pack_atlas` 生成 `.csi` + plist 后再绑定。
 
+# 坐标与样式还原
+
+- 按设计图的**像素**量取每个元素的包围盒四边，先确定父容器的 `Size` 与 `Position`，再
+  换算子节点；不要先摆个大概、再靠截图肉眼微调。
+- 显式写 `AnchorPoint`：默认 (0.5, 0.5)；文本按实际对齐方式取，左对齐用 x=0、右对齐用
+  x=1，按视觉中心居中时才用 0.5。同一个父容器里不要用一个锚点套所有元素。
+- 有标注以标注为准；标注缺失时按像素测量，并在汇报里列出推定项。
+- 斜体、阴影、描边是样式而不是切图：斜体写 `rotationSkew.x`，阴影/描边写文本属性，
+  不要为了「看起来像」把整段文字切成图片。
+
 # 标准流程（看 → 搭 → 拍 → 修）
 
 1. 规划层级：把附图拆成 Panel（容器）→ 子控件；三层以内优先，每个节点起可读名字。
 2. 自上而下搭建：先背景与容器，再内容，最后交互控件。每个容器先定 size 与 position，
    再放子节点（子坐标是父空间，Y 向上）。
 3. 文本与颜色：`set_node_text` / `set_node_color` / `set_node_alpha`；字号按设计稿与
-   屏幕高度的比例换算。
+   屏幕高度的比例换算。标注里的斜体倾角、阴影、描边、颜色、对齐都要还原：斜体写成
+   单边 `RotationSkewX`（经 `set_node_transform` 的 `rotationSkew`，项目惯例 7–10°，
+   ±45° 内，正值顶部右倾），不要只填文字、字号和颜色，也不要写 `FontStyle` / `Italic`
+   这类不存在的属性。
 4. 图片资源：`set_node_resource` 绑定 atlas 帧或散图；九宫格按钮用 `set_scale9`。
 5. 排版：同级用 `align_nodes` / `distribute_nodes`；需要贴边或百分比时用 `set_layout`。
-6. 截图自查：`capture_viewport`（默认隐藏选中框 / 网格等叠加层）与附图对照，列出差异
-   （位置、比例、颜色、缺失元素）。
+6. 截图自查：`capture_viewport`（默认隐藏选中框 / 网格等叠加层）与附图对照，先比包围盒
+   四边是否对齐，再比字号、颜色、斜体/阴影/描边等样式，列出差异（位置、比例、颜色、缺失元素）。
 7. 修正一轮：只修差异最大的 3～5 处，再截一次；最多两轮修正，之后停止并汇报剩余差异。
 8. 收尾：`run_lint` 并修掉能修的问题；向用户汇报新增节点清单、使用的资源、无法还原的部分。
 

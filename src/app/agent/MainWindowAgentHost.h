@@ -65,6 +65,11 @@ public:
                         QString* errorCodeOut = nullptr) override;
     AtlasAuthorResult packAtlas(const AtlasAuthorRequest& request) override;
 
+    // Raises a modal panel dialog and blocks until the user answers or the
+    // confirmation budget (design doc 10.2, default 120 s) runs out.
+    ToolCallConfirmation::Decision confirmToolCall(
+        const ToolCallConfirmation& request) override;
+
 private:
     MainWindow* window_ = nullptr;
 };

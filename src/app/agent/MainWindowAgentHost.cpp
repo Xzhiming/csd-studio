@@ -1,5 +1,10 @@
 #include "app/agent/MainWindowAgentHost.h"
 
+#include <QJsonDocument>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTimer>
+
 #include "app/EditorDocument.h"
 #include "app/MainWindow.h"
 #include "app/PathUtils.h"
@@ -7,8 +12,63 @@
 
 namespace csdstudio::app::agent {
 
+namespace {
+
+// Design doc 10.2: confirmation has its own budget, independent of the 30 s
+// request timeout.
+constexpr int kConfirmationTimeoutMs = 120 * 1000;
+
+QString argumentsSummary(const QJsonObject& arguments) {
+    if (arguments.isEmpty()) return QStringLiteral("（无参数）");
+    const QString text = QString::fromUtf8(
+        QJsonDocument(arguments).toJson(QJsonDocument::Compact));
+    return text.size() > 400 ? text.left(400) + QStringLiteral("…") : text;
+}
+
+} // namespace
+
 MainWindowAgentHost::MainWindowAgentHost(MainWindow* window)
     : QObject(window), window_(window) {}
+
+ToolCallConfirmation::Decision MainWindowAgentHost::confirmToolCall(
+    const ToolCallConfirmation& request) {
+    if (!window_) return ToolCallConfirmation::Decision::NotHandled;
+
+    QMessageBox box(window_);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(QStringLiteral("Agent 请求执行危险操作"));
+    box.setText(QStringLiteral("Agent 请求执行「%1」。")
+                    .arg(request.title.isEmpty() ? request.tool : request.title));
+    box.setInformativeText(
+        QStringLiteral("%1\n\n参数：%2")
+            .arg(request.description, argumentsSummary(request.arguments)));
+    box.setTextFormat(Qt::PlainText);
+    QPushButton* allow = box.addButton(QStringLiteral("允许执行"),
+                                       QMessageBox::AcceptRole);
+    QPushButton* deny = box.addButton(QStringLiteral("拒绝"), QMessageBox::RejectRole);
+    box.setDefaultButton(deny); // A destructive tool must never be one Enter away.
+    box.setEscapeButton(deny);
+
+    bool timedOut = false;
+    int remaining = kConfirmationTimeoutMs / 1000;
+    QTimer countdown;
+    countdown.setInterval(1000);
+    QObject::connect(&countdown, &QTimer::timeout, &box, [&]() {
+        if (--remaining <= 0) {
+            timedOut = true;
+            box.reject();
+            return;
+        }
+        deny->setText(QStringLiteral("拒绝（%1s）").arg(remaining));
+    });
+    countdown.start();
+
+    box.exec();
+    countdown.stop();
+    if (timedOut) return ToolCallConfirmation::Decision::TimedOut;
+    return box.clickedButton() == allow ? ToolCallConfirmation::Decision::Approved
+                                        : ToolCallConfirmation::Decision::Denied;
+}
 
 QStringList MainWindowAgentHost::extraImageRoots() const {
     // Prompt attachments staged for CLI turns; see AgentPromptImages.

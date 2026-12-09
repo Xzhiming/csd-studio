@@ -519,4 +519,26 @@ void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
     emit auditEventLogged(entry);
 }
 
+void AgentBridge::logToolConfirmation(const Turn& turn, const QString& tool,
+                                      const QString& callId,
+                                      const QString& decision, qint64 durationMs) {
+    const QString sessionId = ensureAuditSession();
+    if (sessionId.isEmpty()) return;
+    if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("ts"),
+                 QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    entry.insert(QStringLiteral("event"), QStringLiteral("tool.confirm"));
+    entry.insert(QStringLiteral("sessionId"), sessionId);
+    entry.insert(QStringLiteral("turnId"), turn.turnId);
+    entry.insert(QStringLiteral("tool"), tool);
+    entry.insert(QStringLiteral("callId"), callId);
+    // approved | denied | timed_out | unavailable
+    entry.insert(QStringLiteral("decision"), decision);
+    entry.insert(QStringLiteral("durationMs"), durationMs);
+    audit_->log(entry);
+    emit auditEventLogged(entry);
+}
+
 } // namespace csdstudio::app::agent

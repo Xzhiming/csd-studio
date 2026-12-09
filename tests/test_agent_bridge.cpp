@@ -371,6 +371,21 @@ public:
 
     EditorDocument document;
     bool lastCaptureIncludeOverlay = true;
+    // Confirmation gate (design doc 10.2). Tests set the decision they need and
+    // can inspect what the bridge asked about.
+    ToolCallConfirmation::Decision confirmationDecision =
+        ToolCallConfirmation::Decision::Approved;
+    int confirmationCalls = 0;
+    QString lastConfirmationTool;
+    QJsonObject lastConfirmationArguments;
+
+    ToolCallConfirmation::Decision confirmToolCall(
+        const ToolCallConfirmation& request) override {
+        ++confirmationCalls;
+        lastConfirmationTool = request.tool;
+        lastConfirmationArguments = request.arguments;
+        return confirmationDecision;
+    }
     QString lastAlignRelativeTo;
     QString lastDistributeRelativeTo;
     QString lastLayoutDeviceId;
@@ -1976,7 +1991,6 @@ int main(int argc, char** argv) {
     {
         QJsonObject arguments;
         arguments.insert(QStringLiteral("turnId"), QStringLiteral("turn_previous"));
-        arguments.insert(QStringLiteral("confirm"), true);
         const QJsonObject structured =
             callTool(port, turn.token.toLatin1(), sessionId,
                      QStringLiteral("undo_turn"), arguments)
@@ -2086,9 +2100,19 @@ int main(int argc, char** argv) {
         const QJsonArray tools = jsonResult(response).value(QStringLiteral("tools")).toArray();
         QSet<QString> names;
         bool sawTransform = false;
+        bool sawDeleteConfirmation = false;
         for (const QJsonValue& value : tools) {
             const QJsonObject tool = value.toObject();
             names.insert(tool.value(QStringLiteral("name")).toString());
+            if (tool.value(QStringLiteral("name")).toString() ==
+                QStringLiteral("delete_nodes")) {
+                // The registry advertises the gate, and the bridge enforces it.
+                sawDeleteConfirmation = tool.value(QStringLiteral("_meta"))
+                                            .toObject()
+                                            .value(QStringLiteral("com.csdstudio/"
+                                                                  "requiresConfirmation"))
+                                            .toBool();
+            }
             if (tool.value(QStringLiteral("name")).toString() ==
                 QStringLiteral("set_node_transform")) {
                 sawTransform = true;
@@ -2113,6 +2137,7 @@ int main(int argc, char** argv) {
         assert(names.contains(QStringLiteral("create_document")));
         assert(!names.contains(QStringLiteral("export_document")));
         assert(sawTransform);
+        assert(sawDeleteConfirmation);
     }
 
     // ---- Atlas authoring (合图): .csi creation + packing -------------------
@@ -2639,7 +2664,6 @@ int main(int argc, char** argv) {
         // Its own turn is busy; an unknown turn does not exist.
         QJsonObject selfArgs;
         selfArgs.insert(QStringLiteral("turnId"), undoer.turnId);
-        selfArgs.insert(QStringLiteral("confirm"), true);
         {
             const QJsonObject structured =
                 callTool(port, undoer.token.toLatin1(), undoerSession,
@@ -2665,8 +2689,30 @@ int main(int argc, char** argv) {
                        .value(QStringLiteral("code"))
                        .toString() == QStringLiteral("NOT_FOUND"));
         }
-        // Without confirm the tool asks the user first.
+        // The bridge asks the panel; a refusal is final and leaves the document alone.
         {
+            const int callsBefore = host.confirmationCalls;
+            host.confirmationDecision = ToolCallConfirmation::Decision::Denied;
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("turnId"), editTurn.turnId);
+            const QJsonObject structured =
+                callTool(port, undoer.token.toLatin1(), undoerSession,
+                         QStringLiteral("undo_turn"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("PERMISSION_DENIED"));
+            assert(host.confirmationCalls == callsBefore + 1);
+            assert(host.lastConfirmationTool == QStringLiteral("undo_turn"));
+            assert(host.lastConfirmationArguments.value(QStringLiteral("turnId"))
+                       .toString() == editTurn.turnId);
+            assert(host.document.session().xmlDocument().source() != sourceBeforeEdit);
+        }
+        // A confirmation that times out asks the agent to stop rather than retry.
+        {
+            host.confirmationDecision = ToolCallConfirmation::Decision::TimedOut;
             QJsonObject arguments;
             arguments.insert(QStringLiteral("turnId"), editTurn.turnId);
             const QJsonObject structured =
@@ -2680,11 +2726,27 @@ int main(int argc, char** argv) {
                        .toString() == QStringLiteral("NEEDS_CONFIRMATION"));
             assert(host.document.session().xmlDocument().source() != sourceBeforeEdit);
         }
-        // Confirmed: the turn's edit is gone and the bytes match the pre-turn source.
+        // A host without a UI to ask with refuses instead of running unattended.
         {
+            host.confirmationDecision = ToolCallConfirmation::Decision::NotHandled;
             QJsonObject arguments;
             arguments.insert(QStringLiteral("turnId"), editTurn.turnId);
-            arguments.insert(QStringLiteral("confirm"), true);
+            const QJsonObject structured =
+                callTool(port, undoer.token.toLatin1(), undoerSession,
+                         QStringLiteral("undo_turn"), arguments)
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("PERMISSION_DENIED"));
+            assert(host.document.session().xmlDocument().source() != sourceBeforeEdit);
+        }
+        // Confirmed: the turn's edit is gone and the bytes match the pre-turn source.
+        {
+            host.confirmationDecision = ToolCallConfirmation::Decision::Approved;
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("turnId"), editTurn.turnId);
             const QJsonObject structured =
                 callTool(port, undoer.token.toLatin1(), undoerSession,
                          QStringLiteral("undo_turn"), arguments)
@@ -3045,6 +3107,25 @@ int main(int argc, char** argv) {
                                                          arguments);
             assert(structured.value(QStringLiteral("ok")).toBool());
             assert(host.document.session().nodeAt({0})->name == "BtnTwo");
+        }
+
+        // The user's refusal wins over the edit tier: nothing is deleted.
+        {
+            const int callsBefore = host.confirmationCalls;
+            host.confirmationDecision = ToolCallConfirmation::Decision::Denied;
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"), QJsonArray{firstId});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callStructure(QStringLiteral("delete_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("PERMISSION_DENIED"));
+            assert(host.confirmationCalls == callsBefore + 1);
+            assert(host.lastConfirmationTool == QStringLiteral("delete_nodes"));
+            assert(host.document.session().findByName("BtnNew") != nullptr);
+            host.confirmationDecision = ToolCallConfirmation::Decision::Approved;
         }
 
         // Delete the first node; only the original child and BtnTwo remain.
@@ -4328,6 +4409,24 @@ int main(int argc, char** argv) {
             host.document.session().xmlDocument().source();
         const AgentBridge::Turn exportTurn = bridge.beginTurn(Profile::Export);
         const QString exportSession = initSession(port, exportTurn.token.toLatin1());
+
+        // The export tier is what makes export_document reachable at all; the
+        // panel used to offer only read/edit, so the tool was never listed.
+        {
+            RequestOptions options;
+            options.token = exportTurn.token.toLatin1();
+            options.sessionId = exportSession;
+            options.body = rpcBody(QStringLiteral("tools/list"), 2, QJsonObject());
+            const RawResponse response = sendRaw(port, buildRequest(port, options));
+            assert(response.status == 200);
+            QSet<QString> names;
+            for (const QJsonValue& value :
+                 jsonResult(response).value(QStringLiteral("tools")).toArray()) {
+                names.insert(value.toObject().value(QStringLiteral("name")).toString());
+            }
+            assert(names.contains(QStringLiteral("export_document")));
+            assert(names.contains(QStringLiteral("delete_nodes")));
+        }
         auto callExport = [&](QJsonObject arguments) {
             return callTool(port, exportTurn.token.toLatin1(), exportSession,
                             QStringLiteral("export_document"), arguments)

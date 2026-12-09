@@ -94,6 +94,23 @@ void McpHttpServer::setHandler(std::function<HttpResponse(const HttpRequest&)> h
     handler_ = std::move(handler);
 }
 
+void McpHttpServer::setRequestTimeoutSuspended(bool suspended) {
+    timeoutSuspended_ = suspended;
+}
+
+void McpHttpServer::armTimeout(Connection* connection) {
+    QTimer::singleShot(kRequestTimeoutMs, connection, [this, connection]() {
+        if (connection->responded) return;
+        if (timeoutSuspended_) {
+            // A confirmation dialog is open on the GUI thread (design doc 10.2);
+            // its 120 s budget replaces the normal request timeout.
+            armTimeout(connection);
+            return;
+        }
+        fail(connection, 408, QStringLiteral("请求超时。"));
+    });
+}
+
 void McpHttpServer::onNewConnection() {
     while (server_ && server_->hasPendingConnections()) {
         QTcpSocket* socket = server_->nextPendingConnection();
@@ -102,11 +119,7 @@ void McpHttpServer::onNewConnection() {
         connect(socket, &QTcpSocket::readyRead, this,
                 [this, connection]() { onReadyRead(connection); });
         connect(socket, &QTcpSocket::disconnected, connection, &QObject::deleteLater);
-        QTimer::singleShot(kRequestTimeoutMs, connection, [this, connection]() {
-            if (!connection->responded) {
-                fail(connection, 408, QStringLiteral("请求超时。"));
-            }
-        });
+        armTimeout(connection);
     }
 }
 
