@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "app/agent/AgentTranscriptStore.h"
+#include "app/agent/AgentUsageStats.h"
 
 namespace csdstudio::app::agent {
 
@@ -30,6 +31,11 @@ namespace {
 
 constexpr int kMaxHistorySessions = 100;
 constexpr int kTitleRole = Qt::UserRole + 1;
+// Index into entries_, so filtering can reach the full usage record even if
+// the tree is ever sorted.
+constexpr int kEntryRole = Qt::UserRole + 2;
+// 时间 / 会话 / 状态 / 条数 / 用量 / 费用
+constexpr int kColumnCount = 6;
 
 struct HistoryEntry {
     QString sessionDir;
@@ -38,6 +44,7 @@ struct HistoryEntry {
     QString timeText;
     QString statusText;
     QString reason;
+    SessionUsage usage;
     int entryCount = 0;
     bool canContinue = false;
     bool currentSession = false;
@@ -68,8 +75,8 @@ public:
           currentSessionDir_(std::move(currentSessionDir)),
           protectedDirs_(std::move(protectedDirs)) {
         setWindowTitle(QStringLiteral("历史会话"));
-        setMinimumSize(680, 420);
-        resize(780, 500);
+        setMinimumSize(820, 460);
+        resize(940, 540);
 
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(16, 14, 16, 14);
@@ -78,7 +85,7 @@ public:
         search_ = new QLineEdit(this);
         search_->setClearButtonEnabled(true);
         search_->setPlaceholderText(
-            QStringLiteral("搜索标题、首条指令、时间或会话 id…"));
+            QStringLiteral("搜索标题、首条指令、时间、状态、用量或会话 id…"));
         layout->addWidget(search_);
 
         tree_ = new QTreeWidget(this);
@@ -88,17 +95,27 @@ public:
         tree_->setSelectionMode(QAbstractItemView::SingleSelection);
         tree_->setHeaderLabels(
             {QStringLiteral("时间"), QStringLiteral("会话"),
-             QStringLiteral("状态"), QStringLiteral("条数")});
+             QStringLiteral("状态"), QStringLiteral("条数"),
+             QStringLiteral("用量（入/出）"), QStringLiteral("费用")});
         tree_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
         tree_->header()->resizeSection(0, 96);
-        tree_->header()->resizeSection(2, 150);
-        tree_->header()->resizeSection(3, 64);
+        tree_->header()->resizeSection(2, 140);
+        tree_->header()->resizeSection(3, 60);
+        tree_->header()->resizeSection(4, 116);
+        tree_->header()->resizeSection(5, 96);
         layout->addWidget(tree_, 1);
 
         emptyLabel_ = new QLabel(QStringLiteral("没有匹配的会话。"), this);
         emptyLabel_->setAlignment(Qt::AlignCenter);
         emptyLabel_->setObjectName(QStringLiteral("mutedLabel"));
         layout->addWidget(emptyLabel_);
+
+        summaryLabel_ = new QLabel(this);
+        summaryLabel_->setObjectName(QStringLiteral("mutedLabel"));
+        summaryLabel_->setTextFormat(Qt::PlainText);
+        summaryLabel_->setWordWrap(true);
+        summaryLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(summaryLabel_);
 
         auto* buttons = new QHBoxLayout();
         buttons->setSpacing(8);
@@ -169,6 +186,7 @@ private:
             entry.sessionDir = dir;
             entry.firstUserText = summary.firstUserText;
             entry.entryCount = summary.entryCount;
+            entry.usage = sessionUsageFromMeta(meta);
             entry.timeText = summary.updatedAt.isValid()
                                  ? summary.updatedAt.toLocalTime().toString(
                                        QStringLiteral("MM-dd HH:mm"))
@@ -212,22 +230,37 @@ private:
 
     void rebuild() {
         tree_->clear();
-        for (const HistoryEntry& entry : entries_) {
+        for (int index = 0; index < entries_.size(); ++index) {
+            const HistoryEntry& entry = entries_[index];
             auto* item = new QTreeWidgetItem(tree_);
             item->setText(0, entry.timeText);
             item->setText(1, entry.title);
             item->setText(2, entry.statusText);
             item->setText(3, QStringLiteral("%1 条").arg(entry.entryCount));
+            item->setText(4, sessionTokensText(entry.usage));
+            item->setText(5, sessionCostText(entry.usage));
             item->setData(0, Qt::UserRole, entry.sessionDir);
+            // Keep the usage lookup explicit instead of assuming row order
+            // matches entries_; sorting the tree would break that assumption.
+            item->setData(0, kEntryRole, index);
             item->setData(0, kTitleRole,
                           entry.firstUserText + QLatin1Char('\n') + entry.reason);
+            // Numbers read better right-aligned in a fixed-width column.
+            for (int column = 3; column < kColumnCount; ++column) {
+                item->setTextAlignment(column, Qt::AlignRight | Qt::AlignVCenter);
+            }
             QString tip = entry.firstUserText;
             if (!tip.isEmpty()) tip += QLatin1Char('\n');
             tip += QFileInfo(entry.sessionDir).fileName();
+            if (entry.usage.hasUsage) {
+                tip += QLatin1Char('\n') + sessionUsageDetail(entry.usage);
+            }
             if (!entry.canContinue && !entry.reason.isEmpty()) {
                 tip += QLatin1Char('\n') + entry.reason;
             }
-            for (int column = 0; column < 4; ++column) item->setToolTip(column, tip);
+            for (int column = 0; column < kColumnCount; ++column) {
+                item->setToolTip(column, tip);
+            }
         }
         applyFilter();
     }
@@ -236,11 +269,16 @@ private:
         const QString needle = search_->text().trimmed();
         bool visible = false;
         QTreeWidgetItem* firstVisible = nullptr;
+        // Totals follow the visible rows, so a search narrows the money and
+        // token counts together with the list instead of leaving a footer that
+        // describes rows the user cannot see.
+        QVector<SessionUsage> visibleUsages;
+        visibleUsages.reserve(entries_.size());
         for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
             QTreeWidgetItem* item = tree_->topLevelItem(i);
             bool match = needle.isEmpty();
             if (!match) {
-                for (int column = 0; column < 4 && !match; ++column) {
+                for (int column = 0; column < kColumnCount && !match; ++column) {
                     match = item->text(column).contains(needle, Qt::CaseInsensitive);
                 }
                 if (!match) {
@@ -258,8 +296,18 @@ private:
             if (match) {
                 visible = true;
                 if (!firstVisible) firstVisible = item;
+                const int entryIndex = item->data(0, kEntryRole).toInt();
+                if (entryIndex >= 0 && entryIndex < entries_.size()) {
+                    visibleUsages.append(entries_[entryIndex].usage);
+                }
             }
         }
+        // With no sessions at all the empty label already says so; a second
+        // "暂无会话。" line would just repeat it.
+        summaryLabel_->setVisible(!entries_.isEmpty());
+        summaryLabel_->setText(usageSummaryText(
+            aggregateUsage(visibleUsages), entries_.size(),
+            kMaxHistorySessions));
         emptyLabel_->setVisible(!visible);
         if (!visible) {
             tree_->setCurrentItem(nullptr);
@@ -388,6 +436,7 @@ private:
     QLineEdit* search_ = nullptr;
     QTreeWidget* tree_ = nullptr;
     QLabel* emptyLabel_ = nullptr;
+    QLabel* summaryLabel_ = nullptr;
     QPushButton* continueButton_ = nullptr;
     QPushButton* replayButton_ = nullptr;
     QPushButton* renameButton_ = nullptr;

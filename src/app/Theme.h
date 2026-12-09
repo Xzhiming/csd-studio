@@ -139,6 +139,9 @@ inline void applyCocosStudioDarkTheme(QApplication& app) {
             border-top: 1px solid #18191c;
             color: #9ea4b0;
         }
+        QLabel#mutedLabel {
+            color: #9da3ae;
+        }
     )"));
 }
 

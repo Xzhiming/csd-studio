@@ -171,6 +171,21 @@ int main(int argc, char* argv[]) {
     contains(empty, QStringLiteral("本轮没有 Review 快照。"), "empty review",
              &failures);
 
+    // The export shares the panel's usage wording: a session whose cost was
+    // never priced must say so rather than print a line that reads as free.
+    SessionInfo unpricedInfo;
+    QJsonObject unpricedUsage;
+    unpricedUsage.insert(QStringLiteral("inputTokens"), 12000);
+    unpricedUsage.insert(QStringLiteral("outputTokens"), 3400);
+    unpricedUsage.insert(QStringLiteral("costUsd"), 0.0);
+    unpricedUsage.insert(QStringLiteral("priced"), false);
+    unpricedInfo.usage = unpricedUsage;
+    const QString unpricedMarkdown =
+        toMarkdown(unpricedInfo, QJsonArray(), QJsonObject());
+    contains(unpricedMarkdown,
+             QStringLiteral("- 用量：输入 12k / 输出 3.4k · 费用未定价"),
+             "unpriced usage line", &failures);
+
     if (suggestedFileName(
             QDateTime::fromString(QStringLiteral("2026-12-09T10:38:00"),
                                   Qt::ISODate)) !=

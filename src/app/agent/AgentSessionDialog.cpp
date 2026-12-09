@@ -58,6 +58,7 @@
 #include "app/agent/AgentPromptImages.h"
 #include "app/agent/AgentScreenshotAnnotator.h"
 #include "app/agent/AgentSessionExport.h"
+#include "app/agent/AgentUsageStats.h"
 #include "app/agent/AgentSkills.h"
 #include "app/agent/AgentTranscriptStore.h"
 #include "app/agent/BuiltinAgent.h"
@@ -101,23 +102,6 @@ QString joiningServers(const QJsonObject& initEvent) {
                                   server.value(QStringLiteral("status")).toString()));
     }
     return summaries.join(QStringLiteral(", "));
-}
-
-// Token counts stay readable at every scale the panel is likely to show.
-QString formatTokenCount(qint64 tokens) {
-    if (tokens < 1000) return QString::number(tokens);
-    // Round into "M" before the k value would print as "1000k".
-    if (tokens < 999500) {
-        return QStringLiteral("%1k").arg(tokens / 1000.0, 0, 'f',
-                                         tokens < 10000 ? 1 : 0);
-    }
-    return QStringLiteral("%1M").arg(tokens / 1000000.0, 0, 'f', 2);
-}
-
-// Small per-turn costs are common (fractions of a cent), so keep enough digits
-// to show a real difference instead of "$0.00".
-QString formatCostUsd(double cost) {
-    return QString::number(cost, 'f', cost < 0.01 ? 6 : 4);
 }
 
 // Compact one-line rendering of a property value for the Review tree.

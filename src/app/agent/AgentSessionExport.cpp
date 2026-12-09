@@ -4,18 +4,14 @@
 #include <QMap>
 #include <QStringList>
 
+#include "app/agent/AgentUsageStats.h"
+
 namespace csdstudio::app::agent::AgentSessionExport {
 
 namespace {
 
 QString singleLine(const QString& text) {
     return text.simplified();
-}
-
-QString tokenText(qint64 tokens) {
-    if (tokens < 0) return QStringLiteral("?");
-    if (tokens < 1000) return QString::number(tokens);
-    return QStringLiteral("%1k").arg(QString::number(tokens / 1000.0, 'f', 1));
 }
 
 QString timeText(const QString& iso, const QDateTime& fallback) {
@@ -77,26 +73,12 @@ QString profileLabel(const QString& profile) {
 }
 
 QString usageText(const QJsonObject& usage) {
-    if (usage.isEmpty()) return QString();
-    QString text = QStringLiteral("输入 %1 / 输出 %2")
-                       .arg(tokenText(usage.value(QStringLiteral("inputTokens"))
-                                          .toInteger()),
-                            tokenText(usage.value(QStringLiteral("outputTokens"))
-                                          .toInteger()));
-    const qint64 cacheRead =
-        usage.value(QStringLiteral("cacheReadTokens")).toInteger();
-    const qint64 cacheWrite =
-        usage.value(QStringLiteral("cacheWriteTokens")).toInteger();
-    if (cacheRead > 0 || cacheWrite > 0) {
-        text += QStringLiteral(" · 缓存 读 %1 / 写 %2")
-                    .arg(tokenText(cacheRead), tokenText(cacheWrite));
-    }
-    if (usage.value(QStringLiteral("priced")).toBool()) {
-        const double cost = usage.value(QStringLiteral("costUsd")).toDouble();
-        text += QStringLiteral(" · 估算 $%1")
-                    .arg(QString::number(cost, 'f', cost < 0.1 ? 4 : 2));
-    }
-    return text;
+    // Share the panel's wording so the exported line matches what the session
+    // actually showed, including "费用未定价" for sessions whose cost was never
+    // reported (omitting it would read as free).
+    QJsonObject meta;
+    meta.insert(QStringLiteral("usage"), usage);
+    return sessionUsageDetail(sessionUsageFromMeta(meta));
 }
 
 QString toolStatus(const QJsonObject& entry) {

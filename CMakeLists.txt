@@ -193,6 +193,8 @@ add_executable(CSDStudio
     src/app/agent/AgentSessionExport.cpp
     src/app/agent/AgentCostBudget.h
     src/app/agent/AgentCostBudget.cpp
+    src/app/agent/AgentUsageStats.h
+    src/app/agent/AgentUsageStats.cpp
     src/app/agent/AgentHistoryDialog.h
     src/app/agent/AgentHistoryDialog.cpp
     src/app/agent/BuiltinAgent.h
@@ -737,6 +739,8 @@ add_executable(test_agent_session_export
     tests/test_agent_session_export.cpp
     src/app/agent/AgentSessionExport.h
     src/app/agent/AgentSessionExport.cpp
+    src/app/agent/AgentUsageStats.h
+    src/app/agent/AgentUsageStats.cpp
 )
 target_include_directories(test_agent_session_export PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_session_export PRIVATE Qt6::Core)
@@ -751,6 +755,15 @@ add_executable(test_agent_cost_budget
 target_include_directories(test_agent_cost_budget PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_cost_budget PRIVATE Qt6::Core)
 add_test(NAME test_agent_cost_budget COMMAND test_agent_cost_budget)
+
+add_executable(test_agent_usage_stats
+    tests/test_agent_usage_stats.cpp
+    src/app/agent/AgentUsageStats.h
+    src/app/agent/AgentUsageStats.cpp
+)
+target_include_directories(test_agent_usage_stats PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_usage_stats PRIVATE Qt6::Core)
+add_test(NAME test_agent_usage_stats COMMAND test_agent_usage_stats)
 
 add_executable(test_agent_screenshot_annotator
     tests/test_agent_screenshot_annotator.cpp
@@ -820,6 +833,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_conversation_view
     test_agent_session_export
     test_agent_cost_budget
+    test_agent_usage_stats
     test_agent_screenshot_annotator
     test_atlas_suggestion
     test_builtin_agent
