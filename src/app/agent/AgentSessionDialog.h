@@ -145,6 +145,9 @@ private:
     // restart (or continued from the history picker) keeps its token/cost line.
     QJsonObject usageMeta() const;
     void applyRestoredUsage(const QJsonObject& usage);
+    // Seeds the built-in runtime's session totals so a continued conversation
+    // keeps accumulating instead of restarting the counters at zero.
+    void seedBuiltinUsage(const QJsonObject& usage);
     // Cross-restart continuation: restores the newest CLI conversation of this
     // project and its transcript, and keeps --resume pointed at it. Metadata is
     // rewritten when a turn ends; explicit "重新开始 / 结束会话" forgets it.

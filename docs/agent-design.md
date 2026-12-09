@@ -1593,6 +1593,12 @@ session id 写进 meta。显式「重新开始 / 结束会话」删除 meta（�
 新建内置会话阻断回退与删除；真实面板探针验证恢复 transcript、发送时带
 `--resume <旧 id>`、新 session id 落盘，以及「结束会话」后不再可续。
 
+内置运行时同样支持跨重启继续：回合成功结束时把 Messages API 历史原子写入会话
+目录的 `conversation.json`，`canResumeSession()` 按 `runMode` 分别要求 CLI session
+id 或这份文件；恢复时校验条目并归一成 block 数组，坏文件退回只读回看，同时把
+保存的 token/费用作为 `BuiltinAgent` 的起始值继续累加。「结束会话」删除
+`conversation.json`，transcript 保留供回看。
+
 P3 进度（12-08）续二十：设计图读取与档位记忆——新增只读工具
 `read_asset_image`（PNG/JPEG），把工程内图片作为 MCP image content 返回，CLI 模式
 也能「看」设计稿；超过 `maxEdge`（默认 1600）按比例缩放，编码超过 4 MB 继续降档，

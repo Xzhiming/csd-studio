@@ -9,11 +9,11 @@ namespace csdstudio::app::agent {
 // One session directory as the retention rules see it.
 //
 // `hasTranscript` separates the two kinds of session directory that share the
-// same parent: a session the user actually talked to (transcript.jsonl exists,
-// so the history picker and the usage panel report on it) and a directory that
-// only ever received an audit trail. The second kind is invisible in the UI and
-// safe to drop; the first is the user's history and is never deleted behind
-// their back.
+// same parent: a session the user actually talked to (transcript.jsonl or a
+// saved built-in conversation.json exists, so the history picker and the usage
+// panel report on it) and a directory that only ever received an audit trail.
+// The second kind is invisible in the UI and safe to drop; the first is the
+// user's history and is never deleted behind their back.
 struct SessionRecord {
     QString sessionDir;
     bool hasTranscript = false;

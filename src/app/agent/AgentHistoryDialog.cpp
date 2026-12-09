@@ -206,7 +206,7 @@ private:
             QString reason;
             entry.canContinue =
                 metaFound && AgentTranscriptStore::canResumeSession(
-                                 meta, projectRoot_, toolFingerprint_, &reason);
+                                 meta, projectRoot_, toolFingerprint_, &reason, dir);
             if (!metaFound) reason = QStringLiteral("没有会话元数据");
             entry.reason = reason;
             entry.currentSession =

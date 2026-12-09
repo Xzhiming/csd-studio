@@ -2296,7 +2296,7 @@ void AgentSessionDialog::openHistoryPicker() {
     QString reason;
     const bool canContinue =
         metaFound && AgentTranscriptStore::canResumeSession(
-                         meta, projectRoot, fingerprint, &reason);
+                         meta, projectRoot, fingerprint, &reason, sessionDir);
     if (!canContinue) {
         if (!replayMode_) {
             appendLog(QStringLiteral("[%1] 该会话不能继续（%2），进入只读回看。")
@@ -2315,10 +2315,14 @@ void AgentSessionDialog::openHistoryPicker() {
     box.setIcon(QMessageBox::Question);
     box.setText(QStringLiteral("继续该会话的上下文？"));
     const QString model = meta.value(QStringLiteral("model")).toString();
-    QString details = QStringLiteral("下一轮将通过 --resume 接续 %1 的对话。")
-                          .arg(meta.value(QStringLiteral("cliSessionId"))
-                                   .toString()
-                                   .left(8));
+    QString details =
+        meta.value(QStringLiteral("runMode")).toString() == QLatin1String("builtin")
+            ? QStringLiteral("下一轮将接续这 %1 条内置对话。")
+                  .arg(AgentTranscriptStore::readEntries(sessionDir).size())
+            : QStringLiteral("下一轮将通过 --resume 接续 %1 的对话。")
+                  .arg(meta.value(QStringLiteral("cliSessionId"))
+                           .toString()
+                           .left(8));
     if (!model.isEmpty()) details += QStringLiteral("\n本次模型：%1").arg(model);
     details += QStringLiteral("\n当前输入框内容会保留；当前会话记录已保存在磁盘。");
     box.setInformativeText(details);
@@ -2349,7 +2353,8 @@ void AgentSessionDialog::continueSession(const QString& sessionDir) {
     QString reason;
     if (!metaFound ||
         !AgentTranscriptStore::canResumeSession(
-            meta, projectRoot, toolSurfaceFingerprint(selectedProfile()), &reason)) {
+            meta, projectRoot, toolSurfaceFingerprint(selectedProfile()), &reason,
+            sessionDir)) {
         appendLog(QStringLiteral("[%1] 该会话不能继续（%2），已转为只读回看。")
                       .arg(timestamp(),
                            metaFound ? reason : QStringLiteral("没有会话元数据")));
@@ -2362,16 +2367,42 @@ void AgentSessionDialog::continueSession(const QString& sessionDir) {
         return;
     }
 
+    // A saved conversation can only be continued by the runtime that produced
+    // it: the built-in agent keeps its own Messages API history in
+    // conversation.json, the CLI needs --resume. Load the payload before
+    // touching the panel, so a broken file falls back to a replay instead of
+    // leaving a half-switched session.
+    const bool builtinResume =
+        meta.value(QStringLiteral("runMode")).toString() == QLatin1String("builtin");
+    if (builtinResume) {
+        QJsonArray restored;
+        QString restoreError;
+        if (!AgentTranscriptStore::loadBuiltinConversation(sessionDir, &restored) ||
+            !builtin_ || !builtin_->restoreConversation(restored, &restoreError)) {
+            appendLog(QStringLiteral("[%1] 该会话的内置对话记录无法读取（%2），已转为只读回看。")
+                          .arg(timestamp(),
+                               restoreError.isEmpty() ? QStringLiteral("文件缺失或损坏")
+                                                      : restoreError));
+            replaySession(sessionDir);
+            return;
+        }
+    }
     if (replayMode_) exitReplay();
-    // A CLI conversation can only be resumed by the CLI runtime; switch the
-    // header so the next send does not silently start a fresh built-in chat.
-    const int cliIndex = runModeCombo_ ? runModeCombo_->findData(QStringLiteral("cli")) : -1;
-    if (cliIndex >= 0 && runModeCombo_->currentIndex() != cliIndex) {
-        runModeCombo_->setCurrentIndex(cliIndex);
+    // Switch the header to the matching runtime so the next send does not
+    // silently start a fresh conversation in the other one.
+    const int modeIndex =
+        runModeCombo_
+            ? runModeCombo_->findData(builtinResume ? QStringLiteral("builtin")
+                                                    : QStringLiteral("cli"))
+            : -1;
+    if (modeIndex >= 0 && runModeCombo_->currentIndex() != modeIndex) {
+        runModeCombo_->setCurrentIndex(modeIndex);
     }
 
     const QString cliSessionId =
-        meta.value(QStringLiteral("cliSessionId")).toString().trimmed();
+        builtinResume
+            ? QString()
+            : meta.value(QStringLiteral("cliSessionId")).toString().trimmed();
     cliResumeSessionId_ = cliSessionId;
     cliSessionToolFingerprint_ =
         meta.value(QStringLiteral("toolFingerprint")).toString();
@@ -2384,7 +2415,11 @@ void AgentSessionDialog::continueSession(const QString& sessionDir) {
     lastPromptImages_.clear();
     reviewTurnId_.clear();
     reviewUndone_ = false;
-    applyRestoredUsage(meta.value(QStringLiteral("usage")).toObject());
+    const QJsonObject restoredUsage = meta.value(QStringLiteral("usage")).toObject();
+    applyRestoredUsage(restoredUsage);
+    // The built-in runtime reports cumulative totals from its own counters, so
+    // it needs the saved values as a starting point.
+    if (builtinResume) seedBuiltinUsage(restoredUsage);
 
     // Replace whatever the panel was showing (the live session or another
     // replay) instead of appending one conversation after another.
@@ -2392,10 +2427,15 @@ void AgentSessionDialog::continueSession(const QString& sessionDir) {
     const int shown = conversationView_->replayEntries(
         entries, QStringLiteral("会话保存时该调用尚未结束"));
     conversationView_->addSystemLine(
-        QStringLiteral("继续会话 · %1 · %2 条 · 下一轮将带 --resume 继续（session %3）")
-            .arg(QFileInfo(sessionDir).fileName())
-            .arg(shown)
-            .arg(cliSessionId.left(8)));
+        builtinResume
+            ? QStringLiteral("继续会话 · %1 · %2 条 · 下一轮将延续内置对话")
+                  .arg(QFileInfo(sessionDir).fileName())
+                  .arg(shown)
+            : QStringLiteral(
+                  "继续会话 · %1 · %2 条 · 下一轮将带 --resume 继续（session %3）")
+                  .arg(QFileInfo(sessionDir).fileName())
+                  .arg(shown)
+                  .arg(cliSessionId.left(8)));
 
     // The live bridge has no Review for this turn; show the saved snapshot until
     // the next turn replaces it.
@@ -2403,10 +2443,14 @@ void AgentSessionDialog::continueSession(const QString& sessionDir) {
         sessionDir, QStringLiteral("历史快照，不可撤销；新一轮结束后更新。"));
     if (tabs_) tabs_->setCurrentWidget(conversationView_);
     updateCliModelLabel();
-    appendLog(QStringLiteral("[%1] 继续历史会话 %2（%3 条），下一轮 --resume %4。")
-                  .arg(timestamp(), QFileInfo(sessionDir).fileName())
-                  .arg(shown)
-                  .arg(cliSessionId.left(8)));
+    appendLog(builtinResume
+                  ? QStringLiteral("[%1] 继续历史会话 %2（%3 条），下一轮延续内置对话。")
+                        .arg(timestamp(), QFileInfo(sessionDir).fileName())
+                        .arg(shown)
+                  : QStringLiteral("[%1] 继续历史会话 %2（%3 条），下一轮 --resume %4。")
+                        .arg(timestamp(), QFileInfo(sessionDir).fileName())
+                        .arg(shown)
+                        .arg(cliSessionId.left(8)));
     updateUi();
 }
 
@@ -2675,6 +2719,20 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
             cliSessionToolFingerprint_.clear();
             launcher_->setResumeSessionId(QString());
         }
+    } else if (ok && builtin_ && bridge_) {
+        // The built-in runtime owns the Messages API history, so store it next
+        // to the transcript to make the next app start continue this
+        // conversation. Only a clean turn gets saved: after a failure history_
+        // still holds the last good conversation, and writing it would offer a
+        // resumable session whose transcript ends in a dangling turn.
+        const QString dir = bridge_->auditSessionDir();
+        QString saveError;
+        if (!dir.isEmpty() &&
+            !AgentTranscriptStore::saveBuiltinConversation(
+                dir, builtin_->conversation(), &saveError)) {
+            appendLog(QStringLiteral("[%1] 内置对话保存失败：%2")
+                          .arg(timestamp(), saveError));
+        }
     }
     // Persist what the next app start needs to continue this conversation:
     // the CLI session id, model and project. Also written after a failed turn
@@ -2857,6 +2915,20 @@ QJsonObject AgentSessionDialog::usageMeta() const {
     return usage;
 }
 
+void AgentSessionDialog::seedBuiltinUsage(const QJsonObject& usage) {
+    if (!builtin_ || usage.isEmpty()) return;
+    BuiltinAgent::AgentUsage seed;
+    seed.inputTokens = usage.value(QStringLiteral("inputTokens")).toInteger();
+    seed.outputTokens = usage.value(QStringLiteral("outputTokens")).toInteger();
+    seed.cacheReadTokens =
+        usage.value(QStringLiteral("cacheReadTokens")).toInteger();
+    seed.cacheWriteTokens =
+        usage.value(QStringLiteral("cacheWriteTokens")).toInteger();
+    builtin_->seedSessionUsage(seed,
+                               usage.value(QStringLiteral("costUsd")).toDouble(),
+                               usage.value(QStringLiteral("priced")).toBool());
+}
+
 void AgentSessionDialog::applyRestoredUsage(const QJsonObject& usage) {
     resetCliUsage();
     if (usage.isEmpty()) return;
@@ -3018,26 +3090,63 @@ void AgentSessionDialog::restorePreviousConversation() {
         bridge_->host() ? bridge_->host()->projectRoot() : QString();
     const QString sessionPrefix = detail::projectTag(root) + QLatin1Char('-');
     const AgentTranscriptStore::ResumableConversation saved =
-        AgentTranscriptStore::resumableCliConversation(bridge_->auditDirectory(),
-                                                       root, 10, sessionPrefix);
+        AgentTranscriptStore::resumableConversation(bridge_->auditDirectory(),
+                                                    root, 10, sessionPrefix);
     if (saved.sessionDir.isEmpty()) return;
 
     const QJsonArray entries = AgentTranscriptStore::readEntries(saved.sessionDir);
     if (entries.isEmpty()) return;
 
-    // A CLI conversation can only be resumed while the tool definitions stay the
+    // A conversation can only be resumed while the tool definitions stay the
     // same: otherwise Claude Code adds/removes tools mid-conversation (an API
     // beta the proxy does not implement), and the model sees names without
-    // definitions. Replay a stale conversation for context, but start a new CLI
-    // session on the next send.
-    const bool resumable =
+    // definitions. Replay a stale conversation for context, but start a new one
+    // on the next send. The runtime that produced the conversation is the only
+    // one that can continue it.
+    const bool builtinResume = saved.runMode == QLatin1String("builtin");
+    bool resumable =
         !saved.toolFingerprint.isEmpty() &&
         saved.toolFingerprint == toolSurfaceFingerprint(selectedProfile());
+    // Why the conversation is only replayed, quoted by the notice below; a
+    // built-in payload that cannot be read is not a tool-surface change.
+    QString notResumableReason = QStringLiteral("权限档位或工具集已变化");
     restoredSessionDir_ = saved.sessionDir;
     bool metaFound = false;
     const QJsonObject meta =
         AgentTranscriptStore::loadSessionMeta(saved.sessionDir, &metaFound);
-    if (resumable) {
+    if (resumable && builtinResume) {
+        QJsonArray restored;
+        QString restoreError;
+        if (!builtin_ ||
+            !AgentTranscriptStore::loadBuiltinConversation(saved.sessionDir,
+                                                           &restored) ||
+            !builtin_->restoreConversation(restored, &restoreError)) {
+            appendLog(QStringLiteral("[%1] 内置对话记录无法读取（%2），"
+                                     "下一轮将开始新的对话。")
+                          .arg(timestamp(),
+                               restoreError.isEmpty()
+                                   ? QStringLiteral("文件缺失或损坏")
+                                   : restoreError));
+            resumable = false;
+            notResumableReason = QStringLiteral("内置对话记录无法读取");
+        } else {
+            const int index = runModeCombo_
+                                  ? runModeCombo_->findData(QStringLiteral("builtin"))
+                                  : -1;
+            if (index >= 0 && runModeCombo_->currentIndex() != index) {
+                runModeCombo_->setCurrentIndex(index);
+            }
+            cliResumeSessionId_.clear();
+            launcher_->setResumeSessionId(QString());
+            // Token/cost totals belong to that conversation, so keep showing
+            // them until the next turn adds to them.
+            const QJsonObject restoredUsage =
+                metaFound ? meta.value(QStringLiteral("usage")).toObject()
+                          : QJsonObject();
+            applyRestoredUsage(restoredUsage);
+            seedBuiltinUsage(restoredUsage);
+        }
+    } else if (resumable) {
         // Point the next launch at the stored CLI conversation and show its
         // transcript as the live one; the first new turn appends to that view and
         // snapshots it into the new audit session directory.
@@ -3055,7 +3164,16 @@ void AgentSessionDialog::restorePreviousConversation() {
         QStringLiteral("历史快照，不可撤销；新一轮结束后更新。"));
     const int shown = conversationView_->replayEntries(
         entries, QStringLiteral("上次保存时该调用尚未结束"));
-    if (resumable) {
+    if (resumable && builtinResume) {
+        conversationView_->addSystemLine(
+            QStringLiteral("已恢复上次会话 · %1 · %2 条 · 下一轮将延续内置对话")
+                .arg(QFileInfo(saved.sessionDir).fileName())
+                .arg(shown));
+        appendLog(QStringLiteral("[%1] 已恢复上次内置会话 %2（%3 条），"
+                                 "下一轮将延续该对话。")
+                      .arg(timestamp(), QFileInfo(saved.sessionDir).fileName())
+                      .arg(shown));
+    } else if (resumable) {
         conversationView_->addSystemLine(
             QStringLiteral("已恢复上次会话 · %1 · %2 条 · 下一轮将继续此对话（session %3）")
                 .arg(QFileInfo(saved.sessionDir).fileName())
@@ -3067,13 +3185,13 @@ void AgentSessionDialog::restorePreviousConversation() {
                       .arg(shown));
     } else {
         conversationView_->addSystemLine(
-            QStringLiteral("已恢复上次会话记录 · %1 · %2 条 · "
-                           "权限档位或工具集已变化，下一轮将开始新的 CLI 会话")
+            QStringLiteral("已恢复上次会话记录 · %1 · %2 条 · %3，"
+                           "下一轮将开始新的会话")
                 .arg(QFileInfo(saved.sessionDir).fileName())
-                .arg(shown));
-        appendLog(QStringLiteral("[%1] 上次会话的工具集与当前档位不一致，"
-                                 "不自动 --resume；下一轮新建 CLI 会话。")
-                      .arg(timestamp()));
+                .arg(shown)
+                .arg(notResumableReason));
+        appendLog(QStringLiteral("[%1] 上次会话未自动继续（%2）；下一轮新建会话。")
+                      .arg(timestamp(), notResumableReason));
     }
     updateCliModelLabel();
 }
@@ -3111,11 +3229,13 @@ void AgentSessionDialog::persistConversationMeta() {
     // (failed / canceled turn, profile switch, or explicit end).
     meta.insert(QStringLiteral("cliSessionId"),
                 builtin ? QString() : cliResumeSessionId_);
-    // Fingerprint of the tool definitions the CLI conversation was created with.
-    // A missing/different value means --resume would change the tool surface
-    // mid-conversation, which the proxy-backed model cannot consume.
+    // Fingerprint of the tool definitions the conversation was created with. A
+    // missing/different value means resuming would change the tool surface
+    // mid-conversation, which the proxy-backed model cannot consume. The
+    // built-in runtime always uses the current surface, so it records that one.
     meta.insert(QStringLiteral("toolFingerprint"),
-                builtin ? QString() : cliSessionToolFingerprint_);
+                builtin ? toolSurfaceFingerprint(selectedProfile())
+                        : cliSessionToolFingerprint_);
     const QString model =
         builtin ? selectedBuiltinModel()
                 : (cliReportedModel_.isEmpty() ? selectedCliModel()
@@ -3133,8 +3253,11 @@ void AgentSessionDialog::persistConversationMeta() {
 void AgentSessionDialog::forgetResumableConversation() {
     // Clear the resume ids but keep the metadata file: it also carries the
     // user-visible history title, and an empty CLI id is already enough to stop
-    // auto-resume (resumableCliConversation() treats it as a hard stop).
+    // auto-resume (resumableConversation() treats it as a hard stop). The
+    // built-in runtime has no id to clear, so its payload is removed instead;
+    // the transcript stays for read-only replay.
     auto forget = [](const QString& dir) {
+        QFile::remove(AgentTranscriptStore::builtinConversationPath(dir));
         bool found = false;
         QJsonObject meta = AgentTranscriptStore::loadSessionMeta(dir, &found);
         if (!found) return;

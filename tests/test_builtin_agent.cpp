@@ -626,6 +626,54 @@ void testConversationHistoryAndUsage() {
     assert(messageText(messages.at(0).toObject()) == QStringLiteral("fresh"));
 }
 
+void testConversationRestore() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+
+    QJsonArray saved;
+    saved.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                             {QStringLiteral("content"), QStringLiteral("first")}});
+    saved.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")},
+                             {QStringLiteral("content"), QStringLiteral("answer")}});
+    QString error;
+    assert(agent.restoreConversation(saved, &error));
+    assert(agent.conversation().size() == 2);
+
+    // The next turn continues the restored history instead of starting over.
+    assert(agent.start(QStringLiteral("turn_r1"), Profile::Read,
+                       QStringLiteral("second"), &error));
+    const QJsonArray messages =
+        transport.bodies.last().value(QStringLiteral("messages")).toArray();
+    assert(messages.size() == 3);
+    assert(messageText(messages.at(0).toObject()) == QStringLiteral("first"));
+    assert(messageText(messages.at(2).toObject()) == QStringLiteral("second"));
+    agent.cancel();
+
+    // Malformed histories are refused instead of being sent to the API, and a
+    // rejected restore leaves the current conversation untouched.
+    QJsonArray badRole;
+    badRole.append(QJsonObject{
+        {QStringLiteral("role"), QStringLiteral("system")},
+        {QStringLiteral("content"), QStringLiteral("x")}});
+    assert(!agent.restoreConversation(badRole, &error));
+    QJsonArray badContent;
+    badContent.append(QJsonObject{
+        {QStringLiteral("role"), QStringLiteral("user")},
+        {QStringLiteral("content"), 5}});
+    assert(!agent.restoreConversation(badContent, &error));
+    assert(agent.conversation().size() == 2);
+
+    // Restored session totals seed the counters instead of restarting at zero.
+    BuiltinAgent::AgentUsage seed;
+    seed.inputTokens = 100;
+    seed.outputTokens = 20;
+    agent.seedSessionUsage(seed, 0.5, true);
+    assert(agent.sessionUsage().inputTokens == 100);
+    assert(agent.sessionUsage().outputTokens == 20);
+}
+
 void testContextTrimming() {
     FakeTransport transport;
     BuiltinAgent agent;
@@ -1309,6 +1357,7 @@ int main(int argc, char** argv) {
     testToolLoopLimit();
     testCancel();
     testConversationHistoryAndUsage();
+    testConversationRestore();
     testContextTrimming();
     testCostEstimate();
     testOldTurnScreenshotsPruned();

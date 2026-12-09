@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 
 namespace csdstudio::app::agent::AgentTranscriptStore {
@@ -221,7 +222,10 @@ QVector<SessionRecord> sessionRecords(const QString& auditDirectory,
         const QString dir = sessions.filePath(name);
         SessionRecord record;
         record.sessionDir = dir;
-        record.hasTranscript = QFile::exists(transcriptPath(dir));
+        // A saved built-in conversation is just as much a user conversation as
+        // a transcript: automatic cleanup must never delete either.
+        record.hasTranscript = QFile::exists(transcriptPath(dir)) ||
+                               QFile::exists(builtinConversationPath(dir));
         record.protectedSession =
             protectedPaths.contains(QFileInfo(dir).canonicalFilePath());
         record.bytes = computeSizes ? directorySize(dir) : 0;
@@ -269,10 +273,10 @@ void removeSessionMeta(const QString& sessionDir) {
     QFile::remove(metaPath(sessionDir));
 }
 
-ResumableConversation resumableCliConversation(const QString& auditDirectory,
-                                               const QString& projectRoot,
-                                               int maxSessions,
-                                               const QString& namePrefix) {
+ResumableConversation resumableConversation(const QString& auditDirectory,
+                                            const QString& projectRoot,
+                                            int maxSessions,
+                                            const QString& namePrefix) {
     const QStringList dirs =
         transcriptSessionDirs(auditDirectory, maxSessions, namePrefix);
     for (const QString& dir : dirs) {
@@ -285,26 +289,79 @@ ResumableConversation resumableCliConversation(const QString& auditDirectory,
         // Newest known conversation of this project. If it cannot be continued,
         // do not fall back to an older one: that would silently resurrect a
         // conversation the user already left.
-        if (meta.value(QStringLiteral("runMode")).toString() !=
-            QLatin1String("cli")) {
-            return ResumableConversation();
-        }
+        const QString runMode = meta.value(QStringLiteral("runMode")).toString();
         ResumableConversation out;
-        out.cliSessionId =
-            meta.value(QStringLiteral("cliSessionId")).toString().trimmed();
-        if (out.cliSessionId.isEmpty()) return ResumableConversation();
         out.sessionDir = dir;
+        out.runMode = runMode;
         out.model = meta.value(QStringLiteral("model")).toString();
         out.updatedAt = meta.value(QStringLiteral("updatedAt")).toString();
         out.toolFingerprint =
             meta.value(QStringLiteral("toolFingerprint")).toString();
-        return out;
+        if (runMode == QLatin1String("cli")) {
+            out.cliSessionId =
+                meta.value(QStringLiteral("cliSessionId")).toString().trimmed();
+            if (out.cliSessionId.isEmpty()) return ResumableConversation();
+            return out;
+        }
+        if (runMode == QLatin1String("builtin") &&
+            QFileInfo(builtinConversationPath(dir)).isFile()) {
+            return out;
+        }
+        return ResumableConversation();
     }
     return ResumableConversation();
 }
 
+QString builtinConversationPath(const QString& sessionDir) {
+    return QDir(sessionDir).filePath(QStringLiteral("conversation.json"));
+}
+
+bool saveBuiltinConversation(const QString& sessionDir,
+                             const QJsonArray& messages, QString* errorOut) {
+    const auto fail = [errorOut](const QString& why) {
+        if (errorOut) *errorOut = why;
+        return false;
+    };
+    if (sessionDir.isEmpty()) return fail(QStringLiteral("没有会话目录"));
+    QDir dir(sessionDir);
+    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
+        return fail(QStringLiteral("无法创建会话目录"));
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("messages"), messages);
+    QSaveFile file(builtinConversationPath(sessionDir));
+    if (!file.open(QIODevice::WriteOnly)) return fail(file.errorString());
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return fail(file.errorString());
+    }
+    if (!file.commit()) return fail(file.errorString());
+    if (errorOut) errorOut->clear();
+    return true;
+}
+
+bool loadBuiltinConversation(const QString& sessionDir, QJsonArray* messages) {
+    if (messages) *messages = QJsonArray();
+    if (sessionDir.isEmpty()) return false;
+    QFile file(builtinConversationPath(sessionDir));
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    QJsonParseError parseError{};
+    const QJsonDocument document =
+        QJsonDocument::fromJson(file.readAll(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        return false;
+    }
+    const QJsonValue saved = document.object().value(QStringLiteral("messages"));
+    if (!saved.isArray() || saved.toArray().isEmpty()) return false;
+    if (messages) *messages = saved.toArray();
+    return true;
+}
+
 bool canResumeSession(const QJsonObject& meta, const QString& projectRoot,
-                      const QString& toolFingerprint, QString* reason) {
+                      const QString& toolFingerprint, QString* reason,
+                      const QString& sessionDir) {
     const auto fail = [reason](const QString& why) {
         if (reason) *reason = why;
         return false;
@@ -313,12 +370,21 @@ bool canResumeSession(const QJsonObject& meta, const QString& projectRoot,
     if (meta.value(QStringLiteral("projectRoot")).toString() != projectRoot) {
         return fail(QStringLiteral("属于其他工程"));
     }
-    if (meta.value(QStringLiteral("runMode")).toString() !=
-        QLatin1String("cli")) {
-        return fail(QStringLiteral("不是 CLI 会话"));
-    }
-    if (meta.value(QStringLiteral("cliSessionId")).toString().trimmed().isEmpty()) {
-        return fail(QStringLiteral("会话已结束或未成功保存"));
+    const QString runMode = meta.value(QStringLiteral("runMode")).toString();
+    if (runMode == QLatin1String("cli")) {
+        if (meta.value(QStringLiteral("cliSessionId"))
+                .toString()
+                .trimmed()
+                .isEmpty()) {
+            return fail(QStringLiteral("会话已结束或未成功保存"));
+        }
+    } else if (runMode == QLatin1String("builtin")) {
+        if (sessionDir.isEmpty() ||
+            !QFileInfo(builtinConversationPath(sessionDir)).isFile()) {
+            return fail(QStringLiteral("内置会话记录缺失"));
+        }
+    } else {
+        return fail(QStringLiteral("不是可继续的会话"));
     }
     const QString storedFingerprint =
         meta.value(QStringLiteral("toolFingerprint")).toString();

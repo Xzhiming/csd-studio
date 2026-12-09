@@ -95,30 +95,47 @@ void removeSessionMeta(const QString& sessionDir);
 
 struct ResumableConversation {
     QString sessionDir;
+    // "cli" or "builtin": which runtime produced the saved conversation, so the
+    // caller restores it through the matching one.
+    QString runMode;
     QString cliSessionId;
     QString model;
     QString updatedAt;
-    // Hash of the tool definitions the CLI conversation was created with. The
+    // Hash of the tool definitions the conversation was created with. The
     // caller resumes only when it still matches the current tool surface.
     QString toolFingerprint;
 };
 // Newest session for `projectRoot` that can be continued: it must have a
-// session-meta.json, be a CLI conversation, and carry a non-empty CLI session
-// id. Sessions of other projects and meta-less older sessions are skipped; the
-// newest *known* conversation of this project decides, so an empty id (crashed
-// or explicitly ended) stops the search instead of resurrecting an older one.
-ResumableConversation resumableCliConversation(const QString& auditDirectory,
-                                               const QString& projectRoot,
-                                               int maxSessions = 10,
-                                               const QString& namePrefix = QString());
+// session-meta.json, be a CLI or built-in conversation, and still carry its
+// resumable payload (CLI session id / conversation.json). Sessions of other
+// projects and meta-less older sessions are skipped; the newest *known*
+// conversation of this project decides, so an ended or crashed one stops the
+// search instead of resurrecting an older one.
+ResumableConversation resumableConversation(const QString& auditDirectory,
+                                            const QString& projectRoot,
+                                            int maxSessions = 10,
+                                            const QString& namePrefix = QString());
+
+// The built-in runtime persists the exact Messages API conversation so a restart
+// can continue it; it lives next to the transcript it belongs to.
+QString builtinConversationPath(const QString& sessionDir);
+// Atomic replace: a crash while writing must not leave a half-written history
+// that the next start would send to the API.
+bool saveBuiltinConversation(const QString& sessionDir,
+                             const QJsonArray& messages,
+                             QString* errorOut = nullptr);
+bool loadBuiltinConversation(const QString& sessionDir, QJsonArray* messages);
 
 // Whether one saved session can be resumed into the current editor state:
-// CLI runtime, non-empty CLI session id, same project, and the same tool
-// surface. `reason` (when given) explains the first failing condition so the
-// history picker can offer a read-only replay instead of silently failing.
+// same project, same tool surface, and a payload that still exists (CLI session
+// id, or conversation.json for the built-in runtime). `sessionDir` is required
+// for built-in sessions. `reason` (when given) explains the first failing
+// condition so the history picker can offer read-only replay instead of
+// silently failing.
 bool canResumeSession(const QJsonObject& meta, const QString& projectRoot,
                       const QString& toolFingerprint,
-                      QString* reason = nullptr);
+                      QString* reason = nullptr,
+                      const QString& sessionDir = QString());
 
 } // namespace AgentTranscriptStore
 

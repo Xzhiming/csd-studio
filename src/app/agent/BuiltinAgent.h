@@ -182,12 +182,24 @@ public:
     const QString& model() const { return model_; }
     bool isRunning() const { return running_; }
     const AgentUsage& sessionUsage() const { return sessionUsage_; }
+    // Continues the session totals across a restart: the next turn reports
+    // accumulate from these values instead of starting at zero.
+    void seedSessionUsage(const AgentUsage& usage, double costUsd, bool priced);
     qint64 estimatedContextTokens() const;
 
     // Starts a fresh conversation. The next start() sends only its own prompt;
     // session token/cost totals reset too. Called when the user restarts the
     // session; start() itself intentionally continues the previous history.
     void resetConversation();
+
+    // The conversation the next start() will continue: only cleanly finished
+    // turns, so a failed turn never ends up in the saved copy.
+    QJsonArray conversation() const { return history_; }
+    // Replaces the conversation with one loaded from disk. Malformed entries are
+    // rejected instead of being sent to the API on the next turn; usage totals
+    // are left alone so the caller can restore them from the session meta.
+    bool restoreConversation(const QJsonArray& messages,
+                             QString* errorOut = nullptr);
 
     // Returns false with `errorOut` set when the run cannot start at all (no key,
     // empty turn id, already running). Runtime failures are reported through

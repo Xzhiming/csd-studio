@@ -504,22 +504,37 @@ int main(int argc, char* argv[]) {
     check(!AgentTranscriptStore::canResumeSession(
               builtinRunMeta, QStringLiteral("/proj/a"), QStringLiteral("fp-abc123"),
               &reason) &&
-              reason == QStringLiteral("不是 CLI 会话"),
-          "built-in session blocks CLI resume");
+              reason == QStringLiteral("内置会话记录缺失"),
+          "built-in session without a saved conversation cannot resume");
+    QJsonArray savedConversation;
+    savedConversation.append(
+        QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                    {QStringLiteral("content"), QStringLiteral("查一下背景图")}});
+    check(AgentTranscriptStore::saveBuiltinConversation(cliSession, savedConversation),
+          "built-in conversation is written");
+    QJsonArray loadedConversation;
+    check(AgentTranscriptStore::loadBuiltinConversation(cliSession, &loadedConversation) &&
+              loadedConversation.size() == 1,
+          "built-in conversation round-trips");
+    check(AgentTranscriptStore::canResumeSession(
+              builtinRunMeta, QStringLiteral("/proj/a"), QStringLiteral("fp-abc123"),
+              &reason, cliSession),
+          "built-in session with a saved conversation can resume");
 
     AgentTranscriptStore::ResumableConversation resumable =
-        AgentTranscriptStore::resumableCliConversation(auditRoot, QStringLiteral("/proj/a"), 10);
+        AgentTranscriptStore::resumableConversation(auditRoot, QStringLiteral("/proj/a"), 10);
     check(resumable.sessionDir == cliSession &&
-              resumable.cliSessionId == QStringLiteral("cli-123"),
+              resumable.cliSessionId == QStringLiteral("cli-123") &&
+              resumable.runMode == QStringLiteral("cli"),
           "newest CLI conversation of the project is resumable");
     check(!resumable.model.isEmpty(), "resumable entry carries the model");
     check(resumable.toolFingerprint == QStringLiteral("fp-abc123"),
           "resumable entry carries the tool fingerprint");
-    check(AgentTranscriptStore::resumableCliConversation(
+    check(AgentTranscriptStore::resumableConversation(
               auditRoot, QStringLiteral("/proj/a"), 10, QStringLiteral("p-"))
               .sessionDir == cliSession,
           "resume scan honours the project prefix");
-    check(AgentTranscriptStore::resumableCliConversation(
+    check(AgentTranscriptStore::resumableConversation(
               auditRoot, QStringLiteral("/proj/b"), 10)
               .sessionDir.isEmpty(),
           "another project's conversation is not resumed");
@@ -533,10 +548,37 @@ int main(int argc, char* argv[]) {
     builtinMeta.insert(QStringLiteral("runMode"), QStringLiteral("builtin"));
     builtinMeta.insert(QStringLiteral("projectRoot"), QStringLiteral("/proj/a"));
     AgentTranscriptStore::saveSessionMeta(builtinSession, builtinMeta);
-    check(AgentTranscriptStore::resumableCliConversation(
+    check(AgentTranscriptStore::resumableConversation(
               auditRoot, QStringLiteral("/proj/a"), 10)
               .sessionDir.isEmpty(),
-          "newest built-in conversation stops the search");
+          "newest built-in conversation without a payload stops the search");
+
+    // Once the built-in runtime saves its Messages API history, the same scan
+    // must offer it — and report which runtime has to restore it.
+    check(AgentTranscriptStore::saveBuiltinConversation(builtinSession,
+                                                        savedConversation),
+          "newest built-in conversation is written");
+    const AgentTranscriptStore::ResumableConversation builtinResumable =
+        AgentTranscriptStore::resumableConversation(auditRoot,
+                                                    QStringLiteral("/proj/a"), 10);
+    check(builtinResumable.sessionDir == builtinSession &&
+              builtinResumable.runMode == QStringLiteral("builtin") &&
+              builtinResumable.cliSessionId.isEmpty(),
+          "saved built-in conversation is resumable on its own runtime");
+
+    // A saved conversation counts as user history even if its transcript is
+    // missing, so automatic cleanup must not treat the directory as audit-only.
+    const QVector<SessionRecord> records =
+        AgentTranscriptStore::sessionRecords(auditRoot, QStringLiteral("p-"),
+                                             QStringList(), false);
+    bool builtinCountsAsHistory = false;
+    for (const SessionRecord& record : records) {
+        if (record.sessionDir == builtinSession) {
+            builtinCountsAsHistory = record.hasTranscript;
+        }
+    }
+    check(builtinCountsAsHistory,
+          "a saved conversation is never pruned as an audit-only directory");
 
     // Removing the metadata (explicit end / restart) makes it ineligible.
     AgentTranscriptStore::removeSessionMeta(cliSession);

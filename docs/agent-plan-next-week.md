@@ -450,3 +450,15 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   不切图），manifest 升到 revision 8。新增 `packaging/agent/skills/check_sync.py`：
   按规则表比对上游 Skill，并校验每个 Skill 的 sha256 与 frontmatter/manifest revision；
   注册为 CTest `agent_skill_sync`，没有 `~/.claude/skills` 时只跳过上游比对、仍校验 manifest。
+- 12-09 续六十七（内置 Agent 跨重启继续对话）：此前只有 CLI 会话能 `--resume`，
+  内置运行时的 Messages API 历史从未落盘，重启后从零开始。回合成功结束时把
+  `BuiltinAgent` 的 `history_` 以 `conversation.json`（`QSaveFile` 原子写）存进会话
+  目录；`BuiltinAgent::restoreConversation()` 校验角色与内容并把纯字符串 content
+  归一成 block 数组，坏文件拒绝加载、原对话不受影响。`canResumeSession()` 增加
+  `sessionDir` 参数并按 `runMode` 分别要求 CLI session id 或 `conversation.json`；
+  `resumableCliConversation` 改名为 `resumableConversation`，本项目最新的会话决定
+  能否续接，内置会话不再只是「阻断回落」的占位。面板的「继续」与启动自动恢复都会
+  切回对应运行时；`seedSessionUsage()` 让内置会话的 token/费用从保存值继续累加，
+  「结束会话」删除 `conversation.json` 但保留 transcript 供回看。
+  `test_builtin_agent` 覆盖恢复后继续、坏条目拒绝与用量播种，
+  `test_agent_conversation_view` 覆盖内置会话的可续判定与最新会话扫描。

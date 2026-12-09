@@ -487,6 +487,48 @@ void BuiltinAgent::setPromptCachingEnabled(bool enabled) {
     promptCaching_ = enabled;
 }
 
+bool BuiltinAgent::restoreConversation(const QJsonArray& messages,
+                                       QString* errorOut) {
+    const auto fail = [errorOut](const QString& why) {
+        if (errorOut) *errorOut = why;
+        return false;
+    };
+    if (messages.isEmpty()) return fail(QStringLiteral("会话为空"));
+    // The live conversation always uses block arrays (the transport adds cache
+    // markers and prunes images through them), so a plain-string content is
+    // widened here rather than being carried around in a second shape.
+    QJsonArray normalized;
+    for (const QJsonValue& value : messages) {
+        if (!value.isObject()) return fail(QStringLiteral("会话条目不是对象"));
+        QJsonObject entry = value.toObject();
+        const QString role = entry.value(QStringLiteral("role")).toString();
+        if (role != QLatin1String("user") && role != QLatin1String("assistant")) {
+            return fail(QStringLiteral("会话条目角色无效"));
+        }
+        const QJsonValue content = entry.value(QStringLiteral("content"));
+        if (content.isString()) {
+            entry.insert(QStringLiteral("content"),
+                         QJsonArray{QJsonObject{
+                             {QStringLiteral("type"), QStringLiteral("text")},
+                             {QStringLiteral("text"), content.toString()}}});
+        } else if (!content.isArray()) {
+            return fail(QStringLiteral("会话条目内容无效"));
+        }
+        normalized.append(entry);
+    }
+    history_ = normalized;
+    messages_ = normalized;
+    if (errorOut) errorOut->clear();
+    return true;
+}
+
+void BuiltinAgent::seedSessionUsage(const AgentUsage& usage, double costUsd,
+                                    bool priced) {
+    sessionUsage_ = usage;
+    sessionCostUsd_ = costUsd < 0.0 ? 0.0 : costUsd;
+    sessionPriced_ = priced;
+}
+
 void BuiltinAgent::resetConversation() {
     history_ = QJsonArray();
     messages_ = QJsonArray();
