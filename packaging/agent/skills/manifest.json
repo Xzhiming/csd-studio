@@ -1,5 +1,5 @@
 {
-  "revision": 5,
+  "revision": 6,
   "skills": [
     {
       "name": "csd-ui-composition",
@@ -54,11 +54,12 @@
     },
     {
       "name": "csd-atlas-packing",
-      "revision": 1,
-      "sha256": "75c3ebf739c93762ea21974821c7434a064403388c5ff3521145ff1bfb515015",
+      "revision": 2,
+      "sha256": "91a6c59caad8697a3ca20aa5cc607e637f92ffc43ba2f24f6fea9626efce697e",
       "description": "Pack loose project images into a Cocos Studio .csi SpriteSheet atlas, generate the res PNG/JPG + plist, then verify frames and bind them to nodes.",
       "tools": [
         "get_resources",
+        "suggest_atlas_groups",
         "pack_atlas",
         "get_atlas_frames",
         "get_node",

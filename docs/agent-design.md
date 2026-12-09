@@ -490,6 +490,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `get_resources` | 枚举图片/字体/CSD/图集资源 | `kind?`, `dir?`, `query?`, `limit?` |
 | `read_asset_image` | 读取工程内图片，或本轮暂存的设计图附件（PNG/JPEG，按 `maxEdge` 缩放） | `path`, `maxEdge?` |
 | `get_atlas_frames` | 读取 `.plist` 图集帧信息 | `plistPath` |
+| `suggest_atlas_groups` | 分析散图，按目录 + 文件名前缀建议 `.csi` 图集分组、边长与 `pack_atlas` 参数 | `dir?`, `query?`, `maxImages?`, `maxGroups?`, `minImages?`, `padding?`, `maxSide?`, `exportType?`, `allowRotation?`, `allowTrim?`, `includePacked?` |
 | `get_timeline` | 动画片段、轨道、关键帧 | `docId`, `nodeId` |
 | `get_lint_issues` | 当前文档静态检查结果（缓存） | `docId` |
 | `run_lint` | 重新执行静态检查并刷新缓存 | `docId` |
@@ -1727,6 +1728,20 @@ P3 进度（12-09）续三十二：会话导出——面板底部新增「导出
 面板里的回放提示行；`AgentTranscriptStore::loadLatestReview` 统一读取最近一轮
 Review 快照（Review 页、导出、恢复共用）。`test_agent_session_export` 覆盖
 元数据、用量、工具状态、Review 属性差异与空会话输出。
+
+P3 进度（12-09）续三十三：图集自动建议——新增只读工具 `suggest_atlas_groups`，
+扫描 csdRoot / csbRoot 下的散图，跳过已登记在 `.csi` 的图片、`.csi` 导出的图集
+纹理，以及无 `.csi` 的 TexturePacker plist 图集纹理 / 帧，按「目录 + 文件名前缀」聚类（如 `btn_ok` / `btn_cancel` → `btn`），为每组
+估算正方形 2 的幂边长（按 70% 填充率、含 padding，超过 `maxSide` 自动拆组），
+并返回 `packArguments`（除 `images` 外可直接传给 `pack_atlas`，`images` 用同组
+字段补上，避免重复占用结果预算）。建议路径会避开已存在的 `.csi`
+（加 `-2` 等后缀），避免误改旧图集的图片列表；要重建时由调用方显式改回原路径。
+尺寸过大、同类不足或无法读取的图片进入 `skipped` 并说明原因；
+`includePacked=true` 可重新分析已有图集。
+分组与边长估算放在纯函数 `AtlasSuggestion`（可单测），工具层只负责扫描与读取
+图片头尺寸；`csd-atlas-packing` Skill 增加「先建议、再合图」步骤。
+`test_atlas_suggestion` 覆盖前缀聚类、目录回退与重名、边长上限拆组、超大图跳过、
+组数上限与空输入。
 
 ---
 

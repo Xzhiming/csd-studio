@@ -796,7 +796,7 @@ int main(int argc, char** argv) {
         assert(!names.contains(QStringLiteral("set_node_transform")));
         assert(!names.contains(QStringLiteral("delete_nodes")));
 
-        // P0 acceptance: exactly the 20 read tools, nothing that writes or
+        // P0 acceptance: exactly the 21 read tools, nothing that writes or
         // reaches the shell/filesystem.
         const QSet<QString> expected = {
             QStringLiteral("get_project_info"), QStringLiteral("get_documents"),
@@ -805,6 +805,7 @@ int main(int argc, char** argv) {
             QStringLiteral("get_selection"),    QStringLiteral("find_nodes"),
             QStringLiteral("get_resources"),    QStringLiteral("get_lint_issues"),
             QStringLiteral("get_atlas_frames"), QStringLiteral("get_timeline"),
+            QStringLiteral("suggest_atlas_groups"),
             QStringLiteral("run_lint"),         QStringLiteral("get_preview_state"),
             QStringLiteral("get_layout_bounds"), QStringLiteral("capture_viewport"),
             QStringLiteral("read_asset_image"),
@@ -1417,6 +1418,106 @@ int main(int argc, char** argv) {
         assert(resources.size() == 1);
         assert(resources.first().toObject().value(QStringLiteral("path")).toString() ==
                QStringLiteral("ui/Test.csd"));
+    }
+
+    // suggest_atlas_groups scans loose images, skips images already listed by a
+    // .csi, and returns pack_atlas-ready bundles.
+    {
+        const QString atlasDir = csdRoot + QStringLiteral("/atlascandidates");
+        assert(QDir().mkpath(atlasDir));
+        auto saveImage = [&](const QString& name, int width, int height) {
+            QImage image(width, height, QImage::Format_ARGB32);
+            image.fill(Qt::green);
+            assert(image.save(atlasDir + QLatin1Char('/') + name, "PNG"));
+        };
+        saveImage(QStringLiteral("btn_ok.png"), 64, 32);
+        saveImage(QStringLiteral("btn_cancel.png"), 64, 32);
+        saveImage(QStringLiteral("icon_home.png"), 32, 32);
+        saveImage(QStringLiteral("icon_back.png"), 32, 32);
+        saveImage(QStringLiteral("btn_old.png"), 64, 32);
+        // A TexturePacker-only atlas: its texture is output, and its frame key
+        // says old_tex.png is already packed.
+        saveImage(QStringLiteral("tex.png"), 16, 16);
+        saveImage(QStringLiteral("old_tex.png"), 16, 16);
+        writeFile(atlasDir + QStringLiteral("/tex.plist"),
+                  QByteArray(R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>frames</key><dict>
+    <key>atlascandidates/old_tex.png</key><dict>
+      <key>frame</key><string>{{0,0},{16,16}}</string>
+      <key>offset</key><string>{0,0}</string>
+      <key>rotated</key><false/>
+      <key>sourceColorRect</key><string>{{0,0},{16,16}}</string>
+      <key>sourceSize</key><string>{16,16}</string>
+    </dict>
+  </dict>
+  <key>metadata</key><dict>
+    <key>textureFileName</key><string>tex.png</string>
+  </dict>
+</dict></plist>)"));
+        writeFile(atlasDir + QStringLiteral("/common.csi"),
+                  QByteArray("<SpriteSheet><FilePathData Path=\""
+                             "atlascandidates/btn_old.png\"/></SpriteSheet>"));
+        // A suggestion must not silently point at an existing .csi and replace
+        // its image list; it gets a -2 suffix instead.
+        writeFile(atlasDir + QStringLiteral("/btn.csi"),
+                  QByteArray("<SpriteSheet/>"));
+
+        const QJsonObject structured =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("suggest_atlas_groups"),
+                     QJsonObject{{QStringLiteral("dir"),
+                                  QStringLiteral("atlascandidates")},
+                                 {QStringLiteral("maxSide"), 1024}})
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(structured.value(QStringLiteral("ok")).toBool());
+        const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+        const QJsonArray groups = data.value(QStringLiteral("groups")).toArray();
+        assert(groups.size() == 2);
+        assert(data.value(QStringLiteral("scannedImages")).toInt() == 6);
+        assert(data.value(QStringLiteral("consideredImages")).toInt() == 4);
+        assert(data.value(QStringLiteral("skippedCount")).toInt() == 2);
+        const QJsonArray skipped = data.value(QStringLiteral("skipped")).toArray();
+        bool sawPackedFrameSkip = false;
+        for (const QJsonValue& value : skipped) {
+            if (value.toObject().value(QStringLiteral("path")).toString() ==
+                QStringLiteral("atlascandidates/old_tex.png")) {
+                sawPackedFrameSkip = true;
+            }
+        }
+        assert(sawPackedFrameSkip);
+        bool sawButtons = false;
+        bool sawIcons = false;
+        for (const QJsonValue& value : groups) {
+            const QJsonObject group = value.toObject();
+            const QString csiPath =
+                group.value(QStringLiteral("csiPath")).toString();
+            const QJsonArray images =
+                group.value(QStringLiteral("images")).toArray();
+            for (const QJsonValue& image : images) {
+                assert(image.toString() != QStringLiteral("atlascandidates/tex.png"));
+                assert(image.toString() !=
+                       QStringLiteral("atlascandidates/old_tex.png"));
+            }
+            if (csiPath == QStringLiteral("atlascandidates/btn-2.csi")) {
+                sawButtons = true;
+                assert(images.size() == 2);
+                for (const QJsonValue& image : images) {
+                    assert(image.toString() !=
+                           QStringLiteral("atlascandidates/btn_old.png"));
+                }
+            } else if (csiPath == QStringLiteral("atlascandidates/icon.csi")) {
+                sawIcons = true;
+                assert(images.size() == 2);
+            }
+            assert(group.value(QStringLiteral("packArguments"))
+                       .toObject()
+                       .value(QStringLiteral("side"))
+                       .toInt() >= 128);
+        }
+        assert(sawButtons);
+        assert(sawIcons);
     }
 
     // A symlinked subdirectory cannot be used to enumerate outside the roots.

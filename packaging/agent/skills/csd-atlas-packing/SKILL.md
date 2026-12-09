@@ -1,7 +1,7 @@
 ---
 name: csd-atlas-packing
 description: Pack loose project images into a Cocos Studio .csi SpriteSheet atlas, generate the res PNG/JPG + plist, then verify frames and bind them to nodes.
-revision: 1
+revision: 2
 ---
 
 # 适用场景
@@ -21,28 +21,37 @@ revision: 1
 
 # 标准流程
 
-1. 收集子图：列出本轮要合的所有图片，优先使用设计稿切好的散图；同一路径只出现一次。
-2. 合图：`pack_atlas(csiPath, images, side, exportType, padding, allowRotation, allowTrim)`
+1. 先分析散图：`suggest_atlas_groups(dir?, query?, maxImages?, maxGroups?, padding?, maxSide?)`
+   返回按目录 + 文件名前缀分好的图集建议，每组带 `csiPath`、`images`、`suggestedSide`、
+   `estimatedFill` 与 `packArguments`（其中的 `images` 用本组同名字段补上）。默认跳过
+   已登记在 `.csi` 的图片、`.csi` 导出的图集纹理，以及带 frames 的 TexturePacker
+   plist 图集纹理与帧。建议只是起点：结合设计稿与用户意图调整分组，不要
+   机械照搬；单图或尺寸过大的图片会出现在 `skipped` 里。已有 `.csi` 路径会自动
+   加 `-2` 等后缀避让；确实要重建旧图集时，把 `csiPath` 改回原路径并向用户说明。
+2. 收集子图：确认建议中的 `images`，优先使用设计稿切好的散图；同一路径只出现一次。
+3. 合图：`pack_atlas(csiPath, images, side, exportType, padding, allowRotation, allowTrim)`
    - 新建 `.csi` 必须给 `images`；已有 `.csi` 省略 `images` 表示保留原图列表、只重新打包。
    - `side` 取 128..4096；接近上限仍放不下时拆成多个图集，不要盲目加大。
    - 透明小图可用 `allowTrim=true`；`padding` 缺省沿用工程设置（通常 2）。
    - 默认覆盖同名 png/plist；要保留旧输出时先与用户确认，或换 `csiPath`。
-3. 读回验证：`get_atlas_frames(plistPath)` 确认帧数量、尺寸与命名。帧名就是 `.csi` 里登记的
+4. 读回验证：`get_atlas_frames(plistPath)` 确认帧数量、尺寸与命名。帧名就是 `.csi` 里登记的
    图片相对路径（例如 `ui/icons/btn.png`），不是文件名。
-4. 绑定节点：`set_node_resource(nodeId, slot, plist="ui/common.plist", frame="ui/icons/btn.png")`，
+5. 绑定节点：`set_node_resource(nodeId, slot, plist="ui/common.plist", frame="ui/icons/btn.png")`，
    不要同时传 `path`；九宫格按钮随后用 `set_scale9`。
-5. 收尾：`run_lint` + `get_lint_issues` 确认没有缺失资源；汇报 plist/纹理路径、子图数量与边长。
+6. 收尾：`run_lint` + `get_lint_issues` 确认没有缺失资源；汇报 plist/纹理路径、子图数量与边长。
 
 # 迭代与失败预算
 
 - `NOT_FOUND`：源图路径错误或不在资源根内；回到 `get_resources` 修正后重试一次。
 - `OUT_OF_SCOPE`：`csiPath` / `images` 用了绝对路径或 `..`；改成工程内相对路径。
+- `suggest_atlas_groups` 没有结果：先用 `get_resources(kind="image")` 确认散图路径；已登记在
+  `.csi` 的图片默认跳过，需要重建旧图集时传 `includePacked=true`。
 - `CONFLICT`：输出已存在且 `overwrite=false`，或图集编辑器有未保存修改；处理后再试。
 - 打包溢出（有子图放不进）：增大 `side` 或拆图集；同一图集最多调整两次。
 
 # 工具白名单
 
-`get_resources` `pack_atlas` `get_atlas_frames` `get_node` `set_node_resource` `set_scale9` `run_lint` `get_lint_issues`
+`get_resources` `suggest_atlas_groups` `pack_atlas` `get_atlas_frames` `get_node` `set_node_resource` `set_scale9` `run_lint` `get_lint_issues`
 
 # 完成证据
 

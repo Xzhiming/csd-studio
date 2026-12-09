@@ -215,6 +215,8 @@ add_executable(CSDStudio
     src/app/atlas/AtlasBatch.cpp
     src/app/atlas/AtlasAuthoring.h
     src/app/atlas/AtlasAuthoring.cpp
+    src/app/atlas/AtlasSuggestion.h
+    src/app/atlas/AtlasSuggestion.cpp
     src/app/atlas/AtlasPreviewWidget.h
     src/app/atlas/AtlasPreviewWidget.cpp
     src/app/atlas/SpriteSheetEditorDialog.h
@@ -629,6 +631,8 @@ add_executable(test_agent_bridge
     src/app/atlas/AtlasSourceIndex.cpp
     src/app/atlas/AtlasAuthoring.h
     src/app/atlas/AtlasAuthoring.cpp
+    src/app/atlas/AtlasSuggestion.h
+    src/app/atlas/AtlasSuggestion.cpp
     src/app/atlas/AtlasExporter.cpp
     src/app/atlas/AtlasImage.cpp
     src/app/atlas/AtlasPacker.cpp
@@ -716,6 +720,15 @@ target_link_libraries(test_agent_session_export PRIVATE Qt6::Core)
 add_test(NAME test_agent_session_export COMMAND test_agent_session_export)
 set_tests_properties(test_agent_session_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_atlas_suggestion
+    tests/test_atlas_suggestion.cpp
+    src/app/atlas/AtlasSuggestion.h
+    src/app/atlas/AtlasSuggestion.cpp
+)
+target_include_directories(test_atlas_suggestion PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_atlas_suggestion PRIVATE Qt6::Core)
+add_test(NAME test_atlas_suggestion COMMAND test_atlas_suggestion)
+
 add_executable(test_output_panel
     tests/test_output_panel.cpp
     src/app/panels/OutputPanel.cpp
@@ -754,6 +767,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_env_check
     test_agent_conversation_view
     test_agent_session_export
+    test_atlas_suggestion
     test_builtin_agent
 )
 foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)

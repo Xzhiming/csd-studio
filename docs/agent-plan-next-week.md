@@ -367,3 +367,11 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   把回放提示行写进导出；`AgentTranscriptStore::loadLatestReview` 统一读取最近
   一轮 Review 快照。`test_agent_session_export` 覆盖元数据、用量、工具状态、
   Review 差异与空会话。
+- 12-09 续五十八（P3 图集自动建议）：新增只读工具 `suggest_atlas_groups`，扫描
+  工程散图，跳过已登记在 `.csi` 的图片、`.csi` 导出的图集纹理，以及带 frames 的
+  TexturePacker plist 图集纹理 / 帧，按目录 + 文件名前缀聚类，估算 2 的幂边长（70% 填充率、含 padding），超过 `maxSide` 时自动拆组，
+  并返回 `packArguments`（`images` 复用同组字段，避免结果重复）；建议路径避开已有 `.csi`
+  （加后缀），避免误改旧图集。超大/同类不足/无法读取的图片进入 `skipped`；
+  `includePacked=true` 可重新分析已有图集。分组与边长估算为纯函数
+  `AtlasSuggestion`，`test_atlas_suggestion` 覆盖前缀聚类、目录回退与重名、拆组、
+  超大图跳过、组数上限与空输入；`csd-atlas-packing` Skill 同步补充建议步骤。
