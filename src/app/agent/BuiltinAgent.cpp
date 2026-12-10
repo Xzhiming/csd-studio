@@ -1283,6 +1283,15 @@ void BuiltinAgent::trimConversation() {
     if (contextBudgetTokens_ <= 0) return;
     if (estimateMessagesTokens(messages_) <= contextBudgetTokens_) return;
 
+    // Dropping whole turns is blunt: the model loses everything earlier turns
+    // established. Summarise them first and only fall back to dropping when the
+    // digest itself is still over budget (Claude Code compacts automatically in
+    // the same situation).
+    if (turnStarts(messages_).size() > 2) {
+        compactConversation();
+        if (estimateMessagesTokens(messages_) <= contextBudgetTokens_) return;
+    }
+
     int removed = 0;
     for (;;) {
         if (estimateMessagesTokens(messages_) <= contextBudgetTokens_) break;
