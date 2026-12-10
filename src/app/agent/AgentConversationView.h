@@ -2,6 +2,7 @@
 
 #include "app/agent/AgentTypes.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QPair>
 #include <QPointer>
@@ -132,6 +133,8 @@ private:
     QString streamText_;
     bool scrollPending_ = false;
     void finishToolGroup();
+    void ensureTurnSection();
+    void closeTurnSection();
 
     PathResolver pathResolver_;
     QFrame* groupHeader_ = nullptr;
@@ -144,6 +147,12 @@ private:
     // Groups created in the current turn: expanded while it runs, collapsed once
     // the answer arrives, like Codex's process section.
     QVector<QPair<QPointer<QToolButton>, QPointer<QWidget>>> turnGroups_;
+    // One collapsible "用时 Ns" section per turn, Codex style.
+    QFrame* turnHeader_ = nullptr;
+    QToolButton* turnToggle_ = nullptr;
+    QWidget* turnBody_ = nullptr;
+    QVBoxLayout* turnBodyLayout_ = nullptr;
+    QElapsedTimer turnClock_;
     QWidget* streamBubble_ = nullptr;
 };
 

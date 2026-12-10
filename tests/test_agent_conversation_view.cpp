@@ -341,12 +341,18 @@ int main(int argc, char* argv[]) {
     check(groupHeader &&
               groupHeader->text().contains(QStringLiteral("Edited 2 nodes")),
           "the heading counts the edited nodes");
-    check(groupHeader && groupHeader->text().startsWith(QStringLiteral("▸")),
-          "the heading folds once the answer arrives");
-    if (groupHeader) {
-        groupHeader->setChecked(true);
-        check(groupHeader->text().startsWith(QStringLiteral("•")),
-              "the heading can be reopened");
+    // The whole analysis folds behind a "用时 Ns" row, like Codex.
+    QToolButton* turnHeader = nullptr;
+    for (QToolButton* button : view.findChildren<QToolButton*>()) {
+        if (button->text().contains(QStringLiteral("用时"))) turnHeader = button;
+    }
+    check(turnHeader != nullptr, "the turn shows how long the analysis took");
+    check(turnHeader && turnHeader->text().startsWith(QStringLiteral("▸")),
+          "the analysis section folds once the answer arrives");
+    if (turnHeader) {
+        turnHeader->setChecked(true);
+        check(turnHeader->text().startsWith(QStringLiteral("▾")),
+              "the analysis section can be reopened");
     }
 
     // A generated preview file is shown as a picture, not left as a link.

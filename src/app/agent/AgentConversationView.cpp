@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QFrame>
 #include <QGuiApplication>
@@ -581,6 +582,7 @@ void AgentConversationView::finishToolGroup() {
 }
 
 void AgentConversationView::addUserMessage(const QString& text) {
+    closeTurnSection();
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
@@ -657,12 +659,9 @@ void AgentConversationView::finishAssistantText(const QString& text) {
         entry.insert(QStringLiteral("text"), shown);
         entries_.replace(streamEntryIndex_, entry);
     }
-    // The turn is answered: fold the process away so the transcript reads as
-    // messages, not logs. Expanding a heading brings its rows back.
-    for (const auto& group : turnGroups_) {
-        if (group.first) group.first->setChecked(false);
-    }
-    turnGroups_.clear();
+    // The turn is answered: fold the whole analysis behind "用时 Ns" so the
+    // transcript reads as messages, not logs.
+    closeTurnSection();
     finishToolGroup();
     // Previews only make sense once the message is complete: a path arriving in
     // the last delta would otherwise be missed.
@@ -688,6 +687,73 @@ void AgentConversationView::addSystemLine(const QString& text) {
     entry.insert(QStringLiteral("kind"), QStringLiteral("system"));
     entry.insert(QStringLiteral("text"), text);
     entries_.append(entry);
+}
+
+QString formatTurnDuration(qint64 ms) {
+    const qint64 seconds = ms / 1000;
+    if (seconds < 60) return QStringLiteral("%1s").arg(seconds);
+    return QStringLiteral("%1m %2s").arg(seconds / 60).arg(seconds % 60);
+}
+
+void AgentConversationView::ensureTurnSection() {
+    if (turnBodyLayout_) return;
+    turnClock_.start();
+    auto* header = new QFrame(content_);
+    header->setStyleSheet(
+        QStringLiteral("QFrame { background: transparent; border: none; }"));
+    auto* headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(2, 2, 2, 2);
+    headerLayout->setSpacing(0);
+    turnToggle_ = new QToolButton(header);
+    turnToggle_->setCursor(Qt::PointingHandCursor);
+    turnToggle_->setCheckable(true);
+    turnToggle_->setChecked(true);
+    turnToggle_->setStyleSheet(
+        QStringLiteral("QToolButton { color: #8b919d; font-size: 11px; "
+                       "border: none; background: transparent; padding: 0; } "
+                       "QToolButton:hover { color: #c9d4e6; }"));
+    turnToggle_->setText(QStringLiteral("▾ 分析过程"));
+    headerLayout->addWidget(turnToggle_);
+    headerLayout->addStretch(1);
+
+    auto* body = new QWidget(content_);
+    auto* bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+    turnHeader_ = header;
+    turnBody_ = body;
+    turnBodyLayout_ = bodyLayout;
+    // Capture this section's own widgets: the members are cleared once the turn
+    // closes, and reading them from the lambda would have disabled reopening.
+    QToolButton* const sectionToggle = turnToggle_;
+    QWidget* const sectionBody = body;
+    QObject::connect(sectionToggle, &QToolButton::toggled, sectionBody,
+                     [sectionToggle, sectionBody](bool open) {
+                         sectionBody->setVisible(open);
+                         sectionToggle->setText(
+                             (open ? QStringLiteral("▾ ") : QStringLiteral("▸ ")) +
+                             sectionToggle->property("turnLabel").toString());
+                     });
+    insertWidget(header);
+    insertWidget(body);
+}
+
+void AgentConversationView::closeTurnSection() {
+    if (!turnBody_) return;
+    const QString label =
+        QStringLiteral("用时 %1").arg(formatTurnDuration(turnClock_.elapsed()));
+    if (turnToggle_) {
+        turnToggle_->setProperty("turnLabel", label);
+        turnToggle_->setChecked(false);
+        turnToggle_->setText(QStringLiteral("▸ ") + label);
+    }
+    if (turnBody_) turnBody_->setVisible(false);
+    turnHeader_ = nullptr;
+    turnToggle_ = nullptr;
+    turnBody_ = nullptr;
+    turnBodyLayout_ = nullptr;
+    turnClock_.invalidate();
+    turnGroups_.clear();
 }
 
 void AgentConversationView::addToolCall(const QString& callId,
@@ -787,10 +853,12 @@ void AgentConversationView::addToolCall(const QString& callId,
 
     // Codex-style grouping: related calls share one heading; unrelated tools
     // stand on their own row.
+    ensureTurnSection();
     const ToolCategory category = categoryForTool(shownName);
     if (category == ToolCategory::Other) {
         finishToolGroup();
-        insertWidget(frame);
+        frame->setParent(turnBody_);
+        turnBodyLayout_->addWidget(frame);
     } else if (groupBodyLayout_ != nullptr && groupCategory_ == category) {
         ++groupCount_;
         toggle->setProperty("rowPrefix", QStringLiteral("└ "));
@@ -803,7 +871,7 @@ void AgentConversationView::addToolCall(const QString& callId,
         }
     } else {
         finishToolGroup();
-        auto* headerFrame = new QFrame(content_);
+        auto* headerFrame = new QFrame(turnBody_);
         headerFrame->setStyleSheet(
             QStringLiteral("QFrame { background: transparent; border: none; }"));
         auto* headerLayout = new QHBoxLayout(headerFrame);
@@ -820,7 +888,7 @@ void AgentConversationView::addToolCall(const QString& callId,
                            "QToolButton:hover { color: #e6edf7; }"));
         headerLayout->addWidget(groupHeaderToggle_);
         headerLayout->addStretch(1);
-        groupBody_ = new QWidget(content_);
+        groupBody_ = new QWidget(turnBody_);
         groupBodyLayout_ = new QVBoxLayout(groupBody_);
         groupBodyLayout_->setContentsMargins(14, 0, 0, 0);
         groupBodyLayout_->setSpacing(0);
@@ -849,8 +917,8 @@ void AgentConversationView::addToolCall(const QString& callId,
                          });
         groupBodyLayout_->addWidget(frame);
         turnGroups_.append({groupHeaderToggle_, groupBody_});
-        insertWidget(headerFrame);
-        insertWidget(groupBody_);
+        turnBodyLayout_->addWidget(headerFrame);
+        turnBodyLayout_->addWidget(groupBody_);
     }
 
     ToolCard card;
