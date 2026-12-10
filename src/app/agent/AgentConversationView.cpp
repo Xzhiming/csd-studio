@@ -157,6 +157,14 @@ QString shortToolName(const QString& name) {
     return name.startsWith(prefix) ? name.mid(prefix.size()) : name;
 }
 
+// Thumbnails exist to be looked at, not just noticed: keep them large enough
+// to recognise the layout, while never upscaling a small capture.
+QSize thumbSizeFor(const QImage& image, int maxWidth, int maxHeight) {
+    QSize target = image.size().scaled(maxWidth, maxHeight, Qt::KeepAspectRatio);
+    if (target.width() <= 0 || target.height() <= 0) target = QSize(48, 48);
+    return target;
+}
+
 // Tool results may carry screenshots (capture_viewport / read_asset_image). Show
 // them right in the card — collapsed behind no toggle, since a picture the user
 // cannot see is the reason the tool ran. Clicking opens the full-size viewer.
@@ -169,20 +177,20 @@ void addImageThumbs(QVBoxLayout* cardLayout, const QVector<ToolImage>& images,
     rowLayout->setContentsMargins(0, 2, 0, 0);
     rowLayout->setSpacing(6);
 
-    constexpr int kThumbSize = 88;
-    constexpr int kPreviewSize = kThumbSize - 8;
+    constexpr int kMaxThumbWidth = 240;
+    constexpr int kMaxThumbHeight = 170;
     for (const ToolImage& image : images) {
         const QImage full = QImage::fromData(image.data);
         if (full.isNull()) continue;
 
+        const QSize box = thumbSizeFor(full, kMaxThumbWidth, kMaxThumbHeight);
         auto* thumb = new QToolButton(row);
         thumb->setObjectName(QStringLiteral("toolImageThumb"));
         thumb->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        thumb->setIconSize(QSize(kPreviewSize - 4, kPreviewSize - 4));
-        thumb->setFixedSize(kThumbSize, kThumbSize);
+        thumb->setIconSize(box);
+        thumb->setFixedSize(box.width() + 8, box.height() + 8);
         thumb->setIcon(QIcon(QPixmap::fromImage(
-            full.scaled(kPreviewSize - 4, kPreviewSize - 4, Qt::KeepAspectRatio,
-                        Qt::SmoothTransformation))));
+            full.scaled(box, Qt::KeepAspectRatio, Qt::SmoothTransformation))));
         thumb->setCursor(Qt::PointingHandCursor);
         thumb->setToolTip(QStringLiteral("%1 × %2 · %3 KB\n点击查看大图")
                               .arg(full.width())
@@ -305,7 +313,8 @@ void appendImagePreviews(QVBoxLayout* box, AgentConversationView* owner,
     QWidget* parent = box->parentWidget();
     QWidget* row = nullptr;
     QHBoxLayout* rowLayout = nullptr;
-    constexpr int kThumbSize = 88;
+    constexpr int kMaxThumbWidth = 320;
+    constexpr int kMaxThumbHeight = 220;
     for (const QString& path : raw) {
         const QString resolved = owner->resolvePath(path);
         if (resolved.isEmpty()) continue;
@@ -317,14 +326,14 @@ void appendImagePreviews(QVBoxLayout* box, AgentConversationView* owner,
             rowLayout->setContentsMargins(0, 2, 0, 0);
             rowLayout->setSpacing(6);
         }
+        const QSize box = thumbSizeFor(full, kMaxThumbWidth, kMaxThumbHeight);
         auto* thumb = new QToolButton(row);
         thumb->setObjectName(QStringLiteral("bubbleImageThumb"));
         thumb->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        thumb->setIconSize(QSize(kThumbSize - 12, kThumbSize - 12));
-        thumb->setFixedSize(kThumbSize, kThumbSize);
+        thumb->setIconSize(box);
+        thumb->setFixedSize(box.width() + 8, box.height() + 8);
         thumb->setIcon(QIcon(QPixmap::fromImage(
-            full.scaled(kThumbSize - 12, kThumbSize - 12, Qt::KeepAspectRatio,
-                        Qt::SmoothTransformation))));
+            full.scaled(box, Qt::KeepAspectRatio, Qt::SmoothTransformation))));
         thumb->setCursor(Qt::PointingHandCursor);
         thumb->setToolTip(QStringLiteral("%1 × %2\n点击查看大图")
                               .arg(full.width())
