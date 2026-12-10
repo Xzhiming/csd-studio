@@ -125,7 +125,14 @@ private:
     int streamEntryIndex_ = -1;
     QString streamText_;
     bool scrollPending_ = false;
+    void resetToolGroup();
+
     PathResolver pathResolver_;
+    // Consecutive calls of one tool collapse into a single row with a count.
+    QFrame* toolGroupHead_ = nullptr;
+    QLabel* toolGroupCountLabel_ = nullptr;
+    QString toolGroupName_;
+    int toolGroupCount_ = 0;
     QWidget* streamBubble_ = nullptr;
 };
 
