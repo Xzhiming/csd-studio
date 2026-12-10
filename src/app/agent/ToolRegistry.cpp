@@ -28,10 +28,11 @@ const ToolRegistry::Validator* ToolRegistry::validator(const QString& name) cons
     return nullptr;
 }
 
-QJsonArray ToolRegistry::toolsJson(Profile profile) const {
+QJsonArray ToolRegistry::toolsJson(Profile profile, bool includeCliOnly) const {
     QJsonArray tools;
     for (const Entry& entry : entries_) {
         const ToolMeta& meta = entry.meta;
+        if (meta.cliOnly && !includeCliOnly) continue;
         if (static_cast<int>(profile) < static_cast<int>(meta.minProfile)) continue;
         if (!profileAllows(profile, meta.effects)) continue;
 

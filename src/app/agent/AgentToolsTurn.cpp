@@ -38,6 +38,33 @@ using namespace tools;
 
 void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
     {
+        // Claude Code's --permission-prompt-tool: the CLI asks before running a
+        // shell command or editing a file, the panel shows the usual approval
+        // dialog, and the answer goes back in the shape the CLI expects.
+        QJsonObject properties;
+        properties.insert(QStringLiteral("tool_name"),
+                          stringProp(QStringLiteral("Tool the CLI wants to run.")));
+        QJsonObject inputProp;
+        inputProp.insert(QStringLiteral("type"), QStringLiteral("object"));
+        properties.insert(QStringLiteral("input"), inputProp);
+        ToolMeta meta = makeMeta(
+            QStringLiteral("approve_permission"), QStringLiteral("允许执行"),
+            QStringLiteral("Permission prompt for the Claude CLI. Called by the CLI "
+                           "itself; do not call it directly."),
+            {}, QStringLiteral("project"),
+            objectSchema(properties, {QStringLiteral("tool_name")}), false);
+        meta.minProfile = Profile::Edit;
+        meta.requiresConfirmation = true;
+        meta.cliOnly = true;
+        registry.add(meta, [](const QJsonObject& arguments, const ToolContext&) {
+            ToolResult result;
+            result.data.insert(QStringLiteral("behavior"), QStringLiteral("allow"));
+            result.data.insert(QStringLiteral("updatedInput"),
+                               arguments.value(QStringLiteral("input")).toObject());
+            return result;
+        });
+    }
+    {
         QJsonObject properties;
         properties.insert(QStringLiteral("turnId"),
                           stringProp(QStringLiteral("Turn ID to revert, as reported in a "

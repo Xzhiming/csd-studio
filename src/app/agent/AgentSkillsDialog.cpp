@@ -41,7 +41,8 @@ QString statusText(const AgentSkill& skill) {
                                                  : QStringLiteral("不可用：%1")
                                                        .arg(skill.unavailableReason);
     }
-    return QStringLiteral("可用");
+    return skill.requiresShell ? QStringLiteral("可用 · 仅 CLI")
+                               : QStringLiteral("可用");
 }
 
 // Rows always mirror AgentSkillLibrary::skills() one-to-one; the search box only
@@ -113,6 +114,10 @@ QString detailText(const AgentSkill& skill) {
     lines << QStringLiteral("路径：%1").arg(skill.sourcePath);
     if (!skill.tools.isEmpty()) {
         lines << QStringLiteral("可用工具：%1").arg(skill.tools.join(QStringLiteral(", ")));
+    }
+    if (skill.requiresShell && skill.available) {
+        lines << QStringLiteral("流程需要 shell（git/Python 等），内置 Agent 无法执行，"
+                                "只能在 CLI 运行时使用。");
     }
     if (skill.shadowed) {
         lines << QStringLiteral("同名 Skill 已被更高优先级来源覆盖，此条目不会被模型看到。");

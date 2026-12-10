@@ -31,6 +31,11 @@ public:
     };
     Q_ENUM(Error)
 
+    // How much of Claude Code's own toolset (Bash, Edit, Read...) a turn gets,
+    // mirroring Codex/Claude permission modes: none (editor tools only), ask
+    // before each command, or full access without prompts.
+    enum class ShellAccess { None, Ask, Full };
+
     explicit AgentLauncher(QObject* parent = nullptr);
     ~AgentLauncher() override;
 
@@ -47,7 +52,8 @@ public:
     // the conversation across per-turn processes (design doc section 12.1).
     static QStringList argumentsFor(const QString& configPath, const QString& prompt,
                                     const QString& model = QString(),
-                                    const QString& resumeSessionId = QString());
+                                    const QString& resumeSessionId = QString(),
+                                    ShellAccess shell = ShellAccess::None);
     static QString errorName(Error error);
 
     // One entry of the CLI's own model picker (settings.json modelPicker.options).
@@ -75,6 +81,9 @@ public:
     // Model used for the next launch. The CLI reports the effective model in its
     // init event, which the panel shows; this only pins the user's choice.
     void setModel(const QString& model) { model_ = model.trimmed(); }
+    void setShellAccess(ShellAccess shell) { shell_ = shell; }
+    // Where shell commands run; empty keeps the MCP config directory.
+    void setWorkingDirectory(const QString& dir) { workingDirectory_ = dir; }
     const QString& model() const { return model_; }
 
     // CLI conversation to continue on the next launch (empty = new conversation).
@@ -137,6 +146,8 @@ private:
     QByteArray stderrBuffer_;
     QString stderrAll_; // bounded; used to classify auth failures on exit
     QString sessionId_;
+    ShellAccess shell_ = ShellAccess::None;
+    QString workingDirectory_;
     QString model_;
     QString resumeSessionId_;
     bool sawInit_ = false;

@@ -36,15 +36,37 @@ ToolCallConfirmation::Decision MainWindowAgentHost::confirmToolCall(
 
     QMessageBox box(window_);
     box.setIcon(QMessageBox::Warning);
-    box.setWindowTitle(QStringLiteral("Agent 请求执行危险操作"));
-    box.setText(QStringLiteral("Agent 请求执行「%1」。")
-                    .arg(request.title.isEmpty() ? request.tool : request.title));
-    box.setInformativeText(
-        QStringLiteral("%1\n\n参数：%2")
-            .arg(request.description, argumentsSummary(request.arguments)));
+    box.setWindowTitle(request.allowForSession ? QStringLiteral("Agent 请求工具权限")
+                                              : QStringLiteral("Agent 请求执行危险操作"));
+    const QString toolName = request.allowForSession
+                                 ? request.arguments.value(QStringLiteral("tool_name")).toString()
+                                 : (request.title.isEmpty() ? request.tool : request.title);
+    box.setText(QStringLiteral("Agent 请求执行「%1」。").arg(toolName));
+    if (request.allowForSession) {
+        const QJsonObject input = request.arguments.value(QStringLiteral("input")).toObject();
+        const QString command = input.value(QStringLiteral("command")).toString();
+        box.setInformativeText(
+            QStringLiteral("%1\n\n选择“本会话允许此工具”后，后续所有 %2 调用不再询问，"
+                           "包括不同命令或路径。新建、结束会话或切换工程后失效。")
+                .arg(command.isEmpty() ? argumentsSummary(input) : command.left(1000), toolName));
+    } else {
+        box.setInformativeText(
+            QStringLiteral("%1\n\n参数：%2")
+                .arg(request.description, argumentsSummary(request.arguments)));
+    }
+    box.setDetailedText(QString::fromUtf8(
+        QJsonDocument(request.arguments).toJson(QJsonDocument::Indented)));
     box.setTextFormat(Qt::PlainText);
-    QPushButton* allow = box.addButton(QStringLiteral("允许执行"),
+    QPushButton* allow = box.addButton(QStringLiteral("允许一次"),
                                        QMessageBox::AcceptRole);
+    QPushButton* allowSession = nullptr;
+    if (request.allowForSession) {
+        allowSession = box.addButton(QStringLiteral("本会话允许此工具"), QMessageBox::AcceptRole);
+        allowSession->setToolTip(
+            QStringLiteral("本会话内不再询问 %1 的后续调用（包括不同命令或路径）。"
+                           "新建、结束会话或切换工程后失效。")
+                .arg(toolName));
+    }
     QPushButton* deny = box.addButton(QStringLiteral("拒绝"), QMessageBox::RejectRole);
     box.setDefaultButton(deny); // A destructive tool must never be one Enter away.
     box.setEscapeButton(deny);
@@ -66,6 +88,9 @@ ToolCallConfirmation::Decision MainWindowAgentHost::confirmToolCall(
     box.exec();
     countdown.stop();
     if (timedOut) return ToolCallConfirmation::Decision::TimedOut;
+    if (allowSession && box.clickedButton() == allowSession) {
+        return ToolCallConfirmation::Decision::ApprovedForSession;
+    }
     return box.clickedButton() == allow ? ToolCallConfirmation::Decision::Approved
                                         : ToolCallConfirmation::Decision::Denied;
 }

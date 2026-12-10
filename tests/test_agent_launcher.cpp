@@ -202,6 +202,33 @@ void testHappyPath(const QString& dir) {
 
 // The CLI gets `--model` only when the panel pinned one; the default path must
 // leave the argument out entirely so the CLI's own config stays in charge.
+// Profile maps to a CLI permission mode: editor tools only, ask per command
+// through the panel, or bypass prompts entirely.
+void testArgumentsForShellAccess() {
+    using Shell = AgentLauncher::ShellAccess;
+    const QString cfg = QStringLiteral("/tmp/mcp.json");
+    const QStringList none = AgentLauncher::argumentsFor(cfg, QStringLiteral("x"));
+    assert(none.at(none.indexOf(QStringLiteral("--tools")) + 1).isEmpty());
+    assert(!none.contains(QStringLiteral("--permission-prompt-tool")));
+
+    const QStringList ask = AgentLauncher::argumentsFor(cfg, QStringLiteral("x"), QString(),
+                                                        QString(), Shell::Ask);
+    assert(ask.at(ask.indexOf(QStringLiteral("--tools")) + 1) == QStringLiteral("default"));
+    assert(ask.at(ask.indexOf(QStringLiteral("--permission-prompt-tool")) + 1) ==
+           QStringLiteral("mcp__csdstudio__approve_permission"));
+    assert(!ask.contains(QStringLiteral("bypassPermissions")));
+    // Override a CLI settings.json defaultMode of bypassPermissions/acceptEdits.
+    assert(ask.contains(QStringLiteral("--permission-mode")));
+    assert(ask.at(ask.indexOf(QStringLiteral("--permission-mode")) + 1) ==
+           QStringLiteral("default"));
+
+    const QStringList full = AgentLauncher::argumentsFor(cfg, QStringLiteral("x"), QString(),
+                                                         QString(), Shell::Full);
+    assert(full.contains(QStringLiteral("bypassPermissions")));
+    assert(!full.contains(QStringLiteral("--permission-prompt-tool")));
+    assert(full.last() == QStringLiteral("x"));
+}
+
 void testArgumentsForModel() {
     const QStringList defaults = AgentLauncher::argumentsFor(
         QStringLiteral("/tmp/mcp.json"), QStringLiteral("读取"));
@@ -561,6 +588,7 @@ int main(int argc, char* argv[]) {
     assert(dir.isValid());
 
     testHappyPath(dir.path());
+    testArgumentsForShellAccess();
     testArgumentsForModel();
     testCliModelCatalog(dir.path());
     testResumeLifecycle(dir.path());

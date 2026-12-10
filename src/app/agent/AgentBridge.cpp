@@ -67,7 +67,13 @@ bool AgentBridge::start(quint16 port, QString* errorOut) {
     return true;
 }
 
+void AgentBridge::clearCliPermissionApprovals() {
+    cliPermissionApprovals_.clear();
+    cliPermissionProjectRoot_.clear();
+}
+
 void AgentBridge::stop() {
+    clearCliPermissionApprovals();
     const QStringList turnIds = tokenByTurn_.keys();
     for (const QString& turnId : turnIds) {
         removeMcpConfig(turnId);
@@ -291,7 +297,7 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
         result.insert(QStringLiteral("protocolVersion"), chosen);
         result.insert(QStringLiteral("capabilities"), capabilities);
         result.insert(QStringLiteral("serverInfo"), serverInfo);
-        result.insert(QStringLiteral("instructions"), initializeInstructions());
+        result.insert(QStringLiteral("instructions"), initializeInstructions(cliShellAccess_));
         return sendRpc(200, rpcResult(id, result),
                        {{QStringLiteral("Mcp-Session-Id"), turn->sessionId}});
     }
@@ -320,13 +326,32 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
                                          QStringLiteral("缺少工具名称。")));
         }
         const QJsonObject arguments = params.value(QStringLiteral("arguments")).toObject();
+        // Confirmation runs a nested event loop; the CLI can exit and endTurn()
+        // can erase the authenticated hash entry while the dialog is open.
+        Turn callTurn = *turn;
         QString callId;
-        const ToolResult toolResult = dispatchTool(name, arguments, *turn, &callId);
+        const ToolResult toolResult = dispatchTool(name, arguments, callTurn, &callId);
 
         QJsonArray content;
         QJsonObject textItem;
         textItem.insert(QStringLiteral("type"), QStringLiteral("text"));
-        textItem.insert(QStringLiteral("text"), toolResultText(toolResult));
+        if (name == QLatin1String("approve_permission")) {
+            // The CLI parses this text as {"behavior": ...}; a denial or a
+            // timeout must still answer in that shape, not as a tool error.
+            QJsonObject answer = toolResult.data;
+            if (!toolResult.ok) {
+                answer = QJsonObject{
+                    {QStringLiteral("behavior"), QStringLiteral("deny")},
+                    {QStringLiteral("message"),
+                     toolResult.errorMessage.isEmpty() ? QStringLiteral("用户拒绝了该操作。")
+                                                       : toolResult.errorMessage}};
+            }
+            textItem.insert(QStringLiteral("text"),
+                            QString::fromUtf8(QJsonDocument(answer).toJson(
+                                QJsonDocument::Compact)));
+        } else {
+            textItem.insert(QStringLiteral("text"), toolResultText(toolResult));
+        }
         content.append(textItem);
         for (const ToolImage& image : toolResult.images) {
             QJsonObject imageItem;
@@ -341,7 +366,7 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
         structured.insert(QStringLiteral("ok"), toolResult.ok);
         structured.insert(QStringLiteral("tool"), name);
         structured.insert(QStringLiteral("callId"), callId);
-        structured.insert(QStringLiteral("turnId"), turn->turnId);
+        structured.insert(QStringLiteral("turnId"), callTurn.turnId);
         structured.insert(QStringLiteral("timestamp"),
                           QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
         structured.insert(QStringLiteral("summary"), toolResult.summary);
@@ -365,6 +390,13 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
 
         QJsonObject result;
         result.insert(QStringLiteral("content"), content);
+        if (name == QLatin1String("approve_permission")) {
+            // Claude Code turns structuredContent into another text block. Its
+            // permission callback accepts exactly one, so return only the JSON
+            // decision above. A refusal is a valid decision, not an MCP error.
+            result.insert(QStringLiteral("isError"), false);
+            return sendRpc(200, rpcResult(id, result));
+        }
         // Large scene/resource dumps are bounded before they leave the app: the
         // CLI forwards structuredContent to the model, and an unbounded
         // get_hierarchy on a big UI can otherwise cost tens of thousands of
@@ -444,7 +476,8 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
             QStringLiteral("正在等待用户确认上一个危险操作。"),
             QStringLiteral("等确认结束后再重试。")));
     }
-    if (!profileAllows(turn.profile, toolMeta->effects)) {
+    if (static_cast<int>(turn.profile) < static_cast<int>(toolMeta->minProfile) ||
+        !profileAllows(turn.profile, toolMeta->effects)) {
         return finish(ToolResult::failure(
             QStringLiteral("PERMISSION_DENIED"),
             QStringLiteral("当前档位不允许调用该工具。"),
@@ -475,11 +508,21 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
     // not fail the request while the user is still deciding.
     QString confirmationDecision;
     if (toolMeta->requiresConfirmation) {
+        const QString projectRoot = host_ ? host_->projectRoot() : QString();
+        if (cliPermissionProjectRoot_ != projectRoot) {
+            clearCliPermissionApprovals();
+            cliPermissionProjectRoot_ = projectRoot;
+        }
+        const QString cliTool = name == QLatin1String("approve_permission")
+                                    ? arguments.value(QStringLiteral("tool_name")).toString()
+                                    : QString();
+        const bool sessionApproved = !cliTool.isEmpty() && cliPermissionApprovals_.contains(cliTool);
         ToolCallConfirmation request;
         request.tool = name;
         request.title = toolMeta->title;
         request.description = toolMeta->description;
         request.arguments = arguments;
+        request.allowForSession = !cliTool.isEmpty();
 
         // Set and cleared around the host call only, so every early return below
         // already sees the normal state again.
@@ -488,15 +531,32 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
         QElapsedTimer confirmTimer;
         confirmTimer.start();
         const ToolCallConfirmation::Decision decision =
-            host_ ? host_->confirmToolCall(request)
-                  : ToolCallConfirmation::Decision::NotHandled;
+            sessionApproved ? ToolCallConfirmation::Decision::Approved
+            : host_         ? host_->confirmToolCall(request)
+                            : ToolCallConfirmation::Decision::NotHandled;
         const qint64 confirmMs = confirmTimer.elapsed();
         confirmationPending_ = false;
         if (http_) http_->setRequestTimeoutSuspended(false);
 
+        // An approval must never revive a canceled or replaced turn, nor carry a
+        // session grant from a dialog whose conversation has already ended.
+        if (!isTurnActive(turn.turnId)) {
+            logToolConfirmation(turn, name, callId, QStringLiteral("turn_inactive"), confirmMs);
+            return finish(ToolResult::failure(
+                QStringLiteral("TURN_INACTIVE"),
+                QStringLiteral("本轮已结束，无法继续执行该操作。")));
+        }
+
         switch (decision) {
             case ToolCallConfirmation::Decision::Approved:
-                confirmationDecision = QStringLiteral("approved");
+                confirmationDecision = sessionApproved ? QStringLiteral("session_approved")
+                                                       : QStringLiteral("approved");
+                break;
+            case ToolCallConfirmation::Decision::ApprovedForSession:
+                if (request.allowForSession) cliPermissionApprovals_.insert(cliTool);
+                confirmationDecision = request.allowForSession
+                                           ? QStringLiteral("approved_for_session")
+                                           : QStringLiteral("approved");
                 break;
             case ToolCallConfirmation::Decision::Denied:
                 confirmationDecision = QStringLiteral("denied");
@@ -536,15 +596,51 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
     return finish(result);
 }
 
-QString AgentBridge::initializeInstructions() const {
+QString AgentBridge::initializeInstructions(bool shellAvailable) const {
     // Shared by the MCP initialize result and the built-in agent's system prompt,
-    // so both runtimes see the same tool contract and skill index.
+    // so both runtimes see the same tool contract and skill index. The shell
+    // paragraph differs: the CLI runtime can run git/Python, the built-in one
+    // cannot, and telling a CLI agent it has no shell makes it refuse real work.
     QString instructions =
         QStringLiteral(
             "CSD Studio agent tools. Use the available tool list to discover what is "
             "available in the current profile. All scene coordinates are Cocos Studio "
-            "coordinates (Y up). There is no shell or file access; only registered "
-            "tools may be used.");
+            "coordinates (Y up). Only registered tools may be used to change documents."
+            "\n\nWhat these tools cover: rebuild UI from design images "
+            "(read_asset_image with the csd-design-to-ui skill); reverse-lookup which "
+            "documents reference an asset (find_resource_references); audit the whole "
+            "workspace for missing images, plists and atlas frames "
+            "(verify_workspace_resources); propose atlas groupings before packing "
+            "(suggest_atlas_groups, pack_atlas); search nodes by name, type or tag "
+            "(find_nodes); follow the editor selection (get_selection, select_nodes); "
+            "undo or redo a whole turn (undo_turn, redo_turn); edit timeline details "
+            "including easing, frame events and playback range; load bundled skills "
+            "with list_skills and read_skill.");
+    if (shellAvailable) {
+        instructions += QStringLiteral(
+            "\n\nThis runtime has shell and file tools. Each command or file edit "
+            "may need the user's approval; a denied call means do not retry it. Skills "
+            "tagged [needs shell] can run here."
+            "\n\nBefore running a skill's Python scripts, check for an existing .venv "
+            "in the skill directory (including its resolved symlink target) and the "
+            "project directory. Prefer a compatible existing environment's Python "
+            "(.venv/bin/python on macOS/Linux, .venv/Scripts/python.exe on Windows) "
+            "and verify its required imports. A missing import in the default python3 "
+            "does not mean the dependency is absent from all environments. Check "
+            "existing environments before creating another venv or installing packages.");
+    } else {
+        instructions += QStringLiteral(
+            "\n\nThis runtime has no shell and no filesystem access: git, Python and "
+            "bulk text edits are impossible, and skills tagged [needs shell: CLI only] "
+            "cannot run here.");
+    }
+    instructions += QStringLiteral(
+        "\n\nCSB and JSON export are available through export_document in the Export "
+        "and Full profiles; otherwise ask the user to export from the editor. "
+        "State these limits plainly instead of guessing: no game runtime logic "
+        "(Lua/JS, click handlers, data "
+        "binding); no artwork generation; tools outside the current permission profile "
+        "are unavailable.");
     const QString skills = skillIndexText();
     if (!skills.isEmpty()) instructions += QStringLiteral("\n\n") + skills;
     return instructions;
@@ -565,7 +661,8 @@ ToolResult AgentBridge::callToolForTurn(const QString& turnId, const QString& na
         return ToolResult::failure(QStringLiteral("TURN_INACTIVE"),
                                    QStringLiteral("本轮已结束，无法继续调用工具。"));
     }
-    return dispatchTool(name, arguments, *turn, callIdOut);
+    Turn callTurn = *turn;
+    return dispatchTool(name, arguments, callTurn, callIdOut);
 }
 
 } // namespace csdstudio::app::agent

@@ -70,6 +70,9 @@ struct ToolMeta {
     // Property names of which at least one must be supplied (design doc 17.1);
     // emitted as com.csdstudio/requiresAtLeastOne and enforced by the handler.
     QStringList requiresAtLeastOne;
+    // Only meaningful to the Claude CLI runtime (e.g. its permission prompt
+    // tool); never offered to the built-in agent's model.
+    bool cliOnly = false;
 };
 
 struct ToolImage {

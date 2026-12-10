@@ -7,8 +7,12 @@ namespace csdstudio::core {
 
 class WorkspacePaths {
 public:
-    explicit WorkspacePaths(const std::filesystem::path& projectRoot);
+    // The discovery root may be the editor repository or executable directory;
+    // the exposed project root always belongs to the mounted Cocos workspace.
+    explicit WorkspacePaths(const std::filesystem::path& discoveryRoot);
 
+    // Empty when no workspace is mounted. For <project>/cocosstudio this is
+    // <project>; for an arbitrarily named source directory it is that directory.
     const std::filesystem::path& projectRoot() const { return projectRoot_; }
     const std::filesystem::path& csdRoot() const { return csdRoot_; }
     const std::filesystem::path& csbRoot() const { return csbRoot_; }

@@ -35,6 +35,10 @@ struct AgentSkill {
     // edit it in place. A built-in Skill is edited by copying it to the user
     // directory first.
     bool editable = false;
+    // The Skill's own instructions call for a shell (git, Python, batch edits).
+    // The built-in runtime has no shell, so such a Skill is readable but its
+    // workflow cannot actually run there; the UI and index say so.
+    bool requiresShell = false;
 };
 
 // Metadata shown in the project-settings confirmation before enabling project

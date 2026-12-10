@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <memory>
@@ -64,6 +65,8 @@ public:
 
     bool start(quint16 port = 0, QString* errorOut = nullptr);
     void stop();
+    // Session grants survive per-message CLI restarts, never a new conversation.
+    void clearCliPermissionApprovals();
     bool isRunning() const;
     quint16 port() const;
 
@@ -112,7 +115,12 @@ public:
     // Instructions injected into the MCP initialize result (role + skill index).
     // The built-in agent reuses the same text as its system prompt, so both
     // runtimes expose exactly the same tools and guidance.
-    QString initializeInstructions() const;
+    // The MCP server fronts the CLI runtime, which has a shell; the built-in
+    // runtime does not, so the two prompts differ on that point.
+    QString initializeInstructions(bool shellAvailable = false) const;
+    // Whether the CLI runtime was launched with shell/file tools (with
+    // per-command approval or bypassed); the MCP instructions follow it.
+    void setCliShellAccess(bool enabled) { cliShellAccess_ = enabled; }
     // Executes one tool call for the built-in agent runtime, with the same profile
     // check, audit entry and Review recording as an MCP tools/call. Returns
     // TURN_INACTIVE when the turn already ended.
@@ -193,15 +201,15 @@ signals:
     void turnStateChanged();
 
 private:
+    bool cliShellAccess_ = false;
     HttpResponse handleHttp(const HttpRequest& request);
     ToolResult dispatchTool(const QString& name, const QJsonObject& arguments,
                             Turn& turn, QString* callIdOut = nullptr);
     void logToolCall(const Turn& turn, const QString& tool, const QString& callId,
                      const QJsonObject& arguments, const ToolResult& result,
                      qint64 durationMs);
-    // Audits one confirmation decision ("approved" / "denied" / "timed_out" /
-    // "unavailable"). Kept separate from tool.call so a refused call is not
-    // indistinguishable from one the tier blocked.
+    // Audits explicit decisions and reused session grants separately from
+    // tool.call, so a refused call is distinguishable from a tier restriction.
     void logToolConfirmation(const Turn& turn, const QString& tool,
                              const QString& callId, const QString& decision,
                              qint64 durationMs);
@@ -239,6 +247,8 @@ private:
     // True while a confirmation dialog is open. The dialog nests an event loop,
     // so re-entrant MCP requests are refused instead of running concurrently.
     bool confirmationPending_ = false;
+    QSet<QString> cliPermissionApprovals_;
+    QString cliPermissionProjectRoot_;
 
     QHash<EditorDocument*, QString> docIds_;
     QHash<QString, EditorDocument*> docsById_;

@@ -519,7 +519,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     contextBudgetCombo_->addItem(QStringLiteral("400k · 超长会话"), 400000);
     contextBudgetCombo_->addItem(QStringLiteral("1M · 需模型支持"), 1000000);
     contextBudgetCombo_->setToolTip(
-        QStringLiteral("内置 Agent 每轮最多携带的历史 token；超出时丢弃最早的整轮。"
+        QStringLiteral("上下文预算：内置 Agent 每轮最多携带的历史 token（超出先压缩再丢弃）；"
+                       "CLI 会话用它作为上下文用量行的分母。"
                        "预算越低单轮费用越省，但更早的上下文会被忘记。"
                        "这里只是本地的裁剪阈值，不能超过所选模型的真实窗口。"));
     {
@@ -536,10 +537,15 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                 QSettings().setValue(
                     QStringLiteral("agent/contextBudget"),
                     contextBudgetCombo_->currentData().toInt());
+                if (builtin_) {
+                    builtin_->setContextBudgetTokens(
+                        contextBudgetCombo_->currentData().toInt());
+                }
+                updateContextUsage();
             });
     builtinForm->addRow(QStringLiteral("API Key"), apiKeyEdit_);
     builtinForm->addRow(rememberKeyCheck_);
-    builtinForm->addRow(QStringLiteral("上下文预算"), contextBudgetCombo_);
+
     usageLabel_ = new QLabel(QStringLiteral("尚未调用模型。"), builtinBox_);
     usageLabel_->setWordWrap(true);
     usageLabel_->setToolTip(QStringLiteral(
@@ -635,6 +641,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     budgetRow->addWidget(costBudgetSpin_);
     budgetRow->addWidget(budgetStatusLabel_, 1);
     form->addRow(QStringLiteral("费用预算"), budgetRow);
+    // The context budget also gives the CLI runtime a denominator for its
+    // context readout, so it lives with the shared settings, not the builtin box.
+    form->addRow(QStringLiteral("上下文预算"), contextBudgetCombo_);
     connect(costBudgetSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             this, [this](double value) {
                 QSettings().setValue(QStringLiteral("agent/costBudgetUsd"), value);
@@ -1179,10 +1188,11 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     // MCP path, but the loop and the Messages API calls live in-process.
     builtin_ = new BuiltinAgent(this);
     builtin_->setToolDefinitions([this](Profile profile) {
-        return bridge_ ? bridge_->tools().toolsJson(profile) : QJsonArray();
+        return bridge_ ? bridge_->tools().toolsJson(profile, false) : QJsonArray();
     });
     builtin_->setInstructions([this]() {
-        return bridge_ ? bridge_->initializeInstructions() : QString();
+        // Built-in turns run without a shell.
+        return bridge_ ? bridge_->initializeInstructions(false) : QString();
     });
     builtin_->setToolInvoker([this](const QString& turnId, const QString& name,
                                     const QJsonObject& arguments,
@@ -1524,6 +1534,21 @@ void AgentSessionDialog::startAgent() {
         conversationView_->addSystemLine(
             QStringLiteral("延续上一轮会话 · %1").arg(cliResumeSessionId_.left(8)));
     }
+    // Permission profile doubles as the CLI permission mode, the way Codex and
+    // Claude Code do it: read-only gets editor tools only, edit/export ask before
+    // each command, full access runs without prompts.
+    {
+        const Profile profile = selectedProfile();
+        const AgentLauncher::ShellAccess shell =
+            profile == Profile::Read   ? AgentLauncher::ShellAccess::None
+            : profile == Profile::Full ? AgentLauncher::ShellAccess::Full
+                                       : AgentLauncher::ShellAccess::Ask;
+        launcher_->setShellAccess(shell);
+        if (bridge_) bridge_->setCliShellAccess(shell != AgentLauncher::ShellAccess::None);
+        const QString root =
+            bridge_ && bridge_->host() ? bridge_->host()->projectRoot() : QString();
+        launcher_->setWorkingDirectory(root);
+    }
     QString error;
     const bool started = launcher_->start(configPath_, cliPrompt, &error);
     turnConsumed_ = true;
@@ -1557,6 +1582,7 @@ void AgentSessionDialog::restartAgent() {
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
     if (builtin_ && builtin_->isRunning()) builtin_->cancel();
     if (builtin_) builtin_->resetConversation();
+    if (bridge_) bridge_->clearCliPermissionApprovals();
     // "重新开始" means a brand-new conversation on both runtimes, and the saved
     // continuation must not bring the old one back after a restart.
     forgetResumableConversation();
@@ -2619,6 +2645,7 @@ void AgentSessionDialog::continueSession(const QString& sessionDir) {
         builtinResume
             ? QString()
             : meta.value(QStringLiteral("cliSessionId")).toString().trimmed();
+    bridge_->clearCliPermissionApprovals();
     cliResumeSessionId_ = cliSessionId;
     cliSessionToolFingerprint_ =
         meta.value(QStringLiteral("toolFingerprint")).toString();
@@ -2913,6 +2940,11 @@ void AgentSessionDialog::updateContextUsage() {
         budget = builtin_->contextBudgetTokens();
     } else {
         used = lastTurnInputTokens_;
+        // CLI does not report its own window; compare against the configured
+        // context budget so the line keeps the "X / Y · 预算 Z%" shape.
+        budget = QSettings()
+                     .value(QStringLiteral("agent/contextBudget"), 131072)
+                     .toInt();
     }
     if (used <= 0) {
         contextLabel_->clear();
@@ -3910,6 +3942,10 @@ void AgentSessionDialog::appendActivity(const QJsonObject& entry, bool scroll) {
         const QString decision = entry.value(QStringLiteral("decision")).toString();
         if (decision == QLatin1String("approved")) {
             result = QStringLiteral("已允许");
+        } else if (decision == QLatin1String("approved_for_session")) {
+            result = QStringLiteral("已授权本会话");
+        } else if (decision == QLatin1String("session_approved")) {
+            result = QStringLiteral("沿用本会话授权");
         } else if (decision == QLatin1String("denied")) {
             result = QStringLiteral("已拒绝");
         } else if (decision == QLatin1String("timed_out")) {

@@ -34,6 +34,7 @@ struct WorkspaceResourceScan {
 struct ToolCallConfirmation {
     enum class Decision {
         Approved,
+        ApprovedForSession,
         Denied,
         TimedOut,
         NotHandled,
@@ -43,6 +44,9 @@ struct ToolCallConfirmation {
     QString title;
     QString description;
     QJsonObject arguments;
+    // CLI tool approvals may be remembered until this conversation ends.
+    // Destructive editor operations never offer this option.
+    bool allowForSession = false;
 };
 
 // Narrow interface between the MCP bridge and the running editor. Implemented by

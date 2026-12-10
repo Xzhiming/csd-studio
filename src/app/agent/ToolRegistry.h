@@ -24,7 +24,7 @@ public:
     const Validator* validator(const QString& name) const;
 
     // Tools visible under `profile`, in registration order, as MCP tool objects.
-    QJsonArray toolsJson(Profile profile) const;
+    QJsonArray toolsJson(Profile profile, bool includeCliOnly = true) const;
     QStringList names(Profile profile) const;
 
     size_t size() const { return entries_.size(); }

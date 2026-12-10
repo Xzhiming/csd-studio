@@ -39,24 +39,25 @@ fs::path resBesideCsd(const fs::path& csdRoot) {
 
 } // namespace
 
-WorkspacePaths::WorkspacePaths(const fs::path& projectRoot)
-    : projectRoot_(fs::weakly_canonical(projectRoot)) {
+WorkspacePaths::WorkspacePaths(const fs::path& discoveryRoot) {
     // 1) Environment overrides: explicit and layout-independent.
     if (const fs::path envCsd = envDirectory("COCOS_STUDIO_ROOT"); !envCsd.empty()) {
-        csdRoot_ = envCsd;
-        csbRoot_ = envDirectory("COCOS_RES_ROOT");
-        if (csbRoot_.empty()) csbRoot_ = resBesideCsd(csdRoot_);
+        setCsdRoot(envCsd);
+        if (const fs::path envRes = envDirectory("COCOS_RES_ROOT"); !envRes.empty()) {
+            csbRoot_ = envRes;
+        }
         return;
     }
+    const fs::path searchRoot = fs::weakly_canonical(discoveryRoot);
 
     // 2) Auto-discovery: the app root, its parent, or any sibling folder containing a
     //    `cocosstudio/` tree (plus a sibling `res/` when present). No project names are
     //    hard-coded, so the same build works with any Cocos Studio workspace layout.
     fs::path workspace;
-    if (mountableWorkspace(projectRoot_)) {
-        workspace = projectRoot_;
+    if (mountableWorkspace(searchRoot)) {
+        workspace = searchRoot;
     } else {
-        const fs::path parent = projectRoot_.parent_path();
+        const fs::path parent = searchRoot.parent_path();
         if (mountableWorkspace(parent)) {
             workspace = parent;
         } else if (!parent.empty()) {
@@ -75,21 +76,19 @@ WorkspacePaths::WorkspacePaths(const fs::path& projectRoot)
     }
 
     if (!workspace.empty()) {
-        csdRoot_ = fs::weakly_canonical(workspace / "cocosstudio");
-        csbRoot_ = resBesideCsd(csdRoot_);
+        setCsdRoot(workspace / "cocosstudio");
     }
     // With no workspace found both roots stay empty; the UI then starts unmounted and the
     // user can pick a project via 「切换工程 cocosstudio 目录…」.
 }
 
 void WorkspacePaths::setCsdRoot(const fs::path& csdRoot) {
-    csdRoot_ = fs::weakly_canonical(csdRoot);
-    if (csdRoot_.filename() == "cocosstudio") {
-        fs::path siblingRes = csdRoot_.parent_path() / "res";
-        if (fs::exists(siblingRes)) {
-            csbRoot_ = fs::weakly_canonical(siblingRes);
-        }
-    }
+    csdRoot_ = csdRoot.empty() ? fs::path{} : fs::weakly_canonical(csdRoot);
+    projectRoot_ = csdRoot_.filename() == "cocosstudio" ? csdRoot_.parent_path()
+                                                       : csdRoot_;
+    // Recompute on every mount: a workspace without res must not retain the
+    // previous workspace's resource/export root.
+    csbRoot_ = resBesideCsd(csdRoot_);
 }
 
 fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile) const {

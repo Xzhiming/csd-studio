@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -379,12 +380,16 @@ public:
     int confirmationCalls = 0;
     QString lastConfirmationTool;
     QJsonObject lastConfirmationArguments;
+    bool lastConfirmationAllowsSession = false;
+    std::function<void()> duringConfirmation;
 
     ToolCallConfirmation::Decision confirmToolCall(
         const ToolCallConfirmation& request) override {
         ++confirmationCalls;
         lastConfirmationTool = request.tool;
         lastConfirmationArguments = request.arguments;
+        lastConfirmationAllowsSession = request.allowForSession;
+        if (duringConfirmation) duringConfirmation();
         return confirmationDecision;
     }
     QString lastAlignRelativeTo;
@@ -664,6 +669,176 @@ int main(int argc, char** argv) {
     assert(bridge.isRunning());
     const quint16 port = bridge.port();
     assert(port != 0);
+
+    // A hidden tool still needs dispatch-time authorization: approve_permission
+    // has no editor effects, so the effects check alone would let Read call it.
+    {
+        const auto readTurn = bridge.beginTurn(Profile::Read);
+        const int callsBefore = host.confirmationCalls;
+        const auto denied = bridge.callToolForTurn(
+            readTurn.turnId, QStringLiteral("approve_permission"),
+            QJsonObject{{QStringLiteral("tool_name"), QStringLiteral("Bash")}});
+        assert(!denied.ok);
+        assert(denied.errorCode == QStringLiteral("PERMISSION_DENIED"));
+        assert(host.confirmationCalls == callsBefore);
+        assert(bridge.endTurn(readTurn.turnId));
+    }
+
+    // Approval dialogs can outlive their turn if the CLI exits while the nested
+    // event loop is running. Both entry points must reject the expired approval.
+    {
+        AgentBridge approvalBridge(&host);
+        approvalBridge.setAuditDirectory(root + QStringLiteral("/expired-approval-audit"));
+        assert(approvalBridge.start(0, &startError));
+        ToolMeta meta;
+        meta.name = QStringLiteral("test_expired_confirmation");
+        meta.requiresConfirmation = true;
+        bool executed = false;
+        approvalBridge.tools().add(meta, [&executed](const QJsonObject&, const ToolContext&) {
+            executed = true;
+            return ToolResult{};
+        });
+        for (const bool viaHttp : {false, true}) {
+            const auto approvalTurn = approvalBridge.beginTurn(Profile::Edit);
+            host.duringConfirmation = [&]() {
+                assert(approvalBridge.endTurn(approvalTurn.turnId));
+            };
+            if (viaHttp) {
+                const QString session = initSession(approvalBridge.port(), approvalTurn.token.toLatin1());
+                const QJsonObject result = callTool(
+                    approvalBridge.port(), approvalTurn.token.toLatin1(), session, meta.name, {});
+                assert(result.value(QStringLiteral("isError")).toBool());
+                assert(result.value(QStringLiteral("structuredContent")).toObject()
+                           .value(QStringLiteral("error")).toObject()
+                           .value(QStringLiteral("code")) == QStringLiteral("TURN_INACTIVE"));
+            } else {
+                const auto result = approvalBridge.callToolForTurn(approvalTurn.turnId, meta.name, {});
+                assert(!result.ok);
+                assert(result.errorCode == QStringLiteral("TURN_INACTIVE"));
+            }
+            host.duringConfirmation = {};
+            assert(!executed);
+        }
+    }
+
+    // The CLI permission callback must receive exactly one JSON text block.
+    // structuredContent is converted to a second block by Claude Code, breaking
+    // even an approved call; denials/timeouts must also be normal decisions.
+    {
+        const AgentBridge::Turn permissionTurn = bridge.beginTurn(Profile::Edit);
+        const QString permissionSession = initSession(port, permissionTurn.token.toLatin1());
+        const QJsonObject input{{QStringLiteral("command"), QStringLiteral("ls scripts")}};
+        const QJsonObject arguments{{QStringLiteral("tool_name"), QStringLiteral("Bash")},
+                                    {QStringLiteral("input"), input}};
+        const auto decisions = {
+            ToolCallConfirmation::Decision::Approved,
+            ToolCallConfirmation::Decision::Denied,
+            ToolCallConfirmation::Decision::TimedOut,
+            ToolCallConfirmation::Decision::NotHandled};
+        for (const auto decision : decisions) {
+            host.confirmationDecision = decision;
+            const int callsBefore = host.confirmationCalls;
+            const QJsonObject result = callTool(
+                port, permissionTurn.token.toLatin1(), permissionSession,
+                QStringLiteral("approve_permission"), arguments);
+            assert(host.confirmationCalls == callsBefore + 1);
+            assert(!result.value(QStringLiteral("isError")).toBool());
+            assert(!result.contains(QStringLiteral("structuredContent")));
+            const QJsonArray content = result.value(QStringLiteral("content")).toArray();
+            assert(content.size() == 1);
+            const QJsonObject block = content.first().toObject();
+            assert(block.value(QStringLiteral("type")) == QStringLiteral("text"));
+            assert(block.value(QStringLiteral("text")).isString());
+            const QJsonObject answer = QJsonDocument::fromJson(
+                block.value(QStringLiteral("text")).toString().toUtf8()).object();
+            if (decision == ToolCallConfirmation::Decision::Approved) {
+                assert(answer.value(QStringLiteral("behavior")) == QStringLiteral("allow"));
+                assert(answer.value(QStringLiteral("updatedInput")).toObject() == input);
+            } else {
+                assert(answer.value(QStringLiteral("behavior")) == QStringLiteral("deny"));
+                assert(!answer.value(QStringLiteral("message")).toString().isEmpty());
+            }
+        }
+        host.confirmationDecision = ToolCallConfirmation::Decision::Approved;
+        assert(bridge.endTurn(permissionTurn.turnId));
+    }
+
+    // Session approval skips later prompts for that CLI tool, including later
+    // turns, but does not authorize other tools or destructive editor calls.
+    {
+        AgentBridge sessionBridge(&host);
+        sessionBridge.setAuditDirectory(root + QStringLiteral("/session-permission-audit"));
+        assert(sessionBridge.start(0, &startError));
+        auto permissionTurn = sessionBridge.beginTurn(Profile::Edit);
+        QString permissionSession = initSession(sessionBridge.port(), permissionTurn.token.toLatin1());
+        auto permission = [&](const QString& tool, const QJsonObject& input) {
+            const QJsonObject result = callTool(
+                sessionBridge.port(), permissionTurn.token.toLatin1(), permissionSession,
+                QStringLiteral("approve_permission"),
+                QJsonObject{{QStringLiteral("tool_name"), tool}, {QStringLiteral("input"), input}});
+            return QJsonDocument::fromJson(result.value(QStringLiteral("content")).toArray()
+                                              .first().toObject().value(QStringLiteral("text"))
+                                              .toString().toUtf8()).object();
+        };
+        const QJsonObject firstInput{{QStringLiteral("command"), QStringLiteral("ls scripts")}};
+        const QJsonObject nextInput{{QStringLiteral("command"), QStringLiteral("python3 --version")}};
+        host.confirmationDecision = ToolCallConfirmation::Decision::ApprovedForSession;
+        int callsBefore = host.confirmationCalls;
+        assert(permission(QStringLiteral("Bash"), firstInput).value(QStringLiteral("behavior")) ==
+               QStringLiteral("allow"));
+        assert(host.lastConfirmationAllowsSession);
+        assert(host.confirmationCalls == callsBefore + 1);
+        host.confirmationDecision = ToolCallConfirmation::Decision::Denied;
+        const QJsonObject nextAnswer = permission(QStringLiteral("Bash"), nextInput);
+        assert(nextAnswer.value(QStringLiteral("behavior")) == QStringLiteral("allow"));
+        assert(nextAnswer.value(QStringLiteral("updatedInput")).toObject() == nextInput);
+        assert(host.confirmationCalls == callsBefore + 1);
+        assert(sessionBridge.endTurn(permissionTurn.turnId));
+        permissionTurn = sessionBridge.beginTurn(Profile::Edit);
+        permissionSession = initSession(sessionBridge.port(), permissionTurn.token.toLatin1());
+        assert(permission(QStringLiteral("Bash"), nextInput).value(QStringLiteral("behavior")) ==
+               QStringLiteral("allow"));
+        assert(host.confirmationCalls == callsBefore + 1);
+        assert(permission(QStringLiteral("Read"), {}).value(QStringLiteral("behavior")) ==
+               QStringLiteral("deny"));
+        assert(host.confirmationCalls == callsBefore + 2);
+
+        ToolMeta editorTool;
+        editorTool.name = QStringLiteral("test_editor_confirmation");
+        editorTool.requiresConfirmation = true;
+        sessionBridge.tools().add(editorTool, [](const QJsonObject&, const ToolContext&) {
+            return ToolResult{};
+        });
+        const QJsonObject editorResult = callTool(
+            sessionBridge.port(), permissionTurn.token.toLatin1(), permissionSession,
+            editorTool.name, {});
+        assert(editorResult.value(QStringLiteral("isError")).toBool());
+        assert(!host.lastConfirmationAllowsSession);
+        assert(host.confirmationCalls == callsBefore + 3);
+
+        sessionBridge.clearCliPermissionApprovals();
+        assert(permission(QStringLiteral("Bash"), nextInput).value(QStringLiteral("behavior")) ==
+               QStringLiteral("deny"));
+        assert(host.confirmationCalls == callsBefore + 4);
+        // Approving once still asks on the next invocation.
+        host.confirmationDecision = ToolCallConfirmation::Decision::Approved;
+        permission(QStringLiteral("Bash"), firstInput);
+        permission(QStringLiteral("Bash"), nextInput);
+        assert(host.confirmationCalls == callsBefore + 6);
+        host.confirmationDecision = ToolCallConfirmation::Decision::ApprovedForSession;
+        permission(QStringLiteral("Bash"), firstInput);
+        assert(sessionBridge.endTurn(permissionTurn.turnId));
+        sessionBridge.stop();
+        assert(sessionBridge.start(0, &startError));
+        permissionTurn = sessionBridge.beginTurn(Profile::Edit);
+        permissionSession = initSession(sessionBridge.port(), permissionTurn.token.toLatin1());
+        host.confirmationDecision = ToolCallConfirmation::Decision::Denied;
+        assert(permission(QStringLiteral("Bash"), nextInput).value(QStringLiteral("behavior")) ==
+               QStringLiteral("deny"));
+        assert(host.confirmationCalls == callsBefore + 8);
+        assert(sessionBridge.endTurn(permissionTurn.turnId));
+        host.confirmationDecision = ToolCallConfirmation::Decision::Approved;
+    }
 
     const AgentBridge::Turn turn = bridge.beginTurn(Profile::Read);
     assert(!turn.token.isEmpty());

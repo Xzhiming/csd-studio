@@ -48,6 +48,62 @@ std::string cfgText(const std::string& size,
     return out;
 }
 
+void testWorkspaceIdentity(const fs::path& root) {
+    const bool hadCsdEnv = qEnvironmentVariableIsSet("COCOS_STUDIO_ROOT");
+    const bool hadResEnv = qEnvironmentVariableIsSet("COCOS_RES_ROOT");
+    const QByteArray csdEnv = qgetenv("COCOS_STUDIO_ROOT");
+    const QByteArray resEnv = qgetenv("COCOS_RES_ROOT");
+    qunsetenv("COCOS_STUDIO_ROOT");
+    qunsetenv("COCOS_RES_ROOT");
+
+    const fs::path editor = root / "editor";
+    const fs::path projectA = root / "project-a";
+    const fs::path projectB = root / "project-b";
+    fs::create_directories(editor);
+    fs::create_directories(projectA / "cocosstudio");
+    fs::create_directories(projectA / "res");
+    // Starting from an editor checkout can discover a sibling workspace, but
+    // the checkout must never become the exposed project identity or agent cwd.
+    WorkspacePaths paths(editor);
+    assert(paths.projectRoot() == fs::weakly_canonical(projectA));
+    assert(paths.csdRoot() == fs::weakly_canonical(projectA / "cocosstudio"));
+    assert(paths.csbRoot() == fs::weakly_canonical(projectA / "res"));
+
+    fs::create_directories(projectB / "cocosstudio");
+    paths.setCsdRoot(projectB / "cocosstudio");
+    assert(paths.projectRoot() == fs::weakly_canonical(projectB));
+    assert(paths.csbRoot().empty());
+
+    const fs::path customSource = root / "custom-source";
+    fs::create_directories(customSource);
+    paths.setCsdRoot(customSource);
+    assert(paths.projectRoot() == fs::weakly_canonical(customSource));
+    assert(paths.csbRoot().empty());
+    paths.setCsdRoot({});
+    assert(paths.projectRoot().empty());
+    assert(paths.csdRoot().empty());
+    assert(paths.csbRoot().empty());
+
+    const fs::path isolatedEditor = root / "isolated" / "editor";
+    fs::create_directories(isolatedEditor);
+    const WorkspacePaths unmounted(isolatedEditor);
+    assert(unmounted.projectRoot().empty());
+    assert(unmounted.csdRoot().empty());
+
+    // Explicit environment mounts use the same identity rules, with their own
+    // optional export root taking precedence over the conventional sibling res.
+    qputenv("COCOS_STUDIO_ROOT", QByteArray::fromStdString((projectB / "cocosstudio").u8string()));
+    qputenv("COCOS_RES_ROOT", QByteArray::fromStdString((projectA / "res").u8string()));
+    const WorkspacePaths fromEnv(editor);
+    assert(fromEnv.projectRoot() == fs::weakly_canonical(projectB));
+    assert(fromEnv.csbRoot() == fs::weakly_canonical(projectA / "res"));
+
+    if (hadCsdEnv) qputenv("COCOS_STUDIO_ROOT", csdEnv);
+    else qunsetenv("COCOS_STUDIO_ROOT");
+    if (hadResEnv) qputenv("COCOS_RES_ROOT", resEnv);
+    else qunsetenv("COCOS_RES_ROOT");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -59,6 +115,7 @@ int main(int argc, char** argv) {
         fs::temp_directory_path() /
         ("csdstudio_settings_" + std::to_string(
                                      std::chrono::steady_clock::now().time_since_epoch().count()));
+    testWorkspaceIdentity(root / "workspace-identity");
     fs::create_directories(root / "cocosstudio");
     // WorkspacePaths canonicalizes every path it exposes (on macOS /var is a symlink to
     // /private/var), so expected cfg paths must be canonical too.

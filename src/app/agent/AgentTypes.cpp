@@ -115,11 +115,14 @@ QString profileDescription(Profile profile) {
         case Profile::Read:
             return QStringLiteral("仅读取工具。");
         case Profile::Edit:
-            return QStringLiteral("额外开放写入，全部进撤销栈，可在 Review 页整轮撤销。");
+            return QStringLiteral("开放编辑器写入，文档编辑进入撤销栈。CLI 还可运行 shell 和"
+                                  "读写文件，需要权限时会询问；外部文件修改不在 Review 撤销范围内。");
         case Profile::Export:
-            return QStringLiteral("额外开放导出（export_document），导出到默认输出目录。");
+            return QStringLiteral("在可编辑基础上开放 export_document，导出到默认输出目录；"
+                                  "CLI 的 shell 和文件工具沿用权限询问。");
         case Profile::Full:
-            return QStringLiteral("额外允许自定义导出目录，其余与可导出相同。");
+            return QStringLiteral("允许自定义导出目录。CLI 的 shell 和文件工具跳过权限询问，"
+                                  "可直接执行命令和修改文件；这些外部修改无法通过 Review 撤销。");
     }
     return QString();
 }

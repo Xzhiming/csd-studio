@@ -23,6 +23,16 @@ namespace csdstudio::app::agent {
 
 namespace {
 
+// A Skill whose workflow shells out cannot be executed by the built-in runtime,
+// which has no shell; surface that instead of letting the model claim it can.
+bool toolsNeedShell(const QStringList& tools) {
+    for (const QString& tool : tools) {
+        if (tool.compare(QLatin1String("Bash"), Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
+}
+
+
 QStringList candidateSkillDirs() {
     QStringList dirs;
     const QString envDir = qEnvironmentVariable("CSDSTUDIO_SKILLS_DIR");
@@ -97,6 +107,7 @@ std::vector<AgentSkill> loadManifestSkills(const QString& dir, const QString& so
         skill.sha256 = object.value(QStringLiteral("sha256")).toString().toLower();
         skill.tools = stringList(object.value(QStringLiteral("tools")));
         skill.requires = stringList(object.value(QStringLiteral("requires")));
+        skill.requiresShell = toolsNeedShell(skill.tools);
         skill.sourcePath = dir + QStringLiteral("/") + skill.name +
                            QStringLiteral("/SKILL.md");
 
@@ -191,6 +202,7 @@ std::vector<AgentSkill> loadLooseSkills(const QString& dir, const QString& sourc
         }
         skill.available = true;
         skill.editable = true;
+        skill.requiresShell = toolsNeedShell(skill.tools);
         skills.push_back(std::move(skill));
     }
     return skills;
@@ -557,6 +569,9 @@ QString skillIndexText() {
         } else if (skill.source == QLatin1String("user")) {
             tag = QStringLiteral(" [user]");
         }
+        // Tell the model up front that the workflow needs a shell the built-in
+        // runtime does not have, so it plans around the gap instead of failing.
+        if (skill.requiresShell) tag += QStringLiteral(" [needs shell: CLI only]");
         // Descriptions are written for humans and can run to paragraphs; the
         // index only needs enough to pick a Skill. The full text is one
         // read_skill call away, so cap it hard.

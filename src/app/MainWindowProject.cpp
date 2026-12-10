@@ -102,6 +102,15 @@ void MainWindow::onChangeWorkspaceDir() {
         QStringLiteral("选择 cocosstudio 资源源目录"),
         pathToQString(paths_.csdRoot()));
     if (dir.isEmpty()) return;
+    if (std::filesystem::weakly_canonical(pathFromQString(dir)) == paths_.csdRoot()) return;
+    // Persist and finish under the old root before changing project identity.
+    // Recreate the panel afterwards so CLI resume IDs, built-in history, replay
+    // state and unsent prompts cannot cross into the newly mounted workspace.
+    const bool hadAgentPanel = agentPanel_ != nullptr;
+    if (agentPanel_) {
+        delete agentPanel_;
+        agentPanel_ = nullptr;
+    }
     paths_.setCsdRoot(pathFromQString(dir));
     QSettings().setValue(QLatin1String(mwkeys::kSettingsWorkspaceKey), dir);
     assetCache_->setWorkspacePaths(paths_);
@@ -110,6 +119,7 @@ void MainWindow::onChangeWorkspaceDir() {
     resourcePanel_->setRootPath(dir);
     viewport_->update();
     loadProjectSettings();
+    if (hadAgentPanel) ensureAgentDock();
     outputPanel_->appendLog(QStringLiteral("已切换工程目录至：%1").arg(dir));
 }
 

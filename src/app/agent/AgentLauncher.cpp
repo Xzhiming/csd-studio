@@ -231,7 +231,8 @@ AgentLauncher::CliModelCatalog AgentLauncher::readCliModelCatalog(
 QStringList AgentLauncher::argumentsFor(const QString& configPath,
                                         const QString& prompt,
                                         const QString& model,
-                                        const QString& resumeSessionId) {
+                                        const QString& resumeSessionId,
+                                        ShellAccess shell) {
     // Token and project path never appear here: the token is only in the 0600 MCP
     // config file. --tools "" disables every built-in tool, --strict-mcp-config
     // ignores the user's global MCP servers, and --allowedTools pre-approves only
@@ -239,8 +240,28 @@ QStringList AgentLauncher::argumentsFor(const QString& configPath,
     QStringList arguments{
         QStringLiteral("--mcp-config"), configPath,
         QStringLiteral("--strict-mcp-config"),
-        QStringLiteral("--tools"), QString(),
-        QStringLiteral("--allowedTools"), QStringLiteral("mcp__csdstudio"),
+    };
+    switch (shell) {
+    case ShellAccess::None:
+        // Read-only profile: editor tools only, as before.
+        arguments << QStringLiteral("--tools") << QString();
+        break;
+    case ShellAccess::Ask:
+        // Claude Code's default: built-in tools on, and anything that would
+        // prompt in the terminal is answered by the panel's approval dialog.
+        arguments << QStringLiteral("--tools") << QStringLiteral("default")
+                  << QStringLiteral("--permission-mode") << QStringLiteral("default")
+                  << QStringLiteral("--permission-prompt-tool")
+                  << QStringLiteral("mcp__csdstudio__approve_permission");
+        break;
+    case ShellAccess::Full:
+        arguments << QStringLiteral("--tools") << QStringLiteral("default")
+                  << QStringLiteral("--permission-mode")
+                  << QStringLiteral("bypassPermissions");
+        break;
+    }
+    arguments << QStringLiteral("--allowedTools") << QStringLiteral("mcp__csdstudio");
+    arguments << QStringList{
         QStringLiteral("-p"),
         QStringLiteral("--output-format"), QStringLiteral("stream-json"),
         QStringLiteral("--verbose"),
@@ -309,8 +330,11 @@ bool AgentLauncher::start(const QString& configPath, const QString& prompt,
     }
 
     process_->setProgram(program);
-    process_->setArguments(argumentsFor(configPath, prompt, model_, resumeSessionId_));
-    process_->setWorkingDirectory(QFileInfo(configPath).absolutePath());
+    process_->setArguments(
+        argumentsFor(configPath, prompt, model_, resumeSessionId_, shell_));
+    process_->setWorkingDirectory(workingDirectory_.isEmpty()
+                                      ? QFileInfo(configPath).absolutePath()
+                                      : workingDirectory_);
     process_->setProcessEnvironment(childEnvironment(program));
 
     process_->start();
