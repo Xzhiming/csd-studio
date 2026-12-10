@@ -431,7 +431,9 @@ QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
         box = new QVBoxLayout(holder);
         box->setContentsMargins(0, 0, 0, 0);
         box->setSpacing(4);
-        outer->addWidget(holder);
+        // Without the top alignment the HBox stretches the bubble to the full
+        // row height, turning a one-word message into a tall blue column.
+        outer->addWidget(holder, 0, Qt::AlignTop);
     } else {
         box = new QVBoxLayout(container);
         box->setContentsMargins(0, 0, 0, 0);
