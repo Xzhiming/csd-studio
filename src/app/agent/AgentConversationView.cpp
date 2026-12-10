@@ -433,21 +433,19 @@ QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
         label->setText(text);
     }
 
-    QString background;
-    QString border;
+    // Codex desktop reads as messages, not cards: the user gets a muted grey
+    // bubble on the right, the assistant answers as plain text with no frame.
     if (userRole) {
-        background = QStringLiteral("#2b5494");
-        border = QStringLiteral("#3d6cb9");
+        label->setStyleSheet(
+            QStringLiteral("QLabel { background: #2f3033; border: none; "
+                           "border-radius: 14px; color: #e8eaee; "
+                           "padding: 9px 13px; }"));
+        container->setMaximumWidth(520);
     } else {
-        background = QStringLiteral("#2a2d34");
-        border = QStringLiteral("#3a3d46");
+        label->setStyleSheet(QStringLiteral("QLabel { background: transparent; "
+                                            "border: none; color: #dfe2e8; "
+                                            "padding: 0; }"));
     }
-    // Padding has to live in the stylesheet: a bare QLabel has no layout for
-    // setContentsMargins to apply to.
-    label->setStyleSheet(
-        QStringLiteral("QLabel { background: %1; border: 1px solid %2; "
-                       "border-radius: 6px; color: #dfe2e8; padding: 5px 8px; }")
-            .arg(background, border));
     if (owner) {
         QObject::connect(label, &QLabel::linkActivated, owner,
                          [owner](const QString& path) { owner->requestPath(path); });
@@ -586,7 +584,8 @@ void AgentConversationView::addUserMessage(const QString& text) {
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
-    insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user"), this));
+    insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user"), this),
+                 Qt::AlignRight);
     QJsonObject entry;
     entry.insert(QStringLiteral("kind"), QStringLiteral("user"));
     entry.insert(QStringLiteral("text"), text.trimmed());
@@ -1052,11 +1051,11 @@ void AgentConversationView::appendImageNote(const QString& key,
     it.value().layout->insertWidget(1, note);
 }
 
-void AgentConversationView::insertWidget(QWidget* widget) {
+void AgentConversationView::insertWidget(QWidget* widget, Qt::Alignment alignment) {
     // The first real item replaces the empty state; later items simply stack.
     if (emptyState_) emptyState_->hide();
     // Keep the trailing stretch last so new items stack from the top.
-    layout_->insertWidget(layout_->count() - 1, widget);
+    layout_->insertWidget(layout_->count() - 1, widget, alignment);
     scrollToBottom();
 }
 

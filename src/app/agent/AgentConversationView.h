@@ -104,7 +104,7 @@ private:
         QString text;
     };
 
-    void insertWidget(QWidget* widget);
+    void insertWidget(QWidget* widget, Qt::Alignment alignment = {});
     void scrollToBottom();
     // Adds a gray one-line note under a tool card header (replay: the image
     // exists in the saved transcript but its bytes were never persisted).
