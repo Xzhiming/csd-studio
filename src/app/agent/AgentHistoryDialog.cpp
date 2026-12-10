@@ -31,6 +31,7 @@ namespace {
 
 constexpr int kMaxHistorySessions = 100;
 constexpr int kTitleRole = Qt::UserRole + 1;
+constexpr int kSearchRole = Qt::UserRole + 2;
 // Index into entries_, so filtering can reach the full usage record even if
 // the tree is ever sorted.
 constexpr int kEntryRole = Qt::UserRole + 2;
@@ -41,6 +42,8 @@ struct HistoryEntry {
     QString sessionDir;
     QString title;
     QString firstUserText;
+    // Conversation body, for full-text search in the picker.
+    QString searchText;
     QString timeText;
     QString statusText;
     QString reason;
@@ -85,7 +88,7 @@ public:
         search_ = new QLineEdit(this);
         search_->setClearButtonEnabled(true);
         search_->setPlaceholderText(
-            QStringLiteral("搜索标题、首条指令、时间、状态、用量或会话 id…"));
+            QStringLiteral("搜索标题、对话正文、时间、状态、用量或会话 id…"));
         layout->addWidget(search_);
 
         tree_ = new QTreeWidget(this);
@@ -189,6 +192,7 @@ private:
             HistoryEntry entry;
             entry.sessionDir = dir;
             entry.firstUserText = summary.firstUserText;
+            entry.searchText = summary.searchText;
             entry.entryCount = summary.entryCount;
             entry.usage = sessionUsageFromMeta(meta);
             entry.timeText = summary.updatedAt.isValid()
@@ -249,6 +253,7 @@ private:
             item->setData(0, kEntryRole, index);
             item->setData(0, kTitleRole,
                           entry.firstUserText + QLatin1Char('\n') + entry.reason);
+            item->setData(0, kSearchRole, entry.searchText);
             // Numbers read better right-aligned in a fixed-width column.
             for (int column = 3; column < kColumnCount; ++column) {
                 item->setTextAlignment(column, Qt::AlignRight | Qt::AlignVCenter);
@@ -292,6 +297,11 @@ private:
                 }
                 if (!match) {
                     match = item->data(0, kTitleRole)
+                                .toString()
+                                .contains(needle, Qt::CaseInsensitive);
+                }
+                if (!match) {
+                    match = item->data(0, kSearchRole)
                                 .toString()
                                 .contains(needle, Qt::CaseInsensitive);
                 }

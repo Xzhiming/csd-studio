@@ -111,11 +111,26 @@ SessionSummary sessionSummary(const QString& sessionDir) {
         }
         const QJsonObject entry = document.object();
         ++summary.entryCount;
-        if (summary.firstUserText.isEmpty() &&
-            entry.value(QStringLiteral("kind")).toString() ==
-                QLatin1String("user")) {
+        const QString kind = entry.value(QStringLiteral("kind")).toString();
+        if (summary.firstUserText.isEmpty() && kind == QLatin1String("user")) {
             summary.firstUserText =
                 entry.value(QStringLiteral("text")).toString().simplified().left(200);
+        }
+        // Search the conversation body too, not only the summary columns. The
+        // cap keeps a very long session from bloating the in-memory index.
+        if ((kind == QLatin1String("user") || kind == QLatin1String("assistant")) &&
+            summary.searchText.size() < 20000) {
+            // Cap before collapsing whitespace: a megabyte-long reply should not
+            // be copied in full just to keep its first few hundred words.
+            const QString text = entry.value(QStringLiteral("text"))
+                                     .toString()
+                                     .left(4000)
+                                     .simplified()
+                                     .left(2000);
+            if (!text.isEmpty()) {
+                summary.searchText += text;
+                summary.searchText += QLatin1Char('\n');
+            }
         }
     }
     return summary;

@@ -352,6 +352,10 @@ int main(int argc, char* argv[]) {
     check(summary.firstUserText == QStringLiteral("总结当前工程"),
           "session summary keeps the first user prompt");
     check(summary.updatedAt.isValid(), "session summary has an mtime");
+    check(summary.searchText.contains(QStringLiteral("总结当前工程")),
+          "session summary indexes the user prompts");
+    check(summary.searchText.contains(QStringLiteral("工程包含 3 个节点")),
+          "session summary indexes the assistant replies");
     bool sawBigPayload = false;
     for (const QJsonValue& value : readBack) {
         const QString compact = QString::fromUtf8(

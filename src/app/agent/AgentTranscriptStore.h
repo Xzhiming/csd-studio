@@ -39,6 +39,10 @@ QJsonArray readEntries(const QString& sessionDir, int maxEntries = 2000);
 struct SessionSummary {
     int entryCount = 0;
     QString firstUserText;
+    // Bounded conversation body (user + assistant text) so the history picker
+    // can search what was said, not just the summary columns. Capped during the
+    // single streaming read: 100 sessions must stay cheap to index.
+    QString searchText;
     QDateTime updatedAt;
     bool hasTranscript = false;
 };
