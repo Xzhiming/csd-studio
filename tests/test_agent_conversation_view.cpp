@@ -330,7 +330,7 @@ int main(int argc, char* argv[]) {
         if (label->text() == QStringLiteral("检查一下底部边距")) userLabel = label;
     }
     check(userLabel != nullptr, "user message renders a label");
-    check(userLabel && userLabel->styleSheet().contains(QStringLiteral("#2f3033")),
+    check(userLabel && userLabel->styleSheet().contains(QStringLiteral("#3b3f47")),
           "user message keeps its bubble background");
 
     // Tool runs collapse once the answer lands, and the heading reopens them.

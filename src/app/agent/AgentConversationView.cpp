@@ -419,13 +419,14 @@ QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
     const bool userRole = role == QStringLiteral("user");
     auto* container = new QWidget(parent);
     QVBoxLayout* box = nullptr;
+    QWidget* holder = nullptr;
     if (userRole) {
         // Right-aligned like every chat client: a stretch on the left pins the
         // bubble to the edge no matter how long the message is.
         auto* outer = new QHBoxLayout(container);
         outer->setContentsMargins(0, 0, 0, 0);
         outer->addStretch(1);
-        auto* holder = new QWidget(container);
+        holder = new QWidget(container);
         holder->setMaximumWidth(520);
         box = new QVBoxLayout(holder);
         box->setContentsMargins(0, 0, 0, 0);
@@ -453,9 +454,14 @@ QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
     // bubble on the right, the assistant answers as plain text with no frame.
     if (userRole) {
         label->setStyleSheet(
-            QStringLiteral("QLabel { background: #2f3033; border: none; "
-                           "border-radius: 14px; color: #e8eaee; "
-                           "padding: 9px 13px; }"));
+            QStringLiteral("QLabel { background: #3b3f47; border: none; "
+                           "border-radius: 16px; color: #f2f4f7; "
+                           "padding: 10px 14px; }"));
+        // A word-wrapped QLabel reports a very narrow size hint, which shrank the
+        // bubble to a tall slit. Size it from the text, capped at the max width.
+        const QFontMetrics metrics(label->font());
+        holder->setMinimumWidth(
+            qBound(180, metrics.horizontalAdvance(text) + 40, 500));
     } else {
         label->setStyleSheet(QStringLiteral("QLabel { background: transparent; "
                                             "border: none; color: #dfe2e8; "
