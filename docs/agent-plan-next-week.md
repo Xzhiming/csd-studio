@@ -491,3 +491,9 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   返回错误，不再让用户去批准一个必然失败的操作。`delete_nodes`、`undo_turn`、
   `redo_turn` 各自挂上校验器；`test_agent_bridge` 断言这些错误路径不会触发
   `confirmToolCall`，而仍然可行的调用照旧弹窗。
+- 12-10 续七十二（Skill 索引可按需关闭）：用户级目录会把 `~/.claude/skills` 里
+  与工程无关的 Skill 一并注入模型索引，每轮都付描述 token。管理对话框新增「索引」
+  勾选列（写入 `QSettings` 的 `agent/skills/indexDisabled`），`skillIndexText()`
+  跳过被关掉的条目；Skill 仍可用 `read_skill` 读取，`list_skills` 照常返回。
+  `test_agent_bridge` 断言关闭后索引里不再出现该条目、重新打开后恢复，并把
+  QSettings 指向临时目录以免受开发者本机配置影响。

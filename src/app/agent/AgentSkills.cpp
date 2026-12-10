@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QSet>
+#include <QSettings>
 #include <QStringList>
 
 #include <algorithm>
@@ -344,13 +345,33 @@ std::vector<AgentSkillPreview> previewProjectSkills(const QString& projectRoot,
     return previews;
 }
 
+namespace {
+constexpr auto kIndexDisabledKey = "agent/skills/indexDisabled";
+} // namespace
+
+QStringList skillIndexDisabledNames() {
+    return QSettings().value(QLatin1String(kIndexDisabledKey)).toStringList();
+}
+
+void setSkillIndexEnabled(const QString& name, bool enabled) {
+    if (name.isEmpty()) return;
+    QStringList names = skillIndexDisabledNames();
+    if (enabled) {
+        names.removeAll(name);
+    } else if (!names.contains(name)) {
+        names.append(name);
+    }
+    QSettings().setValue(QLatin1String(kIndexDisabledKey), names);
+}
+
 QString skillIndexText() {
     AgentSkillLibrary& library = AgentSkillLibrary::instance();
     if (!library.loaded()) library.refresh();
     if (library.skills().empty()) return QString();
+    const QStringList disabled = skillIndexDisabledNames();
     QString text = QStringLiteral("Skills (read full text with read_skill):");
     for (const AgentSkill& skill : library.skills()) {
-        if (skill.shadowed) continue;
+        if (skill.shadowed || disabled.contains(skill.name)) continue;
         QString tag;
         if (skill.source == QLatin1String("project")) {
             tag = QStringLiteral(" [project]");

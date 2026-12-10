@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
+#include <QSettings>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -562,6 +563,13 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("CSDStudioTest"));
     app.setApplicationName(QStringLiteral("CSDStudioTest"));
+
+    // Skill index toggles live in QSettings; keep them out of the developer's
+    // real configuration so the index assertions below stay deterministic.
+    QTemporaryDir settingsTmp;
+    assert(settingsTmp.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsTmp.path());
 
     QTemporaryDir temporary;
     assert(temporary.isValid());
@@ -1219,6 +1227,14 @@ int main(int argc, char** argv) {
         assert(timeline->source == QStringLiteral("project"));
         assert(timeline->content.contains("Project override"));
         assert(skillIndexText().contains(QStringLiteral("[project]")));
+
+        // A Skill switched off in the manager stays listed but leaves the model
+        // index, so its description stops costing tokens every turn.
+        setSkillIndexEnabled(QStringLiteral("csd-timeline"), false);
+        assert(!skillIndexText().contains(QStringLiteral("csd-timeline")));
+        assert(library.find(QStringLiteral("csd-timeline")) != nullptr);
+        setSkillIndexEnabled(QStringLiteral("csd-timeline"), true);
+        assert(skillIndexText().contains(QStringLiteral("csd-timeline")));
 
         library.setProjectSkillsEnabled(false);
         library.setProjectRoot(QString());

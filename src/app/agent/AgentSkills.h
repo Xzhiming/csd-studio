@@ -102,6 +102,11 @@ std::vector<AgentSkillPreview> previewProjectSkills(const QString& projectRoot,
 // One-line index injected into the MCP initialize instructions.
 QString skillIndexText();
 
+// Skills switched off in the manager stay listed (and readable) but drop out of
+// that index, so their descriptions stop costing tokens on every turn.
+QStringList skillIndexDisabledNames();
+void setSkillIndexEnabled(const QString& name, bool enabled);
+
 // Composer text for the "design image → UI" workflow: points the model at the
 // csd-design-to-ui Skill and turns the attached mock-up(s) — or, in CLI mode, a
 // project image path — into a concrete task for `docId` (empty = the current

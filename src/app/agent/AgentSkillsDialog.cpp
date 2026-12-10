@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -22,7 +23,8 @@ namespace csdstudio::app::agent {
 
 namespace {
 
-enum Column { NameColumn, SourceColumn, StatusColumn, RevisionColumn, ColumnCount };
+enum Column { NameColumn, SourceColumn, StatusColumn, RevisionColumn, IndexColumn,
+              ColumnCount };
 
 QString sourceLabel(const QString& source) {
     if (source == QLatin1String("project")) return QStringLiteral("工程");
@@ -44,6 +46,8 @@ void populate(QTableWidget* table) {
     AgentSkillLibrary& library = AgentSkillLibrary::instance();
     library.refresh();
     const std::vector<AgentSkill>& skills = library.skills();
+    const QStringList disabled = skillIndexDisabledNames();
+    const QSignalBlocker blocker(table);
 
     table->setRowCount(static_cast<int>(skills.size()));
     for (int row = 0; row < static_cast<int>(skills.size()); ++row) {
@@ -61,6 +65,17 @@ void populate(QTableWidget* table) {
         if (!skill.shadowed && !skill.available) status->setForeground(Qt::red);
         table->setItem(row, StatusColumn, status);
         table->setItem(row, RevisionColumn, makeItem(QString::number(skill.revision)));
+        QTableWidgetItem* indexed = makeItem(QString());
+        indexed->setFlags((indexed->flags() & ~Qt::ItemIsEditable) |
+                          Qt::ItemIsUserCheckable);
+        indexed->setCheckState(disabled.contains(skill.name) ? Qt::Unchecked
+                                                             : Qt::Checked);
+        if (skill.shadowed) {
+            // Shadowed entries never reach the index, so the toggle is moot.
+            indexed->setFlags(indexed->flags() & ~Qt::ItemIsUserCheckable);
+            indexed->setCheckState(Qt::Unchecked);
+        }
+        table->setItem(row, IndexColumn, indexed);
     }
     table->resizeColumnsToContents();
     table->horizontalHeader()->setStretchLastSection(true);
@@ -86,7 +101,8 @@ void showAgentSkillsDialog(QWidget* parent) {
     auto* table = new QTableWidget(&dialog);
     table->setColumnCount(ColumnCount);
     table->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("来源"),
-                                      QStringLiteral("状态"), QStringLiteral("版本")});
+                                      QStringLiteral("状态"), QStringLiteral("版本"),
+                                      QStringLiteral("索引")});
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -95,7 +111,8 @@ void showAgentSkillsDialog(QWidget* parent) {
 
     auto* hint = new QLabel(
         QStringLiteral("用户目录：%1\n内置 Skill 在编辑前会复制到用户目录，"
-                       "不会修改安装包。")
+                       "不会修改安装包。\n取消「索引」后该 Skill 仍可手动读取，"
+                       "但不再注入模型索引，每轮省下它的描述 token。")
             .arg(userSkillsWriteDir()),
         &dialog);
     hint->setObjectName(QStringLiteral("mutedLabel"));
@@ -136,6 +153,16 @@ void showAgentSkillsDialog(QWidget* parent) {
                      [&openSelected](int, int) { openSelected(); });
     QObject::connect(refreshButton, &QPushButton::clicked, &dialog,
                      [table]() { populate(table); });
+    QObject::connect(table, &QTableWidget::itemChanged, &dialog,
+                     [](QTableWidgetItem* item) {
+                         if (item->column() != IndexColumn) return;
+                         AgentSkillLibrary& library = AgentSkillLibrary::instance();
+                         const std::vector<AgentSkill>& skills = library.skills();
+                         const int row = item->row();
+                         if (row < 0 || row >= static_cast<int>(skills.size())) return;
+                         setSkillIndexEnabled(skills[static_cast<size_t>(row)].name,
+                                              item->checkState() == Qt::Checked);
+                     });
     QObject::connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
     QObject::connect(newButton, &QPushButton::clicked, &dialog, [&]() {
         bool ok = false;
