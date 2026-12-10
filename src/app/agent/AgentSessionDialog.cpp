@@ -358,8 +358,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     headerUsageLabel_->setObjectName(QStringLiteral("agentUsage"));
     headerUsageLabel_->setToolTip(
         QStringLiteral("本轮 token 用量与费用估算；完整明细在「设置」里。"));
-    settingsButton_ = new QPushButton(QStringLiteral("设置"), header);
-    settingsButton_->setObjectName(QStringLiteral("settingsButton"));
+    // 设置 shares the footer row with the other panel actions; the header keeps
+    // only identity and usage so there is a single place for buttons.
+    settingsButton_ = new QPushButton(QStringLiteral("设置"), this);
+    settingsButton_->setObjectName(QStringLiteral("ghostButton"));
     settingsButton_->setCursor(Qt::PointingHandCursor);
     settingsButton_->setToolTip(QStringLiteral(
         "运行方式、API Key、上下文预算、费用预算、MCP 端点与诊断信息。"));
@@ -367,7 +369,6 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     headerLayout->addWidget(statusLabel_);
     headerLayout->addStretch(1);
     headerLayout->addWidget(headerUsageLabel_);
-    headerLayout->addWidget(settingsButton_);
     layout->addWidget(header);
 
     // CLI models are chosen here and pinned per launch with `--model`. The list is
@@ -941,6 +942,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     footer->addWidget(historyButton_);
     footer->addWidget(skillsButton_);
     footer->addWidget(changesButton);
+    footer->addWidget(settingsButton_);
     footer->addWidget(moreButton);
     footer->addStretch(1);
     footer->addWidget(stopButton_);
