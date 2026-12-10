@@ -1189,6 +1189,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     });
     connect(builtin_, &BuiltinAgent::usageUpdated, this,
             &AgentSessionDialog::updateUsageDisplay);
+    connect(builtin_, &BuiltinAgent::toolResultsPruned, this, [this]() {
+        appendLog(QStringLiteral("[%1] 较早工具结果已压缩为长度说明，以节省上下文。")
+                      .arg(timestamp()));
+    });
     connect(builtin_, &BuiltinAgent::contextTrimmed, this,
             [this](int removedMessages, qint64 estimatedTokens) {
                 const QString line =

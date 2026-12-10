@@ -240,6 +240,8 @@ signals:
     void imagesPruned(int removedImages);
     // Emitted once per turn when older turns were dropped to fit the budget.
     void contextTrimmed(int removedMessages, qint64 estimatedContextTokens);
+    // Older tool results were collapsed into size notes to save tokens.
+    void toolResultsPruned();
 
 private:
     struct Block {
@@ -289,6 +291,8 @@ private:
     // notes. Screenshots only matter within the turn that took them; keeping
     // them in history re-sends megabytes of base64 on every later request.
     void pruneEarlierTurnImages();
+    // Shrinks tool results from turns before the current one.
+    void pruneEarlierToolResults();
 
     std::unique_ptr<AgentApiTransport> ownedTransport_;
     AgentApiTransport* transport_ = nullptr;

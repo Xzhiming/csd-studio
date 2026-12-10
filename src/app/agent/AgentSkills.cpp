@@ -538,6 +538,9 @@ void setSkillIndexEnabled(const QString& name, bool enabled) {
     QSettings().setValue(QLatin1String(kIndexDisabledKey), names);
 }
 
+// Keep the always-injected index small: it is paid on every single request.
+constexpr int kSkillIndexDescriptionChars = 120;
+
 QString skillIndexText() {
     AgentSkillLibrary& library = AgentSkillLibrary::instance();
     if (!library.loaded()) library.refresh();
@@ -546,17 +549,23 @@ QString skillIndexText() {
     QString text = QStringLiteral("Skills (read full text with read_skill):");
     for (const AgentSkill& skill : library.skills()) {
         if (skill.shadowed || disabled.contains(skill.name)) continue;
+        // An unavailable Skill cannot be read, so its line is pure token cost.
+        if (!skill.available) continue;
         QString tag;
         if (skill.source == QLatin1String("project")) {
             tag = QStringLiteral(" [project]");
         } else if (skill.source == QLatin1String("user")) {
             tag = QStringLiteral(" [user]");
         }
-        text += QStringLiteral("\n- %1: %2%3%4")
-                    .arg(skill.name, skill.description, tag,
-                         skill.available ? QString()
-                                         : QStringLiteral(" (unavailable: %1)")
-                                               .arg(skill.unavailableReason));
+        // Descriptions are written for humans and can run to paragraphs; the
+        // index only needs enough to pick a Skill. The full text is one
+        // read_skill call away, so cap it hard.
+        QString description = skill.description.simplified();
+        if (description.size() > kSkillIndexDescriptionChars) {
+            description = description.left(kSkillIndexDescriptionChars - 1) +
+                          QStringLiteral("…");
+        }
+        text += QStringLiteral("\n- %1: %2%3").arg(skill.name, description, tag);
     }
     return text;
 }

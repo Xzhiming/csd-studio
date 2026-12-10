@@ -15,7 +15,9 @@ namespace {
 // One tool result is billed as input on every later request in the turn. Keep it
 // large enough for a page of nodes or a resource listing, but not so large that
 // a single get_hierarchy dump dominates the conversation.
-constexpr int kMaxToolResultChars = 40000;
+constexpr int kMaxToolResultChars = 16000;
+// Older results keep their existence and size, not their payload.
+constexpr int kKeepToolResultChars = 1200;
 // Anthropic caps a request body; keep a generous per-image ceiling so a huge
 // screenshot cannot fail the whole tool round. The capture tool already returns
 // PNG bytes at viewport size.
@@ -782,6 +784,7 @@ void BuiltinAgent::sendRequest(bool isRetry) {
     // Screenshots from earlier turns are not re-sent; only the current turn's
     // captures stay, which is where the model can still act on them.
     pruneEarlierTurnImages();
+    pruneEarlierToolResults();
     trimConversation();
     resetRequestUsage();
 
@@ -1296,6 +1299,56 @@ void BuiltinAgent::trimConversation() {
         }
         contextTrimNotified_ = true;
     }
+}
+
+// Old tool results are the largest thing in a long conversation: a single
+// document dump can be tens of thousands of characters, and every later request
+// pays for it again. Keep the recent turns intact and replace the bulk of older
+// results with a size note, so whole turns survive trimming for longer.
+void BuiltinAgent::pruneEarlierToolResults() {
+    const QVector<int> starts = turnStarts(messages_);
+    if (starts.size() <= 1) return;
+    const int currentStart = starts.last();
+
+    bool changed = false;
+    for (int i = 0; i < currentStart; ++i) {
+        QJsonObject message = messages_.at(i).toObject();
+        if (!message.value(QStringLiteral("content")).isArray()) continue;
+        QJsonArray content = message.value(QStringLiteral("content")).toArray();
+        bool messageChanged = false;
+        for (int j = 0; j < content.size(); ++j) {
+            QJsonObject block = content.at(j).toObject();
+            if (block.value(QStringLiteral("type")).toString() !=
+                QLatin1String("tool_result")) {
+                continue;
+            }
+            QJsonArray inner = block.value(QStringLiteral("content")).toArray();
+            bool blockChanged = false;
+            for (int k = 0; k < inner.size(); ++k) {
+                QJsonObject item = inner.at(k).toObject();
+                if (item.value(QStringLiteral("type")).toString() !=
+                    QLatin1String("text")) {
+                    continue;
+                }
+                const QString text = item.value(QStringLiteral("text")).toString();
+                if (text.size() <= kKeepToolResultChars) continue;
+                item.insert(QStringLiteral("text"),
+                            QStringLiteral("（较早工具结果已省略，原 %1 字符）")
+                                .arg(text.size()));
+                inner.replace(k, item);
+                blockChanged = true;
+            }
+            if (!blockChanged) continue;
+            block.insert(QStringLiteral("content"), inner);
+            content.replace(j, block);
+            messageChanged = true;
+        }
+        if (!messageChanged) continue;
+        message.insert(QStringLiteral("content"), content);
+        messages_.replace(i, message);
+        changed = true;
+    }
+    if (changed) emit toolResultsPruned();
 }
 
 void BuiltinAgent::pruneEarlierTurnImages() {
