@@ -134,6 +134,10 @@ QString markdownToRichText(const QString& markdown, const QFont& baseFont) {
     document.setMarkdown(hardenSoftBreaks(linkifyPaths(markdown)),
                          QTextDocument::MarkdownDialectGitHub);
     QString html = document.toHtml();
+    // A Markdown image becomes an <img> QLabel cannot resolve for a relative
+    // path: it paints an empty box of the declared size instead of the picture.
+    // Real previews are attached as widgets below the text, so drop the tag.
+    html.remove(QRegularExpression(QStringLiteral("<img[^>]*>")));
     // QLabel does not feed its stylesheet colour into rich text, so without an
     // explicit body colour the message renders nearly black on the dark bubble.
     const QString bodyTag = QStringLiteral("<body style=\"");
