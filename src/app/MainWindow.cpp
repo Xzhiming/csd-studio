@@ -1043,28 +1043,32 @@ void MainWindow::ensureAgentDock() {
         // A path the model mentions opens in the canvas: .csd/.csi as a document
         // tab, pictures in the viewer. Relative paths resolve against the
         // project's csd/csb roots, which is how tools report them.
+        // One resolver feeds both the click handler and the transcript's inline
+        // previews, so a preview can only appear for a path that would open.
+        const auto resolveConversationPath = [this](const QString& raw) -> QString {
+            const QString trimmed = raw.trimmed();
+            if (trimmed.isEmpty()) return {};
+            const QFileInfo direct(trimmed);
+            if (direct.isAbsolute()) {
+                // An absolute link is already the answer: resolving it against
+                // the project roots would invent a bogus path.
+                return direct.exists() ? direct.filePath() : QString();
+            }
+            for (const auto& root : {paths_.csdRoot(), paths_.csbRoot()}) {
+                if (root.empty()) continue;
+                const QString candidate =
+                    pathToQString(root) + QLatin1Char('/') + trimmed;
+                if (QFileInfo::exists(candidate)) return candidate;
+            }
+            return {};
+        };
+        panel->setConversationPathResolver(resolveConversationPath);
         connect(panel, &agent::AgentSessionDialog::filePathActivated, this,
-                [this](const QString& raw) {
+                [this, resolveConversationPath](const QString& raw) {
                     const QString trimmed = raw.trimmed();
                     if (trimmed.isEmpty()) return;
-                    QString path;
-                    const QFileInfo direct(trimmed);
-                    if (direct.isAbsolute()) {
-                        // An absolute link is already the answer: resolving it
-                        // against the project roots would invent a bogus path.
-                        path = direct.filePath();
-                    } else {
-                        for (const auto& root : {paths_.csdRoot(), paths_.csbRoot()}) {
-                            if (root.empty()) continue;
-                            const QString candidate =
-                                pathToQString(root) + QLatin1Char('/') + trimmed;
-                            if (QFileInfo::exists(candidate)) {
-                                path = candidate;
-                                break;
-                            }
-                        }
-                    }
-                    if (path.isEmpty() || !QFileInfo::exists(path)) {
+                    const QString path = resolveConversationPath(trimmed);
+                    if (path.isEmpty()) {
                         outputPanel_->appendLog(
                             QStringLiteral("找不到对话里引用的路径：%1").arg(trimmed));
                         return;

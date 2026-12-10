@@ -3,6 +3,8 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QString>
+
+#include <functional>
 #include <QWidget>
 
 #include "app/agent/AgentCostBudget.h"
@@ -54,6 +56,10 @@ public:
     // The dock's close button and app shutdown both route here; hiding the panel
     // is the host's job.
     void endSession();
+
+    // The transcript embeds previews for image paths it can resolve; the host
+    // supplies project-root knowledge so the panel stays path-agnostic.
+    void setConversationPathResolver(std::function<QString(const QString&)> resolver);
 
 signals:
     // The user clicked a node change in the Review list; the host should switch to

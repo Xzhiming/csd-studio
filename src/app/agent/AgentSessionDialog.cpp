@@ -208,6 +208,11 @@ bool mimeHasAttachableImage(const QMimeData* mime) {
 
 } // namespace
 
+void AgentSessionDialog::setConversationPathResolver(
+    std::function<QString(const QString&)> resolver) {
+    conversationView_->setPathResolver(std::move(resolver));
+}
+
 AgentSessionDialog::AgentSessionDialog(AgentBridge* bridge, QWidget* parent)
     : QWidget(parent), bridge_(bridge) {
     setWindowTitle(QStringLiteral("Agent 会话"));

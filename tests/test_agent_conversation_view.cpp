@@ -322,6 +322,25 @@ int main(int argc, char* argv[]) {
               !fencedLabel->text().contains(QStringLiteral("href=\"ui/Main.csd\"")),
           "paths inside a code fence stay literal");
 
+    // A generated preview file is shown as a picture, not left as a link.
+    QTemporaryDir previewDir;
+    const QString previewPath =
+        previewDir.filePath(QStringLiteral("preview.png"));
+    QImage preview(40, 30, QImage::Format_ARGB32);
+    preview.fill(Qt::darkCyan);
+    check(preview.save(previewPath), "test preview image is written");
+    view.clearConversation();
+    view.setPathResolver([&previewPath](const QString& path) {
+        return path == QStringLiteral("preview.png") ? previewPath : QString();
+    });
+    view.addAssistantText(QStringLiteral("已生成预览 ![图](preview.png)"));
+    bool hasThumb = false;
+    for (QToolButton* button : view.findChildren<QToolButton*>()) {
+        if (button->objectName() == QStringLiteral("bubbleImageThumb")) hasThumb = true;
+    }
+    check(hasThumb, "an image path in a reply renders an inline thumbnail");
+    view.setPathResolver({});
+
     // User text is literal and must not be interpreted as markup.
     const QString literalUser = QStringLiteral("**不要加粗** <b>");
     view.addUserMessage(literalUser);

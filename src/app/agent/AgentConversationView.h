@@ -6,6 +6,8 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QScrollArea>
+
+#include <functional>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -43,6 +45,15 @@ signals:
 public:
     // Friend-free way for the bubble factory to forward a link click.
     void requestPath(const QString& path) { emit pathActivated(path); }
+
+    // Turns a path written in a message into an absolute one (or "" when it
+    // cannot be found). The panel owns project-root knowledge, so it supplies
+    // this: the transcript uses it to embed previews instead of dead links.
+    using PathResolver = std::function<QString(const QString&)>;
+    void setPathResolver(PathResolver resolver) { pathResolver_ = std::move(resolver); }
+    QString resolvePath(const QString& path) const {
+        return pathResolver_ ? pathResolver_(path) : QString();
+    }
 
     void addUserMessage(const QString& text);
     void addAssistantText(const QString& text);
@@ -114,6 +125,8 @@ private:
     int streamEntryIndex_ = -1;
     QString streamText_;
     bool scrollPending_ = false;
+    PathResolver pathResolver_;
+    QWidget* streamBubble_ = nullptr;
 };
 
 } // namespace csdstudio::app::agent

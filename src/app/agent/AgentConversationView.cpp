@@ -278,9 +278,76 @@ void enableTextCopy(QLabel* label) {
     });
 }
 
-QLabel* makeBubble(QWidget* parent, const QString& text, const QString& role,
-                   AgentConversationView* owner) {
-    auto* label = new QLabel(parent);
+// Image files a message points at: explicit Markdown images first, otherwise
+// bare paths ending in an image suffix.
+QStringList imagePathsInText(const QString& text) {
+    QStringList paths;
+    static const QRegularExpression markdownImage(
+        QStringLiteral(R"(!\[[^\]]*\]\(([^)\s]+)\))"));
+    auto matches = markdownImage.globalMatch(text);
+    while (matches.hasNext()) paths.append(matches.next().captured(1));
+    if (!paths.isEmpty()) return paths;
+    static const QRegularExpression bareImage(QStringLiteral(
+        R"((?<![\w/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:png|jpe?g))(?!['\w/.\-]))"));
+    matches = bareImage.globalMatch(text);
+    while (matches.hasNext()) paths.append(matches.next().captured(1));
+    paths.removeDuplicates();
+    return paths;
+}
+
+// A preview the model generated is only useful as a picture: a link to a PNG
+// makes the user open it by hand to see what the turn produced.
+void appendImagePreviews(QVBoxLayout* box, AgentConversationView* owner,
+                         const QString& text) {
+    if (!box || !owner) return;
+    const QStringList raw = imagePathsInText(text);
+    if (raw.isEmpty()) return;
+    QWidget* parent = box->parentWidget();
+    QWidget* row = nullptr;
+    QHBoxLayout* rowLayout = nullptr;
+    constexpr int kThumbSize = 88;
+    for (const QString& path : raw) {
+        const QString resolved = owner->resolvePath(path);
+        if (resolved.isEmpty()) continue;
+        const QImage full(resolved);
+        if (full.isNull()) continue;
+        if (!row) {
+            row = new QWidget(parent);
+            rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(0, 2, 0, 0);
+            rowLayout->setSpacing(6);
+        }
+        auto* thumb = new QToolButton(row);
+        thumb->setObjectName(QStringLiteral("bubbleImageThumb"));
+        thumb->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        thumb->setIconSize(QSize(kThumbSize - 12, kThumbSize - 12));
+        thumb->setFixedSize(kThumbSize, kThumbSize);
+        thumb->setIcon(QIcon(QPixmap::fromImage(
+            full.scaled(kThumbSize - 12, kThumbSize - 12, Qt::KeepAspectRatio,
+                        Qt::SmoothTransformation))));
+        thumb->setCursor(Qt::PointingHandCursor);
+        thumb->setToolTip(QStringLiteral("%1 × %2\n点击查看大图")
+                              .arg(full.width())
+                              .arg(full.height()));
+        thumb->setStyleSheet(QStringLiteral(
+            "QToolButton#bubbleImageThumb { background:#1b1c20;"
+            " border:1px solid #3a3d46; border-radius:6px; padding:2px; }"
+            "QToolButton#bubbleImageThumb:hover { border-color:#5c9dff; }"));
+        const QString rawPath = path;
+        QObject::connect(thumb, &QToolButton::clicked, thumb,
+                         [owner, rawPath](bool) { owner->requestPath(rawPath); });
+        rowLayout->addWidget(thumb);
+    }
+    if (row) box->addWidget(row);
+}
+
+QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
+                   AgentConversationView* owner, QLabel** outLabel = nullptr) {
+    auto* container = new QWidget(parent);
+    auto* box = new QVBoxLayout(container);
+    box->setContentsMargins(0, 0, 0, 0);
+    box->setSpacing(4);
+    auto* label = new QLabel(container);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse |
                                    Qt::LinksAccessibleByMouse);
@@ -314,7 +381,10 @@ QLabel* makeBubble(QWidget* parent, const QString& text, const QString& role,
                          [owner](const QString& path) { owner->requestPath(path); });
     }
     enableTextCopy(label);
-    return label;
+    box->addWidget(label);
+    if (outLabel) *outLabel = label;
+    appendImagePreviews(box, owner, text);
+    return container;
 }
 
 } // namespace
@@ -459,9 +529,10 @@ void AgentConversationView::appendAssistantDelta(const QString& delta) {
         // The first delta often starts with whitespace (a leading newline or
         // indentation). Do not create a bubble that may stay empty forever.
         if (streamText_.trimmed().isEmpty()) return;
-        streamLabel_ =
-            makeBubble(content_, streamText_, QStringLiteral("assistant"), this);
-        insertWidget(streamLabel_);
+        streamBubble_ = makeBubble(content_, streamText_,
+                                   QStringLiteral("assistant"), this,
+                                   &streamLabel_);
+        insertWidget(streamBubble_);
         ++assistantBubbles_;
         QJsonObject entry;
         entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
@@ -501,6 +572,12 @@ void AgentConversationView::finishAssistantText(const QString& text) {
         QJsonObject entry = entries_.at(streamEntryIndex_).toObject();
         entry.insert(QStringLiteral("text"), shown);
         entries_.replace(streamEntryIndex_, entry);
+    }
+    // Previews only make sense once the message is complete: a path arriving in
+    // the last delta would otherwise be missed.
+    if (streamBubble_) {
+        appendImagePreviews(qobject_cast<QVBoxLayout*>(streamBubble_->layout()),
+                            this, shown);
     }
     finalizeStream();
     scrollToBottom();
@@ -683,6 +760,9 @@ void AgentConversationView::finishToolCall(const QString& callId, bool ok,
     // Screenshots returned by the tool (capture_viewport / read_asset_image)
     // render inline; the transcript keeps only the hasImage flag, never bytes.
     if (!images.isEmpty()) addImageThumbs(card.layout, images, card.text);
+    // A tool that writes a preview file mentions its path in the result; show
+    // the picture instead of making the user chase the link.
+    if (images.isEmpty()) appendImagePreviews(card.layout, this, summary);
 
     // Mirror the settled card into the transcript log so a saved session
     // replays with the same OK/FAIL state, not a stuck "运行中".
@@ -788,6 +868,7 @@ int AgentConversationView::replayEntries(const QJsonArray& entries,
 
 void AgentConversationView::finalizeStream() {
     streamLabel_ = nullptr;
+    streamBubble_ = nullptr;
     streamEntryIndex_ = -1;
     streamText_.clear();
 }
