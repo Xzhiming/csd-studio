@@ -44,6 +44,7 @@ public:
         QString agentImagePath;
         // Expands the Agent panel's 设置 section before the screenshot.
         bool agentSettings = false;
+        bool agentSkills = false;
         bool skewSet = false;
         double skewX = 0.0;
         double skewY = 0.0;

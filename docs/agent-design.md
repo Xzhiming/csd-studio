@@ -699,7 +699,7 @@ bool undoTurn(const std::vector<std::string>& stepIds, std::string* err);
 
 - Skill 随应用发布：源码位于 `packaging/agent/skills/<name>/SKILL.md`，构建时复制到 app bundle 的 `Resources/agent/skills`（Windows 为可执行文件旁的 `agent/skills`）；开发态直接读源目录。
 - 清单：`packaging/agent/skills/manifest.json`，包含 `name`、`revision`、`sha256`、`description`、`tools`、`requires`（所需工具/效果）。
-- 多来源：除随包发布的内置 Skill 外，还读取用户级目录 `~/.claude/skills`（Claude 规范目录，无 manifest，按 `SKILL.md` frontmatter 解析 `name`/`description`/`revision`/`allowed-tools`）与 `~/.csdstudio/skills`（管理器写入与「编辑内置」时的复制落点），可用 `CSDSTUDIO_USER_SKILLS_DIR` 覆盖。优先级 工程 > 用户 > 内置；被覆盖的同名条目保留但标记 `shadowed`，不进入模型索引，也不被 `list_skills`/`read_skill` 返回。面板「技能」对话框列出全部来源并支持编辑：内置 Skill 先整目录复制到用户目录再打开，安装包保持只读；「索引」列可逐个关掉注入（写入 `QSettings` 的 `agent/skills/indexDisabled`），关掉的 Skill 仍可用 `read_skill` 读取，只是不再占用每轮 token。上游 `cocos-ui-rebuild` 的更新因此可直接生效，`check_sync.py` 退化为没有用户目录时的兜底校验。
+- 多来源：除随包发布的内置 Skill 外，还读取用户级目录 `~/.claude/skills`（Claude 规范目录，无 manifest，按 `SKILL.md` frontmatter 解析 `name`/`description`/`revision`/`allowed-tools`）与 `~/.csdstudio/skills`（管理器写入与「编辑内置」时的复制落点），可用 `CSDSTUDIO_USER_SKILLS_DIR` 覆盖。优先级 工程 > 用户 > 内置；被覆盖的同名条目保留但标记 `shadowed`，不进入模型索引，也不被 `list_skills`/`read_skill` 返回。面板「技能」对话框按 Claude / Codex 的 Skill 管理形态实现增删查改：顶部搜索（名称 / 描述 / 来源 / 路径）、表格列出全部来源、选中后显示详情（描述、路径、可用工具、不可用或被覆盖原因）、「新建」写用户目录模板、「编辑」内置先整目录复制到用户目录再打开（安装包保持只读）、「删除」仅对用户 / 工程 Skill 生效并二次确认（删除用户目录的同名覆盖后，内置版本自动恢复；删除工程 Skill 会同时从工程 manifest 移除该条目）。默认优先级 工程 > 用户 > 内置，但同名条目可用「优先使用」按名字改选来源（存 `QSettings` 的 `agent/skills/sourceOverride`，再点一次恢复默认）；工程 Skill 就地编辑后哈希不再匹配，点「更新哈希」把新的 sha256 写回 manifest 并递增 revision。「索引」列可逐个关掉注入（写入 `QSettings` 的 `agent/skills/indexDisabled`），关掉的 Skill 仍可用 `read_skill` 读取，只是不再占用每轮 token。上游 `cocos-ui-rebuild` 的更新因此可直接生效，`check_sync.py` 退化为没有用户目录时的兜底校验。
 - 启动时校验哈希；不匹配则拒绝加载该 Skill。
 - 注入方式（运行时无关）：
   1. Agent 启动时在 system prompt / 首条上下文中注入 Skill 索引（名称 + 一句话描述 + 所需工具是否可用）。
@@ -979,14 +979,14 @@ AgentEvent {
 ### 12.1 Agent 面板
 
 - 位置：可停靠 Dock（右侧或底部），与现有面板体系一致。
-- 组成（续二十六重做布局）：
-  - 顶部卡片：`Agent` 标题 + 彩色状态点（运行中 / 异常 / 就绪 / 待命）+ 本轮 token/费用徽标 +「运行方式」「权限」两个下拉，常用决策与消耗一眼可见。
-  - 输入卡片底部：模型下拉紧邻发送按钮（与主流 Agent 产品一致），按运行方式切换：CLI 读 settings.json 的 modelPicker，内置为带费用提示的预设（Sonnet / Opus / Haiku / Fable，可手填代理模型 ID）；选择写入 QSettings 并跨启动保留。运行中「停止」替换「发送」，失败后才出现「重试」。
-  - 「设置」折叠区（默认收起）：MCP 端点 / 本轮 token / 配置路径、CLI 本次模型与用量、内置 API Key / 上下文预算 / 用量、环境自检、兜底命令。上下文预算默认 128k，选项 64k / 128k / 200k，超预算先丢弃最早的整轮。
-  - 标签页：会话 / Review / Activity / 上下文 / 日志；标签最小宽度改为自适应，不再出现滚动箭头。
-  - 会话页：用户消息按原文显示；助手消息按 GitHub 风格 Markdown 渲染（标题 / 列表 / 粗体 / 代码块 / 表格），单换行保留为换行；右键「复制全文」复制原始 Markdown，历史回放使用同一渲染。
-  - 输入卡片：多行指令框 + 附件工具条（添加图片、截图、粘贴、清除、设计图 → UI）+ 停止 / 重试 / 发送；发送在无内容时禁用。附件来源：文件选择、剪贴板粘贴（Cmd/Ctrl+V）、当前视口截图、从资源面板或 Finder 拖入图片；附件在指令框上方以 88×88 缩略图显示，每张带 × 可单独移除，点击缩略图打开图片查看器。
-  - 底部轻量操作区：历史会话、重新开始、复制命令（会话级），右侧结束会话 / 关闭。
+- 组成（续七十三按 Claude / Codex 类产品重做布局：主页只留对话与输入框，其余收进对话框与菜单）：
+  - 顶部单行：`Agent` 标题 + 彩色状态点 + 本轮 token/费用徽标 +「设置」入口；不再占用两行常驻表单。
+  - 设置对话框（点顶部「设置」打开）：运行方式、MCP 端点 / 本轮 token / 配置路径、费用预算、CLI 本次模型与用量、内置 API Key / 上下文预算 / 用量、环境自检、兜底命令；底部「诊断信息…」再开一个只读窗口放上下文与日志。上下文预算默认 128k，选项 64k / 128k / 200k，超预算先丢弃最早的整轮。
+  - 输入卡片底栏：权限下拉与模型下拉紧邻发送按钮（与主流 Agent 产品一致），按运行方式切换：CLI 读 settings.json 的 modelPicker，内置为带费用提示的预设（Sonnet / Opus / Haiku / Fable，可手填代理模型 ID）；选择写入 QSettings 并跨启动保留。运行中「停止」替换「发送」，失败后才出现「重试」。
+  - 标签页：对话 / Review / Activity。上下文与日志不再是常驻标签，移入「设置 → 诊断信息…」。
+  - 会话页：用户消息按原文显示；助手消息按 GitHub 风格 Markdown 渲染（标题 / 列表 / 粗体 / 代码块 / 表格），单换行保留为换行；右键「复制全文」复制原始 Markdown，历史回放使用同一渲染。回复里出现的工程路径（`ui/Main.csd`、`images/bg.png`、`.csi`、`.csb`、`.plist` 等）渲染为链接：点击文档打开到画布标签页，图片走图片查看器；相对路径按工程 `csdRoot` / `csbRoot` 解析，代码块里的路径保持原样不加链接。
+  - 输入卡片：多行指令框 + 附件 chip 行（＋图片、截图、设计图 → UI；粘贴走 Cmd/Ctrl+V，清除走每张缩略图的 ×）+ 停止 / 重试 / 发送；发送在无内容时禁用。附件来源：文件选择、剪贴板粘贴（Cmd/Ctrl+V）、当前视口截图、从资源面板或 Finder 拖入图片；附件在指令框上方以 88×88 缩略图显示，每张带 × 可单独移除，点击缩略图打开图片查看器；缩略图右键提供「复制图片 / 查看大图 / 标注 / 移除」，指令框中未选中文本时按 Cmd/Ctrl+C 直接复制待发送的截图，查看器顶部也有「复制图片」按钮与同一快捷键。
+  - 底部轻量操作区：历史会话、技能、更多（导出会话 / 重新开始 / 复制命令），右侧结束会话 / 关闭。
   - 空会话引导：标题、说明与三个起始建议（总结当前工程 / 检查资源问题 / 梳理节点命名），点击只填入输入框不自动发送。
   - 状态：当前文档、选中节点、MCP 连接状态、token 用量（若可得）。
 - 工具卡片显示：

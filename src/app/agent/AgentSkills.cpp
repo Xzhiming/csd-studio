@@ -6,15 +6,18 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QStringList>
 
 #include <algorithm>
+#include <functional>
 
 namespace csdstudio::app::agent {
 
@@ -195,6 +198,112 @@ std::vector<AgentSkill> loadLooseSkills(const QString& dir, const QString& sourc
 
 } // namespace
 
+namespace {
+constexpr auto kSourceOverrideKey = "agent/skills/sourceOverride";
+
+QString sha256HexOf(const QByteArray& bytes) {
+    return QString::fromLatin1(
+        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+// Rewrites one entry of <dir>/manifest.json through `edit`. Every other key is
+// preserved, so a hand-maintained manifest keeps its structure.
+bool rewriteManifestEntry(const QString& dir, const QString& name,
+                          const std::function<void(QJsonObject&)>& edit,
+                          bool remove, QString* errorOut) {
+    auto fail = [errorOut](const QString& why) {
+        if (errorOut) *errorOut = why;
+        return false;
+    };
+    const QString path = dir + QStringLiteral("/manifest.json");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return fail(QStringLiteral("无法读取 %1。").arg(path));
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+    file.close();
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        return fail(QStringLiteral("manifest.json 不是有效的 JSON 对象。"));
+    }
+    QJsonObject root = document.object();
+    QJsonArray skills = root.value(QStringLiteral("skills")).toArray();
+    bool found = false;
+    for (int i = 0; i < skills.size(); ++i) {
+        QJsonObject entry = skills.at(i).toObject();
+        if (entry.value(QStringLiteral("name")).toString() != name) continue;
+        found = true;
+        if (remove) {
+            skills.removeAt(i);
+        } else {
+            edit(entry);
+            skills.replace(i, entry);
+        }
+        break;
+    }
+    if (!found) return fail(QStringLiteral("manifest 里没有 %1。").arg(name));
+    root.insert(QStringLiteral("skills"), skills);
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) return fail(QStringLiteral("无法写入 %1。").arg(path));
+    out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!out.commit()) return fail(QStringLiteral("无法写入 %1。").arg(path));
+    if (errorOut) errorOut->clear();
+    return true;
+}
+
+QJsonObject sourceOverrides() {
+    const QByteArray raw =
+        QSettings().value(QLatin1String(kSourceOverrideKey)).toString().toUtf8();
+    return QJsonDocument::fromJson(raw).object();
+}
+} // namespace
+
+bool deleteSkill(const AgentSkill& skill, QString* errorOut) {
+    auto fail = [errorOut](const QString& message) {
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+    if (skill.source == QLatin1String("builtin")) {
+        return fail(QStringLiteral("内置 Skill 不能删除；可先复制到用户目录再编辑。"));
+    }
+    const QString dir = QFileInfo(skill.sourcePath).absolutePath();
+    const QString canonical = QFileInfo(dir).canonicalFilePath();
+    if (canonical.isEmpty()) {
+        return fail(QStringLiteral("找不到目录：%1").arg(dir));
+    }
+    // Only delete inside a Skill root: a symlinked or hand-edited sourcePath
+    // must not turn this into "remove any directory".
+    auto under = [&canonical](const QString& root) {
+        const QString expanded = QDir(root).canonicalPath();
+        return !expanded.isEmpty() &&
+               (canonical == expanded ||
+                canonical.startsWith(expanded + QLatin1Char('/')));
+    };
+    bool allowed = false;
+    for (const QString& root : userSkillDirs()) allowed = allowed || under(root);
+    const QString projectRoot = AgentSkillLibrary::instance().projectRoot();
+    if (!projectRoot.isEmpty()) {
+        allowed = allowed || under(projectSkillsDir(projectRoot));
+    }
+    if (!allowed) {
+        return fail(QStringLiteral("只允许删除用户目录或本工程目录下的 Skill。"));
+    }
+    if (!QDir(canonical).removeRecursively()) {
+        return fail(QStringLiteral("无法删除 %1").arg(canonical));
+    }
+    // A project Skill is listed in its manifest; leaving the entry behind would
+    // keep showing a Skill whose file is gone.
+    if (skill.source == QLatin1String("project")) {
+        const QString manifestDir = QFileInfo(canonical).absolutePath();
+        QString manifestError;
+        if (!rewriteManifestEntry(manifestDir, skill.name, {}, /*remove=*/true,
+                                  &manifestError)) {
+            AgentSkillLibrary::instance().refresh();
+            return fail(manifestError);
+        }
+    }
+    AgentSkillLibrary::instance().refresh();
+    return true;
+}
+
 QStringList userSkillDirs() {
     QStringList dirs;
     // Override for tests and portable installs; otherwise the canonical Claude
@@ -246,6 +355,49 @@ bool copySkillToUserDir(const AgentSkill& skill, QString* targetPath,
     }
     if (errorOut) errorOut->clear();
     return true;
+}
+
+
+QString skillSourceOverride(const QString& name) {
+    return sourceOverrides().value(name).toString();
+}
+
+void setSkillSourceOverride(const QString& name, const QString& source) {
+    if (name.isEmpty()) return;
+    QJsonObject overrides = sourceOverrides();
+    if (source.isEmpty()) {
+        overrides.remove(name);
+    } else {
+        overrides.insert(name, source);
+    }
+    QSettings().setValue(QLatin1String(kSourceOverrideKey),
+                         QString::fromUtf8(QJsonDocument(overrides).toJson(QJsonDocument::Compact)));
+    AgentSkillLibrary::instance().refresh();
+}
+
+bool updateProjectSkillHash(const AgentSkill& skill, QString* errorOut) {
+    if (skill.source != QLatin1String("project")) {
+        if (errorOut) *errorOut = QStringLiteral("只有工程 Skill 的哈希可以就地更新。");
+        return false;
+    }
+    QFile file(skill.sourcePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (errorOut) *errorOut = QStringLiteral("无法读取 SKILL.md。");
+        return false;
+    }
+    const QString hash = sha256HexOf(file.readAll());
+    file.close();
+    const QString dir = QFileInfo(QFileInfo(skill.sourcePath).absolutePath()).absolutePath();
+    const bool ok = rewriteManifestEntry(
+        dir, skill.name,
+        [&hash](QJsonObject& entry) {
+            entry.insert(QStringLiteral("sha256"), hash);
+            entry.insert(QStringLiteral("revision"),
+                         entry.value(QStringLiteral("revision")).toInt() + 1);
+        },
+        /*remove=*/false, errorOut);
+    if (ok) AgentSkillLibrary::instance().refresh();
+    return ok;
 }
 
 QString projectSkillsDir(const QString& projectRoot) {
@@ -300,12 +452,34 @@ void AgentSkillLibrary::refresh() {
         }
     }
 
-    QSet<QString> seen;
-    auto append = [this, &seen](std::vector<AgentSkill>&& batch, bool editable) {
+    // Winner per name: the default order below, unless the user pinned a source
+    // for that name in the manager.
+    QHash<QString, QString> winners;
+    auto noteWinner = [&winners](const std::vector<AgentSkill>& batch) {
+        for (const AgentSkill& skill : batch) {
+            if (!winners.contains(skill.name)) winners.insert(skill.name, skill.source);
+        }
+    };
+    noteWinner(projectSkills);
+    noteWinner(userSkills);
+    noteWinner(builtinSkills);
+    const QJsonObject overrides = sourceOverrides();
+    for (auto it = overrides.begin(); it != overrides.end(); ++it) {
+        const QString source = it.value().toString();
+        const auto provides = [&source, &it](const std::vector<AgentSkill>& batch) {
+            return std::any_of(batch.begin(), batch.end(), [&](const AgentSkill& skill) {
+                return skill.name == it.key() && skill.source == source;
+            });
+        };
+        if (provides(projectSkills) || provides(userSkills) || provides(builtinSkills)) {
+            winners.insert(it.key(), source);
+        }
+    }
+
+    auto append = [this, &winners](std::vector<AgentSkill>&& batch, bool editable) {
         for (AgentSkill& skill : batch) {
             skill.editable = editable;
-            skill.shadowed = seen.contains(skill.name);
-            if (!skill.shadowed) seen.insert(skill.name);
+            skill.shadowed = winners.value(skill.name) != skill.source;
             skills_.push_back(std::move(skill));
         }
     };

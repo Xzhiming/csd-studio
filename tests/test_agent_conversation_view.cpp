@@ -286,8 +286,41 @@ int main(int argc, char* argv[]) {
           "single newlines stay line breaks instead of collapsing to spaces");
     check(view.exportEntries().last().toObject().value("text").toString() == markdown,
           "the transcript keeps the raw markdown");
-    QAction* copyAction = markdownLabel ? markdownLabel->actions().value(0) : nullptr;
-    check(copyAction != nullptr, "assistant bubble offers a copy action");
+    check(markdownLabel &&
+              markdownLabel->contextMenuPolicy() == Qt::CustomContextMenu &&
+              markdownLabel->focusPolicy() == Qt::ClickFocus,
+          "transcript text offers copy and takes focus for Cmd/Ctrl+C");
+
+    // A project path in a reply is clickable; one inside a code fence is not.
+    view.clearConversation();
+    const QString withPath = QStringLiteral("改一下 ui/Main.csd 和 images/bg.png");
+    view.addAssistantText(withPath);
+    QLabel* pathLabel = visibleAssistantLabel(withPath);
+    check(pathLabel &&
+              pathLabel->text().contains(QStringLiteral("href=\"ui/Main.csd\"")),
+          "project paths in a reply become clickable links");
+    // A link the model already wrote must keep its own target: wrapping the
+    // visible name would put a relative href on top of the absolute one.
+    view.clearConversation();
+    const QString absoluteLink =
+        QStringLiteral("[DepartureSupport.csd](/tmp/project/DepartureSupport.csd)");
+    view.addAssistantText(absoluteLink);
+    QLabel* existingLinkLabel = visibleAssistantLabel(absoluteLink);
+    check(existingLinkLabel &&
+              existingLinkLabel->text().contains(
+                  QStringLiteral("href=\"/tmp/project/DepartureSupport.csd\"")),
+          "an absolute markdown link keeps its own target");
+    check(existingLinkLabel &&
+              !existingLinkLabel->text().contains(
+                  QStringLiteral("href=\"DepartureSupport.csd\"")),
+          "the link text is not wrapped into a second relative link");
+
+    const QString fencedPath = QStringLiteral("```\nui/Main.csd\n```");
+    view.addAssistantText(fencedPath);
+    QLabel* fencedLabel = visibleAssistantLabel(fencedPath);
+    check(fencedLabel &&
+              !fencedLabel->text().contains(QStringLiteral("href=\"ui/Main.csd\"")),
+          "paths inside a code fence stay literal");
 
     // User text is literal and must not be interpreted as markup.
     const QString literalUser = QStringLiteral("**不要加粗** <b>");

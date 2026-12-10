@@ -12,9 +12,12 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMenu>
+#include <QRegularExpression>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
@@ -65,13 +68,70 @@ QString hardenSoftBreaks(const QString& markdown) {
 // Both agent runtimes emit Markdown (headings, lists, bold, fenced code,
 // tables). Rendering it keeps the transcript readable instead of showing the
 // `**` and ``` markers verbatim. Qt's GitHub dialect covers what models emit.
+// True when [start, end) already sits inside a Markdown link — either its text
+// (`[path](...)`) or its target (`(...)`). Wrapping those turned a real link into
+// a nested one, and a click then fired the inner relative href instead of the
+// path the model wrote.
+bool insideMarkdownLink(const QString& line, int start, int end) {
+    const int openBracket = line.lastIndexOf(QLatin1Char('['), start);
+    if (openBracket >= 0) {
+        const int closeBracket = line.indexOf(QLatin1Char(']'), end);
+        if (closeBracket >= 0 && line.mid(closeBracket, 2) == QLatin1String("](")) {
+            return true;
+        }
+    }
+    const int openParen = line.lastIndexOf(QLatin1Char('('), start);
+    if (openParen >= 0 && line.indexOf(QLatin1Char(')'), end) >= 0 &&
+        line.lastIndexOf(QLatin1Char(']'), openParen) >= 0) {
+        return true;
+    }
+    return false;
+}
+
+// Wraps project paths in Markdown links before the document is built, so a path
+// the model mentions (ui/Main.csd, images/bg.png) is clickable in the transcript.
+// Fenced code and existing links are left alone.
+QString linkifyPaths(const QString& markdown) {
+    // Relative ("ui/Main.csd"), bare ("Main.csd") and absolute
+    // ("/Volumes/…/Main.csd") paths all qualify.
+    static const QRegularExpression pattern(QStringLiteral(
+        R"((?<![\w/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:csd|csi|csb|png|jpe?g|plist))(?!['\w/.\-]))"));
+    QStringList lines = markdown.split(QLatin1Char('\n'));
+    bool inFence = false;
+    for (QString& line : lines) {
+        if (line.trimmed().startsWith(QLatin1String("```"))) {
+            inFence = !inFence;
+            continue;
+        }
+        if (inFence) continue;
+        QString out;
+        int last = 0;
+        auto matches = pattern.globalMatch(line);
+        while (matches.hasNext()) {
+            const QRegularExpressionMatch match = matches.next();
+            const int start = match.capturedStart(1);
+            const int end = match.capturedEnd(1);
+            if (insideMarkdownLink(line, start, end)) continue;
+            const QString path = match.captured(1);
+            out += line.mid(last, start - last);
+            out += QStringLiteral("[%1](%1)").arg(path);
+            last = end;
+        }
+        if (last > 0) {
+            out += line.mid(last);
+            line = out;
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
 QString markdownToRichText(const QString& markdown, const QFont& baseFont) {
     QTextDocument document;
     document.setDocumentMargin(0);
     // Without this the document falls back to "Sans Serif" at 9pt, ignoring the
     // app font (and logging a missing-font warning on macOS).
     document.setDefaultFont(baseFont);
-    document.setMarkdown(hardenSoftBreaks(markdown),
+    document.setMarkdown(hardenSoftBreaks(linkifyPaths(markdown)),
                          QTextDocument::MarkdownDialectGitHub);
     QString html = document.toHtml();
     // QLabel does not feed its stylesheet colour into rich text, so without an
@@ -181,10 +241,50 @@ QString compactInput(const QJsonObject& input) {
     return text;
 }
 
-QLabel* makeBubble(QWidget* parent, const QString& text, const QString& role) {
+// Transcript text is read-only, so Cmd/Ctrl+C has to be wired up by hand: a
+// QLabel copies nothing on its own, and without a focus policy the shortcut
+// never reaches it in the first place.
+void enableTextCopy(QLabel* label) {
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                   Qt::LinksAccessibleByMouse);
+    label->setFocusPolicy(Qt::ClickFocus);
+    label->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    QObject::connect(label, &QLabel::customContextMenuRequested, label,
+                     [label](const QPoint& pos) {
+                         const QString selected = label->selectedText();
+                         QMenu menu(label);
+                         QAction* copySelection =
+                             menu.addAction(QStringLiteral("复制选中"));
+                         copySelection->setEnabled(!selected.isEmpty());
+                         menu.addAction(QStringLiteral("复制全文"));
+                         QAction* chosen = menu.exec(label->mapToGlobal(pos));
+                         if (!chosen) return;
+                         if (chosen == copySelection) {
+                             QGuiApplication::clipboard()->setText(selected);
+                             return;
+                         }
+                         const QString markdown =
+                             label->property(kMarkdownTextProperty).toString();
+                         QGuiApplication::clipboard()->setText(
+                             markdown.isEmpty() ? label->text() : markdown);
+                     });
+
+    auto* copyShortcut = new QShortcut(QKeySequence::Copy, label);
+    copyShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(copyShortcut, &QShortcut::activated, label, [label]() {
+        const QString selected = label->selectedText();
+        if (!selected.isEmpty()) QGuiApplication::clipboard()->setText(selected);
+    });
+}
+
+QLabel* makeBubble(QWidget* parent, const QString& text, const QString& role,
+                   AgentConversationView* owner) {
     auto* label = new QLabel(parent);
     label->setWordWrap(true);
-    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                   Qt::LinksAccessibleByMouse);
+    label->setOpenExternalLinks(false);
     const bool userRole = role == QStringLiteral("user");
     if (!userRole) {
         setAssistantBubbleText(label, text);
@@ -209,15 +309,11 @@ QLabel* makeBubble(QWidget* parent, const QString& text, const QString& role) {
         QStringLiteral("QLabel { background: %1; border: 1px solid %2; "
                        "border-radius: 6px; color: #dfe2e8; padding: 5px 8px; }")
             .arg(background, border));
-    if (!userRole) {
-        auto* copy = new QAction(QStringLiteral("复制全文"), label);
-        label->addAction(copy);
-        label->setContextMenuPolicy(Qt::ActionsContextMenu);
-        QObject::connect(copy, &QAction::triggered, label, [label]() {
-            QGuiApplication::clipboard()->setText(
-                label->property(kMarkdownTextProperty).toString());
-        });
+    if (owner) {
+        QObject::connect(label, &QLabel::linkActivated, owner,
+                         [owner](const QString& path) { owner->requestPath(path); });
     }
+    enableTextCopy(label);
     return label;
 }
 
@@ -336,7 +432,7 @@ void AgentConversationView::clearConversation() {
 void AgentConversationView::addUserMessage(const QString& text) {
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
-    insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user")));
+    insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user"), this));
     QJsonObject entry;
     entry.insert(QStringLiteral("kind"), QStringLiteral("user"));
     entry.insert(QStringLiteral("text"), text.trimmed());
@@ -347,7 +443,7 @@ void AgentConversationView::addAssistantText(const QString& text) {
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
     insertWidget(
-        makeBubble(content_, text.trimmed(), QStringLiteral("assistant")));
+        makeBubble(content_, text.trimmed(), QStringLiteral("assistant"), this));
     ++assistantBubbles_;
     QJsonObject entry;
     entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
@@ -364,7 +460,7 @@ void AgentConversationView::appendAssistantDelta(const QString& delta) {
         // indentation). Do not create a bubble that may stay empty forever.
         if (streamText_.trimmed().isEmpty()) return;
         streamLabel_ =
-            makeBubble(content_, streamText_, QStringLiteral("assistant"));
+            makeBubble(content_, streamText_, QStringLiteral("assistant"), this);
         insertWidget(streamLabel_);
         ++assistantBubbles_;
         QJsonObject entry;
@@ -414,7 +510,7 @@ void AgentConversationView::addSystemLine(const QString& text) {
     finalizeStream();
     auto* label = new QLabel(text, content_);
     label->setWordWrap(true);
-    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    enableTextCopy(label);
     label->setStyleSheet(
         QStringLiteral("QLabel { color: #8b919d; font-size: 11px; "
                        "padding: 1px 4px; }"));
@@ -488,7 +584,7 @@ void AgentConversationView::addToolCall(const QString& callId,
     if (!inputText.isEmpty()) {
         auto* inputLabel = new QLabel(inputText, details);
         inputLabel->setWordWrap(true);
-        inputLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        enableTextCopy(inputLabel);
         inputLabel->setStyleSheet(
             QStringLiteral("QLabel { color: #9aa2b0; font-family: Menlo, monospace; "
                            "font-size: 11px; border: none; background: transparent; }"));
@@ -497,7 +593,7 @@ void AgentConversationView::addToolCall(const QString& callId,
 
     auto* summaryLabel = new QLabel(details);
     summaryLabel->setWordWrap(true);
-    summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    enableTextCopy(summaryLabel);
     summaryLabel->setStyleSheet(
         QStringLiteral("QLabel { color: #9aa2b0; border: none; "
                        "background: transparent; }"));

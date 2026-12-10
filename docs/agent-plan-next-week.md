@@ -497,3 +497,54 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   跳过被关掉的条目；Skill 仍可用 `read_skill` 读取，`list_skills` 照常返回。
   `test_agent_bridge` 断言关闭后索引里不再出现该条目、重新打开后恢复，并把
   QSettings 指向临时目录以免受开发者本机配置影响。
+- 12-10 续七十三（Agent 面板按成熟产品重做布局）：去掉常驻的两行设置表单和五标签页，
+  主页只留「单行头部（标题 / 状态 / 用量 / 设置）+ 对话 + 输入卡片 + 轻量底栏」。
+  运行方式、MCP 端点、费用预算、API Key、上下文预算、环境自检与兜底命令收进设置
+  对话框，「诊断信息…」再开只读窗口放上下文与日志；权限与模型下拉移到输入框底栏，
+  附件按钮缩成 chip 行（粘贴、清除不再各占一个按钮），导出 / 重新开始 / 复制命令并入
+  「更多」菜单。`--smoke-agent-settings` 改为点击设置并截取对话框。
+- 12-10 续七十四（Skill 管理补全增删查改）：对话框按 Claude / Codex 的 Skill 列表形态
+  重做——顶部搜索（名称 / 描述 / 来源 / 路径，仅隐藏行、保持行号与库索引一致）、
+  选中行显示详情（描述 / 路径 / 可用工具 / 不可用或被覆盖原因）、新建 / 编辑 / 删除
+  三个操作按钮（删除默认禁用，内置不可删，用户与工程 Skill 删除前二次确认）。
+  新增 `AgentSkills::deleteSkill`：拒绝内置条目，且只允许删除位于用户目录或本工程
+  Skill 根之下的目录（canonical 路径校验），删掉同名用户覆盖后内置版本自动恢复。
+  `test_agent_bridge` 覆盖复制后删除恢复内置、内置删除被拒。新增
+  `--smoke-agent-skills` 用于截图该对话框。
+- 12-10 续七十五（附带的截图可以复制出来）：输入框只处理了粘贴，截图附件没有复制出口。
+  现在指令框内未选中文本时 Cmd/Ctrl+C 复制待发送的截图；缩略图右键菜单提供
+  复制图片 / 查看大图 / 标注 / 移除；图片查看器顶部新增「复制图片」按钮与同一快捷键，
+  复制的是全分辨率原图。`test_resource_panel` 断言查看器复制后剪贴板里确有图片。
+- 12-10 续七十六（修复 Skill 管理点击崩溃）：崩溃报告显示
+  `createAgentSkillsDialog::$_9` 在选中行时触发（EXC_BAD_ACCESS）。原因是该函数里所有
+  信号处理都用 `[&]` 捕获栈上局部变量；对话框一旦比函数活得久（`createAgentSkillsDialog`
+  返回后由调用方 show，例如冒烟截图路径），选中行就会解引用悬空引用。改为按值捕获
+  所需控件指针，行 → Skill 的查找抽成 `skillAtRow(QTableWidget*)` 自由函数；
+  `--smoke-agent-skills` 增加选中第 2 行的动作作为该路径的回归验证。
+- 12-10 续七十七（Skill 优先级可定、工程 Skill 可改可删）：默认 工程 > 用户 > 内置
+  仍保留，但同名条目新增「优先使用」——按名字把胜出来源钉到任一来源
+  （`QSettings` 的 `agent/skills/sourceOverride`，再点一次恢复默认），refresh 时
+  以覆盖表决定 shadow，而不是只认加载顺序。工程 Skill 就地编辑后 manifest 哈希会
+  失配，新增「更新哈希」把它重算并递增 revision；`deleteSkill` 删除工程 Skill 时
+  同步从 manifest 移除条目，避免刷新后留下「无法读取 SKILL.md」的僵尸条目。
+  `test_agent_bridge` 覆盖钉住内置覆盖工程版本、恢复默认、改后修复哈希、删除并移除
+  manifest 条目。
+- 12-10 续七十八（对话里的工程路径可点开）：回复正文里的 `*.csd` / `*.csi` / `*.csb` /
+  `*.png` / `*.jpg` / `*.plist` 路径在渲染前被包成 Markdown 链接（代码围栏内跳过），
+  气泡 QLabel 打开 `linkActivated` 并转发 `AgentConversationView::pathActivated` →
+  `AgentSessionDialog::filePathActivated` → `MainWindow`：文档进画布标签页，图片进
+  图片查看器，相对路径按 `csdRoot` / `csbRoot` 解析，找不到时写日志而不是静默失败。
+  历史回放走同一视图，因此同样可点。顺带修正输入框 Cmd/Ctrl+C 的误触发：只有输入框
+  完全没有文字时才复制待发送截图，有文字时保持正常文本复制。
+  `test_agent_conversation_view` 断言路径变成链接、代码围栏内的路径不变。
+- 12-10 续七十九（修对话链接点开报「找不到路径」）：模型写的
+  `[DepartureSupport.csd](/Volumes/.../DepartureSupport.csd)` 被路径化处理又包了一层
+  ——可见文件名变成相对链接 `[DepartureSupport.csd](DepartureSupport.csd)`，嵌在原来的
+  绝对链接里，点击命中的是内层相对 href，按工程根解析自然找不到。现在跳过已经位于
+  Markdown 链接文本或目标里的路径；同时允许正文里的绝对路径（`/Volumes/…`、`C:/…`）
+  参与链接化。`test_agent_conversation_view` 断言绝对链接保留自己的 target、文件名
+  不会被包成第二层链接。
+- 12-10 续八十（历史对话可选中复制）：对话气泡、系统行、工具卡参数/结果统一走
+  `enableTextCopy()` —— 可选文本、`ClickFocus` 后 Cmd/Ctrl+C 生效、右键菜单提供
+  「复制选中 / 复制全文」（助手气泡复制原始 Markdown，其余复制显示文本）。原先
+  只有助手气泡有一个不可选的 `复制全文` QAction，用户气泡与系统行完全没入口。

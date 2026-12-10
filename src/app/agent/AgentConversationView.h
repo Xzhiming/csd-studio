@@ -36,8 +36,13 @@ signals:
     // A starter suggestion on the empty transcript was clicked. The panel fills
     // the composer with it; it never sends on the user's behalf.
     void suggestionActivated(const QString& prompt);
+    // A project-relative path inside an assistant message was clicked; the panel
+    // opens it in the canvas (documents) or the image viewer (pictures).
+    void pathActivated(const QString& path);
 
 public:
+    // Friend-free way for the bubble factory to forward a link click.
+    void requestPath(const QString& path) { emit pathActivated(path); }
 
     void addUserMessage(const QString& text);
     void addAssistantText(const QString& text);

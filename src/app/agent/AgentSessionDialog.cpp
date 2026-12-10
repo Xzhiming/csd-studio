@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QDockWidget>
 #include <QDragEnterEvent>
@@ -29,6 +30,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
@@ -227,9 +229,6 @@ QLabel#agentTitle { font-size:15px; font-weight:600; color:#f2f4f8; }
 QLabel#agentStatus { font-size:12px; }
 QLabel#agentUsage { color:#8b919d; font-size:11px; }
 QLabel#fieldLabel { color:#8b919d; font-size:11px; }
-QToolButton#advancedToggle { background:transparent; border:none; color:#8b919d;
-                             padding:2px 2px; }
-QToolButton#advancedToggle:hover { color:#d7dae0; }
 QFrame#agentSettings { background:#24262b; border:1px solid #33363e; border-radius:6px; }
 QFrame#composerCard { background:#26292f; border:1px solid #3a3e47; border-radius:6px; }
 QFrame#composerCard QPlainTextEdit { background:transparent; border:none; padding:2px; }
@@ -241,7 +240,10 @@ QPushButton#toolButton { background:transparent; border:1px solid #3d414b; borde
                          padding:4px 10px; color:#c8ccd4; }
 QPushButton#toolButton:hover { border-color:#5c9dff; background:#2f333b; }
 QPushButton#toolButton:disabled { color:#6a707b; border-color:#33363e; }
-QPushButton#ghostButton { background:transparent; border:none; padding:4px 8px; color:#9aa1ad; }
+QPushButton#ghostButton, QToolButton#ghostButton, QPushButton#settingsButton {
+                         background:transparent; border:none; padding:4px 8px; color:#9aa1ad; }
+QPushButton#settingsButton:hover, QPushButton#ghostButton:hover { color:#d7dae0; }
+QToolButton#ghostButton::menu-indicator { image:none; }
 QPushButton#ghostButton:hover { color:#d7dae0; background:#2f333b; border-radius:4px; }
 QPushButton#ghostButton:disabled { color:#5f656f; }
 QPushButton#dangerButton { background:transparent; border:1px solid #4a4e59; border-radius:4px;
@@ -317,17 +319,16 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
         if (index >= 0) runModeCombo_->setCurrentIndex(index);
     }
 
-    // Header card. The status is the first thing the eye lands on, with the
-    // choices that change how a turn behaves right beside it; everything
-    // technical hides behind 设置 below.
+    // Header: one slim row, the way chat-style agent panels do it. Title,
+    // status and usage on the left, a single 设置 entry on the right; the
+    // runtime/profile choices that shape a turn live next to the composer and in
+    // that dialog instead of occupying a permanent two-row form.
     auto* header = new QFrame(this);
     header->setObjectName(QStringLiteral("agentHeader"));
-    auto* headerLayout = new QVBoxLayout(header);
-    headerLayout->setContentsMargins(12, 10, 12, 10);
-    headerLayout->setSpacing(8);
+    auto* headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(12, 8, 10, 8);
+    headerLayout->setSpacing(10);
 
-    auto* headerTop = new QHBoxLayout();
-    headerTop->setSpacing(10);
     auto* title = new QLabel(QStringLiteral("Agent"), header);
     title->setObjectName(QStringLiteral("agentTitle"));
     statusLabel_ = new QLabel(QStringLiteral("未启动"), header);
@@ -336,28 +337,22 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
         "可编辑档位的写入全部进撤销栈，可在 Review 页整轮撤销；"
         "可导出档位额外开放 export_document；完全档位允许自定义导出目录。"
         "所有档位的 token 仅本轮有效。"));
-    // Compact token readout: with the settings folded away, usage would otherwise
-    // be invisible until the user opens 设置.
+    // Compact token readout: settings live in their own dialog, so usage stays
+    // visible without opening anything.
     headerUsageLabel_ = new QLabel(header);
     headerUsageLabel_->setObjectName(QStringLiteral("agentUsage"));
     headerUsageLabel_->setToolTip(
         QStringLiteral("本轮 token 用量与费用估算；完整明细在「设置」里。"));
-    headerTop->addWidget(title);
-    headerTop->addWidget(statusLabel_, 1);
-    headerTop->addWidget(headerUsageLabel_);
-    headerLayout->addLayout(headerTop);
-
-    auto* headerControls = new QHBoxLayout();
-    headerControls->setSpacing(8);
-    auto* modeLabel = new QLabel(QStringLiteral("运行方式"), header);
-    modeLabel->setObjectName(QStringLiteral("fieldLabel"));
-    auto* profileLabel = new QLabel(QStringLiteral("权限"), header);
-    profileLabel->setObjectName(QStringLiteral("fieldLabel"));
-    headerControls->addWidget(modeLabel);
-    headerControls->addWidget(runModeCombo_, 2);
-    headerControls->addWidget(profileLabel);
-    headerControls->addWidget(profileCombo_, 1);
-    headerLayout->addLayout(headerControls);
+    settingsButton_ = new QPushButton(QStringLiteral("设置"), header);
+    settingsButton_->setObjectName(QStringLiteral("settingsButton"));
+    settingsButton_->setCursor(Qt::PointingHandCursor);
+    settingsButton_->setToolTip(QStringLiteral(
+        "运行方式、API Key、上下文预算、费用预算、MCP 端点与诊断信息。"));
+    headerLayout->addWidget(title);
+    headerLayout->addWidget(statusLabel_);
+    headerLayout->addStretch(1);
+    headerLayout->addWidget(headerUsageLabel_);
+    headerLayout->addWidget(settingsButton_);
     layout->addWidget(header);
 
     // CLI models are chosen here and pinned per launch with `--model`. The list is
@@ -532,15 +527,20 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     // them as image blocks, while a CLI turn stages them as temporary files the
     // model can open with read_asset_image. The CLI process itself never gets
     // image input, so the composer gains a path reference instead.
-    auto* attachmentRow = new QHBoxLayout();
-    attachmentRow->setSpacing(6);
-    addImageButton_ = new QPushButton(QStringLiteral("添加图片"), this);
+    addImageButton_ = new QPushButton(QStringLiteral("＋ 图片"), this);
+    addImageButton_->setFixedWidth(76);
     captureButton_ = new QPushButton(QStringLiteral("截图"), this);
+    captureButton_->setFixedWidth(60);
     pasteImageButton_ = new QPushButton(QStringLiteral("粘贴"), this);
     clearImagesButton_ = new QPushButton(QStringLiteral("清除"), this);
     // One-click design-mock-up workflow: uses the attached picture(s) in either
     // runtime, and asks for a project image path when nothing is attached.
-    designButton_ = new QPushButton(QStringLiteral("设计图 → UI"), this);
+    designButton_ = new QPushButton(QStringLiteral("设计图"), this);
+    designButton_->setFixedWidth(68);
+    // 粘贴 and 清除 keep their slots but no longer take a button: Cmd/Ctrl+V
+    // attaches, and every thumbnail carries its own ×.
+    pasteImageButton_->hide();
+    clearImagesButton_->hide();
     designButton_->setToolTip(QStringLiteral(
         "填入「按设计图搭建界面」的指令模板（含自查与汇报要求）；"
         "优先使用图片附件，没有附件时填写工程内图片路径。"));
@@ -548,6 +548,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                                 clearImagesButton_, designButton_}) {
         button->setObjectName(QStringLiteral("toolButton"));
         button->setCursor(Qt::PointingHandCursor);
+        // Keep the composer controls compact: they should read as chips under
+        // the input, not as a row of full-width form buttons.
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     }
     attachmentsLabel_ = new QLabel(this);
     attachmentsLabel_->setObjectName(QStringLiteral("attachmentsLabel"));
@@ -563,12 +566,6 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     pasteImageButton_->setToolTip(QStringLiteral("也可在指令框里按 Cmd/Ctrl+V。"));
     clearImagesButton_->setToolTip(QStringLiteral("移除未发送的图片。"));
     attachmentsLabel_->setToolTip(attachmentHint);
-    attachmentRow->addWidget(addImageButton_);
-    attachmentRow->addWidget(captureButton_);
-    attachmentRow->addWidget(pasteImageButton_);
-    attachmentRow->addWidget(clearImagesButton_);
-    attachmentRow->addWidget(designButton_);
-    attachmentRow->addWidget(attachmentsLabel_, 1);
     connect(addImageButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::chooseImageAttachments);
     connect(captureButton_, &QPushButton::clicked, this,
@@ -581,21 +578,12 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
             &AgentSessionDialog::applyDesignToUiWorkflow);
     refreshAttachmentUi();
 
-    // 设置 stays collapsed by default: endpoints and token files are useful when
-    // debugging a launch, but they should not be the first thing on screen.
-    auto* advancedToggle = new QToolButton(this);
-    advancedToggle->setObjectName(QStringLiteral("advancedToggle"));
-    advancedToggle->setCheckable(true);
-    advancedToggle->setChecked(false);
-    advancedToggle->setText(QStringLiteral("设置"));
-    advancedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    advancedToggle->setArrowType(Qt::RightArrow);
-    advancedToggle->setCursor(Qt::PointingHandCursor);
-    layout->addWidget(advancedToggle);
-
-    auto* settingsPanel = new QFrame(this);
-    settingsPanel->setObjectName(QStringLiteral("agentSettings"));
-    auto* settingsLayout = new QVBoxLayout(settingsPanel);
+    // Settings live in their own dialog, opened from the header. Everything a
+    // turn runs against — runtime, profile, model, API key, budget, MCP
+    // endpoints — stays out of the everyday chat surface.
+    settingsPanel_ = new QFrame(this);
+    settingsPanel_->setObjectName(QStringLiteral("agentSettings"));
+    auto* settingsLayout = new QVBoxLayout(settingsPanel_);
     settingsLayout->setContentsMargins(10, 8, 10, 8);
     settingsLayout->setSpacing(6);
     form->setContentsMargins(0, 0, 0, 0);
@@ -606,7 +594,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     // total_cost_usd per turn, the built-in runner prices its models locally.
     auto* budgetRow = new QHBoxLayout();
     budgetRow->setSpacing(8);
-    costBudgetSpin_ = new QDoubleSpinBox(settingsPanel);
+    costBudgetSpin_ = new QDoubleSpinBox(settingsPanel_);
     costBudgetSpin_->setRange(0.0, 1000.0);
     costBudgetSpin_->setDecimals(2);
     costBudgetSpin_->setSingleStep(1.0);
@@ -618,7 +606,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
         "达到预算后发送前会二次确认。实际费用以服务商账单为准。"));
     costBudgetSpin_->setValue(
         QSettings().value(QStringLiteral("agent/costBudgetUsd"), 0.0).toDouble());
-    budgetStatusLabel_ = new QLabel(settingsPanel);
+    budgetStatusLabel_ = new QLabel(settingsPanel_);
     budgetStatusLabel_->setWordWrap(true);
     budgetStatusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     budgetRow->addWidget(costBudgetSpin_);
@@ -636,14 +624,51 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     // selected runtime.
     form->addRow(cliBox_);
     form->addRow(builtinBox_);
+    // Runtime choice belongs with the rest of the launch settings, not on the
+    // chat surface: 权限 stays next to the composer because it changes per task.
+    form->insertRow(0, QStringLiteral("运行方式"), runModeCombo_);
     settingsLayout->addLayout(form);
-    settingsPanel->setVisible(false);
-    layout->addWidget(settingsPanel);
-    connect(advancedToggle, &QToolButton::toggled, this,
-            [advancedToggle, settingsPanel](bool open) {
-                advancedToggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-                settingsPanel->setVisible(open);
-            });
+    settingsLayout->addStretch(1);
+
+    settingsDialog_ = new QDialog(this);
+    settingsDialog_->setWindowTitle(QStringLiteral("Agent 设置"));
+    settingsDialog_->resize(560, 520);
+    auto* settingsDialogLayout = new QVBoxLayout(settingsDialog_);
+    settingsDialogLayout->addWidget(settingsPanel_, 1);
+    auto* settingsFooter = new QHBoxLayout();
+    auto* diagnosticsButton =
+        new QPushButton(QStringLiteral("诊断信息…"), settingsDialog_);
+    diagnosticsButton->setObjectName(QStringLiteral("ghostButton"));
+    diagnosticsButton->setToolTip(
+        QStringLiteral("查看本轮下发给模型的上下文、MCP 端点和运行日志。"));
+    auto* settingsClose = new QPushButton(QStringLiteral("完成"), settingsDialog_);
+    settingsFooter->addWidget(diagnosticsButton);
+    settingsFooter->addStretch(1);
+    settingsFooter->addWidget(settingsClose);
+    settingsDialogLayout->addLayout(settingsFooter);
+    connect(settingsButton_, &QPushButton::clicked, this, [this]() {
+        settingsDialog_->show();
+        settingsDialog_->raise();
+        settingsDialog_->activateWindow();
+    });
+    connect(settingsClose, &QPushButton::clicked, settingsDialog_, &QDialog::accept);
+    // The context and log views are debugging aids; they open from here instead
+    // of holding two of the five always-visible tabs.
+    connect(diagnosticsButton, &QPushButton::clicked, this, [this]() {
+        if (!diagnosticsDialog_) {
+            diagnosticsDialog_ = new QDialog(this);
+            diagnosticsDialog_->setWindowTitle(QStringLiteral("Agent 诊断"));
+            diagnosticsDialog_->resize(720, 560);
+            auto* diagLayout = new QVBoxLayout(diagnosticsDialog_);
+            auto* diagTabs = new QTabWidget(diagnosticsDialog_);
+            diagTabs->addTab(contextView_, QStringLiteral("上下文"));
+            diagTabs->addTab(logView_, QStringLiteral("日志"));
+            diagLayout->addWidget(diagTabs, 1);
+        }
+        diagnosticsDialog_->show();
+        diagnosticsDialog_->raise();
+        diagnosticsDialog_->activateWindow();
+    });
 
     // Created here, but placed in the composer under the transcript: after the
     // first turn the same box is how the conversation continues.
@@ -661,8 +686,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     promptEdit_->viewport()->installEventFilter(this);
     // About four lines: wide enough to draft a real instruction without eating
     // the transcript, and still resizable with the dialog.
-    promptEdit_->setMinimumHeight(84);
-    promptEdit_->setMaximumHeight(140);
+    promptEdit_->setMinimumHeight(64);
+    promptEdit_->setMaximumHeight(120);
+    promptEdit_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     promptEdit_->installEventFilter(this);
     connect(promptEdit_, &QPlainTextEdit::textChanged, this,
             &AgentSessionDialog::updateSendState);
@@ -682,6 +708,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     contextView_->setLineWrapMode(QPlainTextEdit::NoWrap);
     logView_ = new QPlainTextEdit(tabs_);
     logView_->setReadOnly(true);
+    // Both live in the diagnostics dialog; until it opens they stay hidden
+    // instead of floating over the tab stack as orphan children.
+    contextView_->hide();
+    logView_->hide();
 
     reviewPage_ = new QWidget(tabs_);
     auto* reviewLayout = new QVBoxLayout(reviewPage_);
@@ -701,20 +731,32 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     reviewTree_->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     reviewLayout->addWidget(reviewTree_, 1);
 
-    auto* reviewButtons = new QHBoxLayout();
+    // The status text gets its own line: four buttons plus a sentence in one
+    // 520px row made the labels overlap and read as garbled text.
     reviewStatus_ = new QLabel(reviewPage_);
     reviewStatus_->setWordWrap(true);
-    undoDocButton_ = new QPushButton(QStringLiteral("撤销选中文档"), reviewPage_);
+    reviewLayout->addWidget(reviewStatus_);
+
+    auto* reviewButtons = new QHBoxLayout();
+    reviewButtons->setSpacing(6);
+    undoDocButton_ = new QPushButton(QStringLiteral("撤销所选"), reviewPage_);
     undoDocButton_->setToolTip(QStringLiteral("只回退选中文档在本轮的改动。"));
     undoButton_ = new QPushButton(QStringLiteral("撤销本轮"), reviewPage_);
-    redoButton_ = new QPushButton(QStringLiteral("重做本轮"), reviewPage_);
+    redoButton_ = new QPushButton(QStringLiteral("重做"), reviewPage_);
     redoButton_->setToolTip(
         QStringLiteral("重新应用刚撤销的本轮改动；撤销栈被新改动覆盖后不可用。"));
-    rollbackButton_ = new QPushButton(QStringLiteral("强制回滚到轮前快照"), reviewPage_);
-    reviewButtons->addWidget(reviewStatus_, 1);
+    rollbackButton_ = new QPushButton(QStringLiteral("回滚到轮前快照"), reviewPage_);
+    rollbackButton_->setToolTip(
+        QStringLiteral("丢弃本轮与之后的编辑，恢复 Turn 开始时的整份文档，需二次确认。"));
+    rollbackButton_->setObjectName(QStringLiteral("dangerButton"));
+    for (QPushButton* button : {undoDocButton_, undoButton_, redoButton_,
+                                rollbackButton_}) {
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    }
     reviewButtons->addWidget(undoDocButton_);
     reviewButtons->addWidget(undoButton_);
     reviewButtons->addWidget(redoButton_);
+    reviewButtons->addStretch(1);
     reviewButtons->addWidget(rollbackButton_);
     reviewLayout->addLayout(reviewButtons);
 
@@ -737,11 +779,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     activityTree_->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     activityLayout->addWidget(activityTree_, 1);
 
-    tabs_->addTab(conversationView_, QStringLiteral("会话"));
+    tabs_->addTab(conversationView_, QStringLiteral("对话"));
     tabs_->addTab(reviewPage_, QStringLiteral("Review"));
     tabs_->addTab(activityPage_, QStringLiteral("Activity"));
-    tabs_->addTab(contextView_, QStringLiteral("上下文"));
-    tabs_->addTab(logView_, QStringLiteral("日志"));
     tabs_->setDocumentMode(true);
     layout->addWidget(tabs_, 1);
 
@@ -750,7 +790,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     cancelButton_ = new QPushButton(QStringLiteral("停止"), this);
     retryButton_ = new QPushButton(QStringLiteral("重试"), this);
     retryButton_->setToolTip(QStringLiteral("以新轮次重发上一次失败的指令与附件。"));
-    sendButton_ = new QPushButton(QStringLiteral("启动会话"), this);
+    sendButton_ = new QPushButton(QStringLiteral("发送"), this);
     sendButton_->setToolTip(QStringLiteral("发送本轮指令（回车）"));
     for (QPushButton* button : {cancelButton_, retryButton_}) {
         button->setObjectName(QStringLiteral("toolButton"));
@@ -759,6 +799,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     sendButton_->setObjectName(QStringLiteral("sendButton"));
     sendButton_->setCursor(Qt::PointingHandCursor);
     sendButton_->setMinimumHeight(30);
+    sendButton_->setMinimumWidth(72);
 
     auto* composerCard = new QFrame(this);
     composerCard->setObjectName(QStringLiteral("composerCard"));
@@ -775,12 +816,26 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     attachmentStrip_->setVisible(false);
     composerLayout->addWidget(attachmentStrip_);
     composerLayout->addWidget(promptEdit_);
-    composerLayout->addLayout(attachmentRow);
-    // Model picker sits in the composer, immediately left of the send button, the
-    // way Claude / ChatGPT / Cursor arrange it. 停止 replaces 发送 while a turn
-    // runs; 重试 only appears after a failed turn.
+    // Attachment actions sit in one compact row under the input, packed left and
+    // the same size, the way chat composers lay out their tool chips. 粘贴
+    // (Cmd/Ctrl+V) and 清除 (each thumbnail's ×) need no button of their own.
+    auto* composerTools = new QHBoxLayout();
+    composerTools->setSpacing(4);
+    composerTools->setContentsMargins(0, 0, 0, 0);
+    for (QPushButton* button : {addImageButton_, captureButton_, designButton_}) {
+        button->setFixedHeight(26);
+        composerTools->addWidget(button);
+    }
+    composerTools->addStretch(1);
+    attachmentsLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    composerTools->addWidget(attachmentsLabel_);
+    composerLayout->addLayout(composerTools);
+    // Permission and model sit immediately left of the send button, the way
+    // Claude / ChatGPT / Cursor arrange it. 停止 replaces 发送 while a turn runs;
+    // 重试 only appears after a failed turn.
     auto* composerActions = new QHBoxLayout();
     composerActions->setSpacing(6);
+    composerActions->addWidget(profileCombo_);
     composerActions->addWidget(cliModelCombo_, 1);
     composerActions->addWidget(builtinModelCombo_, 1);
     composerActions->addWidget(cancelButton_);
@@ -824,14 +879,34 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     }
     stopButton_->setObjectName(QStringLiteral("dangerButton"));
     stopButton_->setCursor(Qt::PointingHandCursor);
+    // These three moved into the 更多 menu. Their widgets stay only as state
+    // holders (enable/disable), so they must never be shown: an unlaid-out child
+    // would paint at the panel's top-left corner.
+    exportButton_->hide();
+    copyCommandButton_->hide();
+    restartButton_->hide();
+
+    // Secondary session actions collapse into one overflow menu, the way chat
+    // apps keep the footer to chat/history plus the conversation controls.
+    auto* moreButton = new QToolButton(this);
+    moreButton->setObjectName(QStringLiteral("ghostButton"));
+    moreButton->setText(QStringLiteral("更多"));
+    moreButton->setCursor(Qt::PointingHandCursor);
+    moreButton->setPopupMode(QToolButton::InstantPopup);
+    auto* moreMenu = new QMenu(moreButton);
+    moreMenu->addAction(QStringLiteral("导出会话"), this,
+                        &AgentSessionDialog::exportSession);
+    moreMenu->addAction(QStringLiteral("重新开始"), this,
+                        &AgentSessionDialog::restartAgent);
+    moreMenu->addAction(QStringLiteral("复制命令"), this,
+                        &AgentSessionDialog::copyFallbackCommand);
+    moreButton->setMenu(moreMenu);
 
     auto* footer = new QHBoxLayout();
     footer->setSpacing(2);
     footer->addWidget(historyButton_);
     footer->addWidget(skillsButton_);
-    footer->addWidget(exportButton_);
-    footer->addWidget(restartButton_);
-    footer->addWidget(copyCommandButton_);
+    footer->addWidget(moreButton);
     footer->addStretch(1);
     footer->addWidget(stopButton_);
     footer->addWidget(closeButton);
@@ -950,6 +1025,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
             [this](const QJsonObject& entry) { appendActivity(entry); });
     // Starter suggestions in the empty transcript fill the composer; the user
     // still reviews and sends the text themselves.
+    connect(conversationView_, &AgentConversationView::pathActivated, this,
+            [this](const QString& path) { emit filePathActivated(path); });
     connect(conversationView_, &AgentConversationView::suggestionActivated, this,
             [this](const QString& prompt) {
                 if (agentRunning()) return;
@@ -1584,8 +1661,10 @@ void AgentSessionDialog::updateUi() {
             !running && (hasTranscript || !reviewTurnId_.isEmpty() || historyReview_));
     }
 
+    // 复制命令 lives in the 更多 menu; only its enabled state is tracked here
+    // (the command itself is copied from the menu action).
     if (copyCommandButton_) {
-        copyCommandButton_->setVisible(!builtinMode() && sessionReady &&
+        copyCommandButton_->setEnabled(!builtinMode() && sessionReady &&
                                        !configPath_.isEmpty());
     }
     if (builtinMode()) {
@@ -1648,6 +1727,22 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
             !modifiers.testFlag(Qt::MetaModifier)) {
             startAgent();
             return true;
+        }
+        // Cmd/Ctrl+C with nothing selected copies the pending screenshot, so an
+        // image-only message can be reused elsewhere. A real selection still
+        // goes through the normal text copy.
+        const bool copyKey =
+            keyEvent->key() == Qt::Key_C &&
+            (modifiers.testFlag(Qt::ControlModifier) ||
+             modifiers.testFlag(Qt::MetaModifier));
+        if (copyKey && !promptEdit_->textCursor().hasSelection() &&
+            promptEdit_->toPlainText().trimmed().isEmpty() &&
+            !promptImages_.isEmpty()) {
+            const QImage image = QImage::fromData(promptImages_.constFirst().data);
+            if (!image.isNull()) {
+                QGuiApplication::clipboard()->setImage(image);
+                return true;
+            }
         }
         const bool pasteKey =
             keyEvent->key() == Qt::Key_V &&
@@ -1976,6 +2071,30 @@ void AgentSessionDialog::refreshAttachmentUi() {
             preview->setCursor(Qt::PointingHandCursor);
             preview->setToolTip(QStringLiteral("%1（%2）\n点击查看大图")
                                     .arg(attachment.name, attachment.mimeType));
+            // Right-click gives the same actions as the viewer, including copy:
+            // a screenshot is often re-used outside the app.
+            preview->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(preview, &QToolButton::customContextMenuRequested, this,
+                    [this, i, preview](const QPoint& pos) {
+                        if (i < 0 || i >= promptImages_.size()) return;
+                        QMenu menu(preview);
+                        menu.addAction(QStringLiteral("复制图片"), this, [this, i]() {
+                            if (i < 0 || i >= promptImages_.size()) return;
+                            const QImage image =
+                                QImage::fromData(promptImages_.at(i).data);
+                            if (!image.isNull()) {
+                                QGuiApplication::clipboard()->setImage(image);
+                            }
+                        });
+                        menu.addAction(QStringLiteral("查看大图"), preview,
+                                       &QToolButton::click);
+                        menu.addAction(QStringLiteral("标注 / 裁剪"), this,
+                                       [this, i]() { annotateImageAttachment(i); });
+                        menu.addSeparator();
+                        menu.addAction(QStringLiteral("移除"), this,
+                                       [this, i]() { removeImageAttachment(i); });
+                        menu.exec(preview->mapToGlobal(pos));
+                    });
             connect(preview, &QToolButton::clicked, this, [this, i]() {
                 if (i < 0 || i >= promptImages_.size()) return;
                 const BuiltinAgent::PromptImage& current = promptImages_.at(i);

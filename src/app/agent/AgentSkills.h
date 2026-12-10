@@ -95,6 +95,21 @@ QString userSkillsWriteDir();
 bool copySkillToUserDir(const AgentSkill& skill, QString* targetPath = nullptr,
                         QString* errorOut = nullptr);
 
+// Per-name source override ("project" / "user" / "builtin"). Empty clears it.
+// Default order is project > user > builtin; an override lets a stale user copy
+// lose to the built-in (or the reverse) without deleting either.
+QString skillSourceOverride(const QString& name);
+void setSkillSourceOverride(const QString& name, const QString& source);
+
+// Rewrites a project Skill's sha256 (and bumps its revision) in the project
+// manifest, so editing SKILL.md in place does not leave it unavailable.
+bool updateProjectSkillHash(const AgentSkill& skill, QString* errorOut = nullptr);
+
+// Removes a user or project Skill directory. Built-in Skills live in the
+// read-only app bundle and are refused: copy one to the user directory first.
+// Refreshes the library on success.
+bool deleteSkill(const AgentSkill& skill, QString* errorOut = nullptr);
+
 // Parses <projectRoot>/.csdstudio/skills/manifest.json for the confirmation UI.
 std::vector<AgentSkillPreview> previewProjectSkills(const QString& projectRoot,
                                                     QString* errorOut = nullptr);

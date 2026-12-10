@@ -1236,6 +1236,41 @@ int main(int argc, char** argv) {
         setSkillIndexEnabled(QStringLiteral("csd-timeline"), true);
         assert(skillIndexText().contains(QStringLiteral("csd-timeline")));
 
+        // Priority is per name: pin the built-in over the project override, then
+        // clear the pin and get the project version back.
+        setSkillSourceOverride(QStringLiteral("csd-timeline"),
+                               QStringLiteral("builtin"));
+        library.refresh();
+        const AgentSkill* pinned = library.find(QStringLiteral("csd-timeline"));
+        assert(pinned != nullptr && pinned->source == QStringLiteral("builtin"));
+        setSkillSourceOverride(QStringLiteral("csd-timeline"), QString());
+        library.refresh();
+        pinned = library.find(QStringLiteral("csd-timeline"));
+        assert(pinned != nullptr && pinned->source == QStringLiteral("project"));
+
+        // Editing a project Skill leaves a stale hash; rewriting it repairs the
+        // entry instead of leaving it unavailable.
+        const QByteArray editedContent = "# Timeline Override\n\nEdited body\n";
+        writeFile(dir + QStringLiteral("/csd-timeline/SKILL.md"), editedContent);
+        library.refresh();
+        const AgentSkill* stale = library.find(QStringLiteral("csd-timeline"));
+        assert(stale != nullptr && !stale->available);
+        QString hashError;
+        assert(updateProjectSkillHash(*stale, &hashError));
+        library.refresh();
+        const AgentSkill* repaired = library.find(QStringLiteral("csd-timeline"));
+        assert(repaired != nullptr && repaired->available);
+
+        // Deleting a project Skill also drops its manifest entry, so it does not
+        // come back as unreadable on the next refresh.
+        const AgentSkill* doomed = library.find(QStringLiteral("project-demo"));
+        assert(doomed != nullptr);
+        QString deleteError2;
+        assert(deleteSkill(*doomed, &deleteError2));
+        library.refresh();
+        assert(library.find(QStringLiteral("project-demo")) == nullptr);
+        assert(previewProjectSkills(projectRoot, nullptr).size() == 1);
+
         library.setProjectSkillsEnabled(false);
         library.setProjectRoot(QString());
         library.refresh();
@@ -1316,6 +1351,16 @@ int main(int argc, char** argv) {
         library.refresh();
         const AgentSkill* copied = library.find(QStringLiteral("copyme"));
         assert(copied != nullptr && copied->source == QStringLiteral("user"));
+
+        // Deleting the user copy restores the built-in; a built-in itself is
+        // refused (the packaged tree is read-only).
+        QString deleteError;
+        assert(deleteSkill(*copied, &deleteError));
+        library.refresh();
+        const AgentSkill* restored = library.find(QStringLiteral("copyme"));
+        assert(restored != nullptr && restored->source == QStringLiteral("builtin"));
+        assert(!deleteSkill(*restored, &deleteError));
+        assert(!deleteError.isEmpty());
 
         if (prevSkills.isEmpty()) qunsetenv("CSDSTUDIO_SKILLS_DIR");
         else qputenv("CSDSTUDIO_SKILLS_DIR", prevSkills);

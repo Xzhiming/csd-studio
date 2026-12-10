@@ -1,7 +1,9 @@
 #include "app/ImageViewerDialog.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImageReader>
 #include <QLabel>
@@ -9,7 +11,9 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QPushButton>
 #include <QResizeEvent>
+#include <QShortcut>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -66,6 +70,7 @@ public:
     }
 
     bool hasImage() const { return !image_.isNull(); }
+    QImage image() const { return image_; }
     double scale() const { return scale_; }
     QSize baseSize() const { return baseSize_; }
 
@@ -252,9 +257,23 @@ void ImageViewerDialog::initUi(const QString& title, const QString& subtitle) {
     zoomLabel_ = new QLabel(this);
     zoomLabel_->setStyleSheet(QStringLiteral("color: #c8ccd4; font-size: 11px;"));
     zoomLabel_->setText(QStringLiteral("100%"));
+    auto* copyButton = new QPushButton(QStringLiteral("复制图片"), this);
+    copyButton->setObjectName(QStringLiteral("ghostButton"));
+    copyButton->setToolTip(QStringLiteral("把整张图片放进剪贴板（Cmd/Ctrl+C）"));
+    copyButton->setEnabled(canvas_->hasImage());
+    connect(copyButton, &QPushButton::clicked, this, [this, copyButton]() {
+        if (!copyImage()) return;
+        copyButton->setText(QStringLiteral("已复制"));
+        QTimer::singleShot(1200, copyButton, [copyButton]() {
+            copyButton->setText(QStringLiteral("复制图片"));
+        });
+    });
+    auto* copyShortcut = new QShortcut(QKeySequence::Copy, this);
+    connect(copyShortcut, &QShortcut::activated, this, [this]() { copyImage(); });
     infoRow->addWidget(pathLabel, 1);
     infoRow->addWidget(metaLabel);
     infoRow->addWidget(zoomLabel_);
+    infoRow->addWidget(copyButton);
     root->addLayout(infoRow);
     root->addWidget(canvas_, 1);
 
@@ -264,6 +283,12 @@ void ImageViewerDialog::initUi(const QString& title, const QString& subtitle) {
     connect(timer, &QTimer::timeout, this, [this, canvas = canvas_]() {
         if (zoomLabel_) zoomLabel_->setText(QStringLiteral("%1%").arg(qRound(canvas->scale() * 100.0)));
     });
+}
+
+bool ImageViewerDialog::copyImage() const {
+    if (!canvas_ || !canvas_->hasImage()) return false;
+    QGuiApplication::clipboard()->setImage(canvas_->image());
+    return true;
 }
 
 bool ImageViewerDialog::hasImage() const {

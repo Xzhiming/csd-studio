@@ -3,6 +3,7 @@
 // watcher missed the change, and expanded folders / selection should survive.
 
 #include <QApplication>
+#include <QClipboard>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -678,6 +679,13 @@ int main(int argc, char* argv[]) {
                     }
                     check(openViewers == 1 && frameViewer && frameViewer->hasImage(),
                           "double-clicking an atlas frame opens ImageViewerDialog with image");
+                    // The copy action puts the full image on the clipboard.
+                    if (frameViewer) {
+                        QGuiApplication::clipboard()->clear();
+                        check(frameViewer->copyImage() &&
+                                  !QGuiApplication::clipboard()->image().isNull(),
+                              "ImageViewerDialog copies the image to the clipboard");
+                    }
                     // Double-clicking the same frame reuses the existing viewer window.
                     emit plistView->doubleClicked(frame0);
                     QCoreApplication::processEvents();

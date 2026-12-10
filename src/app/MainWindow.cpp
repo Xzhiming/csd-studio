@@ -1,3 +1,4 @@
+#include "app/ImageViewerDialog.h"
 #include "app/MainWindow.h"
 
 #include "app/workspace/WorkspaceController.h"
@@ -1038,6 +1039,50 @@ void MainWindow::ensureAgentDock() {
         connect(panel, &agent::AgentSessionDialog::reviewNodeActivated, this,
                 [this](const QString& docId, const QString& nodeId) {
                     revealAgentNode(docId, nodeId);
+                });
+        // A path the model mentions opens in the canvas: .csd/.csi as a document
+        // tab, pictures in the viewer. Relative paths resolve against the
+        // project's csd/csb roots, which is how tools report them.
+        connect(panel, &agent::AgentSessionDialog::filePathActivated, this,
+                [this](const QString& raw) {
+                    const QString trimmed = raw.trimmed();
+                    if (trimmed.isEmpty()) return;
+                    QString path;
+                    const QFileInfo direct(trimmed);
+                    if (direct.isAbsolute()) {
+                        // An absolute link is already the answer: resolving it
+                        // against the project roots would invent a bogus path.
+                        path = direct.filePath();
+                    } else {
+                        for (const auto& root : {paths_.csdRoot(), paths_.csbRoot()}) {
+                            if (root.empty()) continue;
+                            const QString candidate =
+                                pathToQString(root) + QLatin1Char('/') + trimmed;
+                            if (QFileInfo::exists(candidate)) {
+                                path = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (path.isEmpty() || !QFileInfo::exists(path)) {
+                        outputPanel_->appendLog(
+                            QStringLiteral("找不到对话里引用的路径：%1").arg(trimmed));
+                        return;
+                    }
+                    if (path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) ||
+                        path.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
+                        openCsdFile(path);
+                        return;
+                    }
+                    if (path.endsWith(QLatin1String(".png"), Qt::CaseInsensitive) ||
+                        path.endsWith(QLatin1String(".jpg"), Qt::CaseInsensitive) ||
+                        path.endsWith(QLatin1String(".jpeg"), Qt::CaseInsensitive)) {
+                        app::showImagePreview(path, this);
+                        return;
+                    }
+                    // Anything else (JSON, scripts) opens in the system editor
+                    // instead of failing silently in the image viewer.
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
                 });
         agentDock_->setWidget(panel);
         agentPanel_ = panel;

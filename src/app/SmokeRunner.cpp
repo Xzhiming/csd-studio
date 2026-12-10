@@ -1,5 +1,7 @@
 #include "app/SmokeRunner.h"
 
+#include "app/agent/AgentSkillsDialog.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -17,6 +19,8 @@
 #include <QMouseEvent>
 #include <QSettings>
 #include <QTimer>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QToolButton>
 
 #include "app/DragDrop.h"
@@ -36,7 +40,7 @@ bool SmokeRunner::Options::isSmokeRun() const {
            !creates.isEmpty() || !checkboxText.isEmpty() || skewSet ||
            !dropCtype.isEmpty() || !atlasPlist.isEmpty() || atlasClickRow >= 0 ||
            !imageViewerPath.isEmpty() || !previewDevice.isEmpty() ||
-           !exportCsbDir.isEmpty() || agentPanel || agentSettings ||
+           !exportCsbDir.isEmpty() || agentPanel || agentSettings || agentSkills ||
            !agentImagePath.isEmpty();
 }
 
@@ -98,6 +102,9 @@ bool SmokeRunner::parseArguments(int argc, char* argv[], Options* out, QString* 
             out->agentPanel = true;
         } else if (arg == QLatin1String("--smoke-agent-settings")) {
             out->agentSettings = true;
+            out->agentPanel = true;
+        } else if (arg == QLatin1String("--smoke-agent-skills")) {
+            out->agentSkills = true;
             out->agentPanel = true;
         } else if (arg == QLatin1String("--smoke-agent-image") && i + 1 < argc) {
             out->agentImagePath = QString::fromLocal8Bit(argv[++i]);
@@ -328,19 +335,38 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
     }
 
     if (options.agentSettings) {
-        // Let the dock build the panel first, then expand 设置 for a layout
-        // screenshot (the budget row and runtime forms live there).
+        // Let the dock build the panel first, then open the settings dialog for
+        // a layout screenshot (the budget row and runtime forms live there).
         QTimer::singleShot(600, &window_, [this]() {
             QWidget* panel = window_.findChild<QWidget*>(
                 QStringLiteral("agentPanel"));
-            auto* toggle = panel ? panel->findChild<QToolButton*>(
-                                       QStringLiteral("advancedToggle"))
+            auto* button = panel ? panel->findChild<QPushButton*>(
+                                       QStringLiteral("settingsButton"))
                                  : nullptr;
-            if (!toggle) {
-                qCritical("--smoke-agent-settings failed: settings toggle not found");
+            if (!button) {
+                qCritical("--smoke-agent-settings failed: settings button not found");
                 return;
             }
-            if (!toggle->isChecked()) toggle->click();
+            button->click();
+        });
+    }
+
+    if (options.agentSkills) {
+        // Open the Skill manager non-modally so the screenshot can still be
+        // taken from the event loop.
+        QTimer::singleShot(700, &window_, [this]() {
+            QDialog* dialog =
+                csdstudio::app::agent::createAgentSkillsDialog(&window_);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->show();
+            // Selecting a row exercises the selection path (detail panel) that a
+            // user hits on the first click.
+            QTimer::singleShot(150, dialog, [dialog]() {
+                if (auto* table = dialog->findChild<QTableWidget*>()) {
+                    table->selectRow(1);
+                    QCoreApplication::processEvents();
+                }
+            });
         });
     }
 
@@ -380,6 +406,18 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
                                    if (QWidget* panel = window_.findChild<QWidget*>(
                                            QStringLiteral("agentPanel"))) {
                                        target = panel;
+                                   }
+                                   // The settings screenshot is of the dialog,
+                                   // which is a separate top-level window.
+                                   for (QWidget* candidate :
+                                        QApplication::topLevelWidgets()) {
+                                       if (candidate->isVisible() &&
+                                           (candidate->windowTitle() ==
+                                                QStringLiteral("Agent 设置") ||
+                                            candidate->windowTitle() ==
+                                                QStringLiteral("Skill 管理"))) {
+                                           target = candidate;
+                                       }
                                    }
                                } else {
                                    for (QWidget* candidate : QApplication::topLevelWidgets()) {

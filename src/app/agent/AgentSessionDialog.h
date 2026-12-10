@@ -10,6 +10,7 @@
 #include "app/agent/BuiltinAgent.h"
 
 class QComboBox;
+class QDialog;
 class QCheckBox;
 class QDoubleSpinBox;
 class QDragEnterEvent;
@@ -58,6 +59,9 @@ signals:
     // The user clicked a node change in the Review list; the host should switch to
     // that document, select the node and focus the viewport (design doc 7.4).
     void reviewNodeActivated(const QString& docId, const QString& nodeId);
+    // A project path clicked in the transcript (review or a live message). The
+    // host opens it in the canvas (documents) or the image viewer.
+    void filePathActivated(const QString& path);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -236,6 +240,12 @@ private:
     QTimer* contextTimer_ = nullptr;
 
     QLabel* statusLabel_ = nullptr;
+    QPushButton* settingsButton_ = nullptr;
+    // Settings and diagnostics live in their own dialogs so the chat surface
+    // stays a transcript plus a composer.
+    QWidget* settingsPanel_ = nullptr;
+    QDialog* settingsDialog_ = nullptr;
+    QDialog* diagnosticsDialog_ = nullptr;
     // "本轮 入 / 出 · $费用" in the header; keeps usage visible with 设置 folded.
     QLabel* headerUsageLabel_ = nullptr;
     QComboBox* profileCombo_ = nullptr;

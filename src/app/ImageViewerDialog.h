@@ -22,6 +22,8 @@ public:
 
     QString filePath() const { return filePath_; }
     bool hasImage() const;
+    // Puts the full-resolution image on the clipboard (copy button / Cmd+C).
+    bool copyImage() const;
     double zoomScale() const;
     void resetView();
     void stepZoom(double factor);
