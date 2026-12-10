@@ -543,6 +543,8 @@ AgentConversationView::AgentConversationView(QWidget* parent)
 void AgentConversationView::clearConversation() {
     // Drop the stream linkage before the widgets it points at are destroyed.
     finalizeStream();
+    finishToolGroup();
+    turnGroups_.clear();
     while (QLayoutItem* item = layout_->takeAt(0)) {
         QWidget* widget = item->widget();
         if (widget == emptyState_) {
@@ -796,6 +798,7 @@ void AgentConversationView::addToolCall(const QString& callId,
         toggle->setText(QStringLiteral("└ ") + rowName);
         groupBodyLayout_->addWidget(frame);
         if (groupHeaderToggle_) {
+            groupHeaderToggle_->setProperty("groupCount", groupCount_);
             groupHeaderToggle_->setText(QStringLiteral("• ") +
                                         categoryLabel(category, groupCount_));
         }
@@ -828,15 +831,22 @@ void AgentConversationView::addToolCall(const QString& callId,
                                     categoryLabel(category, groupCount_));
         toggle->setProperty("rowPrefix", QStringLiteral("└ "));
         toggle->setText(QStringLiteral("└ ") + rowName);
-        QObject::connect(groupHeaderToggle_, &QToolButton::toggled, groupBody_,
-                         [this](bool open) {
-                             groupBody_->setVisible(open);
-                             if (!groupHeaderToggle_) return;
-                             const QString text =
-                                 categoryLabel(groupCategory_, groupCount_);
-                             groupHeaderToggle_->setText(
+        // Capture this group's own widgets: the members below point at whichever
+        // group is current, so reading them from a lambda both broke collapsing
+        // and could dereference a group that no longer exists.
+        groupHeaderToggle_->setProperty("groupCategory", static_cast<int>(category));
+        groupHeaderToggle_->setProperty("groupCount", 1);
+        QWidget* const body = groupBody_;
+        QToolButton* const header = groupHeaderToggle_;
+        QObject::connect(header, &QToolButton::toggled, body,
+                         [header, body](bool open) {
+                             body->setVisible(open);
+                             const auto groupCategory = static_cast<ToolCategory>(
+                                 header->property("groupCategory").toInt());
+                             const int count = header->property("groupCount").toInt();
+                             header->setText(
                                  (open ? QStringLiteral("• ") : QStringLiteral("▸ ")) +
-                                 text);
+                                 categoryLabel(groupCategory, count));
                          });
         groupBodyLayout_->addWidget(frame);
         turnGroups_.append({groupHeaderToggle_, groupBody_});

@@ -322,6 +322,33 @@ int main(int argc, char* argv[]) {
               !fencedLabel->text().contains(QStringLiteral("href=\"ui/Main.csd\"")),
           "paths inside a code fence stay literal");
 
+    // Tool runs collapse once the answer lands, and the heading reopens them.
+    view.clearConversation();
+    for (const char* id : {"g1", "g2"}) {
+        view.addToolCall(QString::fromLatin1(id), QStringLiteral("set_node_resource"),
+                         QJsonObject{{QStringLiteral("docId"), QStringLiteral("ui/Main.csd")}});
+        view.finishToolCall(QString::fromLatin1(id), true, QStringLiteral("ok"), 12);
+    }
+    view.appendAssistantDelta(QStringLiteral("已更新 2 个节点。"));
+    view.finishAssistantText(QStringLiteral("已更新 2 个节点。"));
+    // Widgets from earlier scenarios are still children until deleteLater runs,
+    // so take the newest heading rather than the first one found.
+    QToolButton* groupHeader = nullptr;
+    for (QToolButton* button : view.findChildren<QToolButton*>()) {
+        if (button->property("groupCategory").isValid()) groupHeader = button;
+    }
+    check(groupHeader != nullptr, "related tool calls share one heading");
+    check(groupHeader &&
+              groupHeader->text().contains(QStringLiteral("Edited 2 nodes")),
+          "the heading counts the edited nodes");
+    check(groupHeader && groupHeader->text().startsWith(QStringLiteral("▸")),
+          "the heading folds once the answer arrives");
+    if (groupHeader) {
+        groupHeader->setChecked(true);
+        check(groupHeader->text().startsWith(QStringLiteral("•")),
+              "the heading can be reopened");
+    }
+
     // A generated preview file is shown as a picture, not left as a link.
     QTemporaryDir previewDir;
     const QString previewPath =
