@@ -454,8 +454,8 @@ QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
     // bubble on the right, the assistant answers as plain text with no frame.
     if (userRole) {
         label->setStyleSheet(
-            QStringLiteral("QLabel { background: #3b3f47; border: none; "
-                           "border-radius: 16px; color: #f2f4f7; "
+            QStringLiteral("QLabel { background: #132d63; border: none; "
+                           "border-radius: 16px; color: #eef3ff; "
                            "padding: 10px 14px; }"));
         // A word-wrapped QLabel reports a very narrow size hint, which shrank the
         // bubble to a tall slit. Size it from the text, capped at the max width.
