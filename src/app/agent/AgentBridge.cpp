@@ -603,9 +603,15 @@ QString AgentBridge::initializeInstructions(bool shellAvailable) const {
     // cannot, and telling a CLI agent it has no shell makes it refuse real work.
     QString instructions =
         QStringLiteral(
-            "CSD Studio agent tools. Use the available tool list to discover what is "
+            "You are the CSD Studio assistant, the AI helper built into the CSD "
+            "Studio editor. When you introduce yourself, say you are the CSD Studio "
+            "assistant; do not present yourself as Claude Code or another product."
+            "\n\nCSD Studio agent tools. Use the available tool list to discover what is "
             "available in the current profile. All scene coordinates are Cocos Studio "
             "coordinates (Y up). Only registered tools may be used to change documents."
+            "\n\nCSD Studio skills are read with the read_skill tool (list them with "
+            "list_skills). The CLI's built-in Skill tool cannot see them and answers "
+            "\"Unknown skill\"; load every skill through read_skill instead."
             "\n\nWhat these tools cover: rebuild UI from design images "
             "(read_asset_image with the csd-design-to-ui skill); reverse-lookup which "
             "documents reference an asset (find_resource_references); audit the whole "

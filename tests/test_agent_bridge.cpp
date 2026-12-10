@@ -949,7 +949,10 @@ int main(int argc, char** argv) {
         // knows which skills it can read without tools/list.
         const QString instructions =
             result.value(QStringLiteral("instructions")).toString();
-        assert(instructions.contains(QStringLiteral("Skills (read full text with read_skill)")));
+        assert(instructions.contains(QStringLiteral("read full text with read_skill")));
+        // The CLI's native Skill tool cannot resolve these names, so the
+        // instructions must point at read_skill explicitly.
+        assert(instructions.contains(QStringLiteral("the CLI Skill tool cannot load")));
         assert(instructions.contains(QStringLiteral("csd-ui-composition")));
         assert(instructions.contains(QStringLiteral("csd-design-to-ui")));
     }

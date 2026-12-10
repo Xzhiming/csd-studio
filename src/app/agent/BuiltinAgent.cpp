@@ -131,8 +131,28 @@ qint64 estimateContentTokens(const QJsonValue& content) {
     return tokens;
 }
 
-// A turn starts at a user message that is not a tool result. Dropping whole
-// turns keeps every assistant tool_use next to its tool_result.
+// The summary written by compactConversation() is a user message, so turn
+// detection must not count it as a new turn: otherwise every later compaction
+// would merge the digest again and report progress that never ends.
+bool isCompactionDigest(const QJsonObject& message) {
+    if (message.value(QStringLiteral("role")).toString() != QLatin1String("user")) {
+        return false;
+    }
+    const QJsonArray content = message.value(QStringLiteral("content")).toArray();
+    if (content.isEmpty()) return false;
+    const QJsonObject block = content.first().toObject();
+    if (block.value(QStringLiteral("type")).toString() != QLatin1String("text")) {
+        return false;
+    }
+    const QString text = block.value(QStringLiteral("text")).toString();
+    return text.startsWith(QStringLiteral("（较早 ")) &&
+           text.contains(QStringLiteral("轮对话已压缩"));
+}
+
+// A turn starts at a user message that is not a tool result. Only a
+// tool_result first block continues the current turn: an image-first prompt is
+// its own turn, so compaction must not treat it as part of the previous one.
+// Dropping whole turns keeps every assistant tool_use next to its tool_result.
 QVector<int> turnStarts(const QJsonArray& messages) {
     QVector<int> starts;
     for (int i = 0; i < messages.size(); ++i) {
@@ -140,13 +160,15 @@ QVector<int> turnStarts(const QJsonArray& messages) {
         if (message.value(QStringLiteral("role")).toString() != QLatin1String("user")) {
             continue;
         }
+        if (isCompactionDigest(message)) continue;
         const QJsonArray content = message.value(QStringLiteral("content")).toArray();
         const QString firstType =
             content.isEmpty() ? QString()
                               : content.first().toObject()
                                     .value(QStringLiteral("type"))
                                     .toString();
-        if (firstType != QLatin1String("tool_result")) starts.append(i);
+        if (firstType == QLatin1String("tool_result")) continue;
+        starts.append(i);
     }
     return starts;
 }
@@ -1360,9 +1382,9 @@ void BuiltinAgent::pruneEarlierToolResults() {
     if (changed) emit toolResultsPruned();
 }
 
-void BuiltinAgent::compactConversation() {
+int BuiltinAgent::compactConversation() {
     const QVector<int> starts = turnStarts(messages_);
-    if (starts.size() <= 1) return;
+    if (starts.size() <= 1) return 0;
     const int currentStart = starts.last();
     const qint64 before = estimateMessagesTokens(messages_);
 
@@ -1383,7 +1405,7 @@ void BuiltinAgent::compactConversation() {
         if (prompt.isEmpty()) continue;
         digest.append(QStringLiteral("- %1").arg(prompt.left(160)));
     }
-    if (digest.isEmpty()) return;
+    if (digest.isEmpty()) return 0;
 
     QJsonObject summary;
     summary.insert(QStringLiteral("role"), QStringLiteral("user"));
@@ -1403,6 +1425,7 @@ void BuiltinAgent::compactConversation() {
     history_ = messages_;
     contextTrimNotified_ = false;
     emit contextCompacted(digest.size(), before, estimateMessagesTokens(messages_));
+    return digest.size();
 }
 
 void BuiltinAgent::pruneEarlierTurnImages() {

@@ -558,7 +558,9 @@ QString skillIndexText() {
     if (!library.loaded()) library.refresh();
     if (library.skills().empty()) return QString();
     const QStringList disabled = skillIndexDisabledNames();
-    QString text = QStringLiteral("Skills (read full text with read_skill):");
+    QString text = QStringLiteral(
+        "Skills (read full text with read_skill; the CLI Skill tool cannot load "
+        "these):");
     for (const AgentSkill& skill : library.skills()) {
         if (skill.shadowed || disabled.contains(skill.name)) continue;
         // An unavailable Skill cannot be read, so its line is pure token cost.

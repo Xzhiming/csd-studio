@@ -647,7 +647,7 @@ void testConversationCompaction() {
     int turnsReported = 0;
     QObject::connect(&agent, &BuiltinAgent::contextCompacted, &agent,
                      [&turnsReported](int turns, qint64, qint64) { turnsReported = turns; });
-    agent.compactConversation();
+    assert(agent.compactConversation() == 2);
     const QJsonArray compacted = agent.conversation();
     assert(turnsReported == 2);
     assert(compacted.size() == 3);
@@ -659,8 +659,32 @@ void testConversationCompaction() {
     assert(messageText(compacted.at(2).toObject()) == QStringLiteral("answer 3"));
 
     // Compacting with nothing but the newest turn left is a no-op.
-    agent.compactConversation();
+    assert(agent.compactConversation() == 0);
     assert(agent.conversation().size() == 3);
+
+    // An image-first prompt is its own turn: its leading image block must not
+    // make the turn invisible to compaction (which would report no-op).
+    QJsonArray withImages;
+    withImages.append(QJsonObject{
+        {QStringLiteral("role"), QStringLiteral("user")},
+        {QStringLiteral("content"),
+         QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
+                                {QStringLiteral("source"), QJsonObject()}},
+                    QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                {QStringLiteral("text"), QStringLiteral("image prompt")}}}}});
+    withImages.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                  {QStringLiteral("content"),
+                                   QJsonArray{QJsonObject{
+                                       {QStringLiteral("type"), QStringLiteral("text")},
+                                       {QStringLiteral("text"), QStringLiteral("answer 1")}}}}});
+    withImages.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                  {QStringLiteral("content"), QStringLiteral("second")}});
+    withImages.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                  {QStringLiteral("content"), QStringLiteral("answer 2")}});
+    assert(agent.restoreConversation(withImages, &error));
+    assert(agent.compactConversation() == 1);
+    assert(messageText(agent.conversation().at(0).toObject())
+               .contains(QStringLiteral("image prompt")));
 }
 
 void testConversationRestore() {

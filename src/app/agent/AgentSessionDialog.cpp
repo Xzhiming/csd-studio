@@ -152,6 +152,15 @@ constexpr int kMaxPromptImages = 4;
 constexpr int kMaxPromptImageBytes = 3 * 1024 * 1024;
 constexpr int kMaxPromptImageEdge = 2000;
 
+// Only shown while the prompt box is empty and unfocused: once the caret is in
+// the box the hint would read like already-typed text, so it is cleared.
+QString promptPlaceholder() {
+    static const QString text = QStringLiteral(
+        "描述要完成的修改，回车发送，Shift+回车换行；"
+        "可将资源图片拖入，或截图、粘贴");
+    return text;
+}
+
 // Re-encodes an image for the Messages API: bounded edge length, PNG when the
 // image has transparency (JPEG otherwise), and progressively smaller attempts
 // until the bytes fit the per-image ceiling. Returns empty on failure.
@@ -259,6 +268,7 @@ QPushButton#ghostButton, QToolButton#ghostButton, QPushButton#settingsButton {
                          background:transparent; border:none; padding:4px 8px; color:#9aa1ad; }
 QPushButton#settingsButton:hover, QPushButton#ghostButton:hover { color:#d7dae0; }
 QToolButton#ghostButton::menu-indicator { image:none; }
+QPushButton#ghostButton::menu-indicator { image:none; width:0px; }
 QPushButton#ghostButton:hover { color:#d7dae0; background:#2f333b; border-radius:4px; }
 QPushButton#ghostButton:disabled { color:#5f656f; }
 QPushButton#dangerButton { background:transparent; border:1px solid #4a4e59; border-radius:4px;
@@ -708,9 +718,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     promptEdit_ = new QPlainTextEdit(this);
     // Blank on purpose: the empty-state chips and the placeholder carry the
     // first step, and a pre-filled instruction looks like a command already sent.
-    promptEdit_->setPlaceholderText(
-        QStringLiteral("描述要完成的修改，回车发送，Shift+回车换行；"
-                       "可将资源图片拖入，或截图、粘贴"));
+    promptEdit_->setPlaceholderText(promptPlaceholder());
     promptEdit_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     promptEdit_->setTabChangesFocus(true);
     // Drag events over the text box land on its viewport. The filter turns image
@@ -929,11 +937,12 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
 
     // Secondary session actions collapse into one overflow menu, the way chat
     // apps keep the footer to chat/history plus the conversation controls.
-    auto* moreButton = new QToolButton(this);
+    // Use the same QPushButton as its neighbours: a QToolButton with a popup
+    // gets a different size hint and hover style, so 更多 looked out of line.
+    auto* moreButton = new QPushButton(QStringLiteral("更多"), this);
     moreButton->setObjectName(QStringLiteral("ghostButton"));
-    moreButton->setText(QStringLiteral("更多"));
     moreButton->setCursor(Qt::PointingHandCursor);
-    moreButton->setPopupMode(QToolButton::InstantPopup);
+    moreButton->setToolTip(QStringLiteral("导出、新建会话、复制命令与上下文压缩。"));
     auto* moreMenu = new QMenu(moreButton);
     moreMenu->addAction(QStringLiteral("导出会话"), this,
                         &AgentSessionDialog::exportSession);
@@ -941,13 +950,25 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                         &AgentSessionDialog::restartAgent);
     moreMenu->addAction(QStringLiteral("复制命令"), this,
                         &AgentSessionDialog::copyFallbackCommand);
-    moreMenu->addAction(QStringLiteral("压缩上下文"), this, [this]() {
+    compactAction_ = moreMenu->addAction(QStringLiteral("压缩上下文"), this, [this]() {
         if (!builtinMode() || !builtin_) {
             appendLog(QStringLiteral("压缩上下文仅适用于内置 Agent（当前为 CLI 会话）。"));
             return;
         }
-        builtin_->compactConversation();
+        if (builtin_->isRunning()) {
+            appendLog(QStringLiteral("[%1] 本轮仍在运行，结束后再压缩上下文。").arg(timestamp()));
+            return;
+        }
+        const int compacted = builtin_->compactConversation();
+        if (compacted <= 0) {
+            appendLog(QStringLiteral("[%1] 没有可压缩的较早轮次。").arg(timestamp()));
+            if (conversationView_) {
+                conversationView_->addSystemLine(
+                    QStringLiteral("没有可压缩的较早轮次（只保留当前一轮）。"));
+            }
+        }
     });
+    compactAction_->setVisible(false);
     moreButton->setMenu(moreMenu);
 
     // Change review lives behind one footer toggle instead of a tab nobody
@@ -1821,6 +1842,12 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
             break;
         }
     }
+    if (watched == promptEdit_ && (event->type() == QEvent::FocusIn ||
+                                   event->type() == QEvent::FocusOut)) {
+        promptEdit_->setPlaceholderText(event->type() == QEvent::FocusIn
+                                            ? QString()
+                                            : promptPlaceholder());
+    }
     if (watched == promptEdit_ && event->type() == QEvent::KeyPress) {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
         const Qt::KeyboardModifiers modifiers = keyEvent->modifiers();
@@ -2291,6 +2318,10 @@ void AgentSessionDialog::updateRunModeUi() {
     if (builtinBox_) builtinBox_->setVisible(builtinMode());
     if (cliModelCombo_) cliModelCombo_->setVisible(!builtinMode());
     if (builtinModelCombo_) builtinModelCombo_->setVisible(builtinMode());
+    if (compactAction_) {
+        compactAction_->setVisible(builtinMode());
+        compactAction_->setEnabled(!agentRunning());
+    }
     // The two runtimes keep separate session totals; the budget row must
     // follow the one whose usage is currently shown.
     updateBudgetStatus();

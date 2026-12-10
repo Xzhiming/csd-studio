@@ -189,8 +189,9 @@ public:
     int contextBudgetTokens() const { return contextBudgetTokens_; }
     // Replaces everything before the current turn with a short digest. Unlike
     // trimConversation() it keeps a trace of what happened, so the model still
-    // knows the conversation's shape at a fraction of the tokens.
-    void compactConversation();
+    // knows the conversation's shape at a fraction of the tokens. Returns the
+    // number of turns merged; 0 means there was nothing older to compact.
+    int compactConversation();
 
     // Starts a fresh conversation. The next start() sends only its own prompt;
     // session token/cost totals reset too. Called when the user restarts the

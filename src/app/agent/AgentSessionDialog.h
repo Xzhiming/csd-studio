@@ -15,6 +15,7 @@ class QComboBox;
 class QDialog;
 class QCheckBox;
 class QDoubleSpinBox;
+class QAction;
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
@@ -250,6 +251,9 @@ private:
 
     QLabel* statusLabel_ = nullptr;
     QPushButton* settingsButton_ = nullptr;
+    // 更多 → 压缩上下文 is for the built-in runtime only; the CLI compacts its
+    // own conversation, so the action is hidden there.
+    QAction* compactAction_ = nullptr;
     // Settings and diagnostics live in their own dialogs so the chat surface
     // stays a transcript plus a composer.
     QWidget* settingsPanel_ = nullptr;
