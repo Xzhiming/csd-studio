@@ -1,5 +1,6 @@
 #include "app/agent/AgentSessionDialog.h"
 
+#include <QAction>
 #include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
