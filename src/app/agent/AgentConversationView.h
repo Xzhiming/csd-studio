@@ -3,6 +3,7 @@
 #include "app/agent/AgentTypes.h"
 
 #include <QHash>
+#include <QPair>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QScrollArea>
@@ -139,6 +140,9 @@ private:
     ToolCategory groupCategory_ = ToolCategory::Other;
     QString groupLabel_;
     int groupCount_ = 0;
+    // Groups created in the current turn: expanded while it runs, collapsed once
+    // the answer arrives, like Codex's process section.
+    QVector<QPair<QToolButton*, QWidget*>> turnGroups_;
     QWidget* streamBubble_ = nullptr;
 };
 

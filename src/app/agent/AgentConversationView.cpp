@@ -656,6 +656,12 @@ void AgentConversationView::finishAssistantText(const QString& text) {
         entry.insert(QStringLiteral("text"), shown);
         entries_.replace(streamEntryIndex_, entry);
     }
+    // The turn is answered: fold the process away so the transcript reads as
+    // messages, not logs. Expanding a heading brings its rows back.
+    for (const auto& group : turnGroups_) {
+        if (group.first) group.first->setChecked(false);
+    }
+    turnGroups_.clear();
     finishToolGroup();
     // Previews only make sense once the message is complete: a path arriving in
     // the last delta would otherwise be missed.
@@ -833,6 +839,7 @@ void AgentConversationView::addToolCall(const QString& callId,
                                  text);
                          });
         groupBodyLayout_->addWidget(frame);
+        turnGroups_.append({groupHeaderToggle_, groupBody_});
         insertWidget(headerFrame);
         insertWidget(groupBody_);
     }
