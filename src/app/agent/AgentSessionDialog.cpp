@@ -516,9 +516,12 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     contextBudgetCombo_->addItem(QStringLiteral("64k · 省成本"), 64000);
     contextBudgetCombo_->addItem(QStringLiteral("128k · 均衡（推荐）"), 131072);
     contextBudgetCombo_->addItem(QStringLiteral("200k · 长会话"), 200000);
+    contextBudgetCombo_->addItem(QStringLiteral("400k · 超长会话"), 400000);
+    contextBudgetCombo_->addItem(QStringLiteral("1M · 需模型支持"), 1000000);
     contextBudgetCombo_->setToolTip(
         QStringLiteral("内置 Agent 每轮最多携带的历史 token；超出时丢弃最早的整轮。"
-                       "预算越低单轮费用越省，但更早的上下文会被忘记。"));
+                       "预算越低单轮费用越省，但更早的上下文会被忘记。"
+                       "这里只是本地的裁剪阈值，不能超过所选模型的真实窗口。"));
     {
         const int saved =
             QSettings()
