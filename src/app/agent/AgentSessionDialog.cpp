@@ -2920,7 +2920,8 @@ void AgentSessionDialog::updateContextUsage() {
     }
     QString text = QStringLiteral("上下文 %1").arg(formatTokenCount(used));
     if (budget > 0) {
-        text += QStringLiteral(" / %1（%2%）")
+        // Mirror the usage line above: "本轮 12k / 136 · $0.0520 · 预算 1%".
+        text += QStringLiteral(" / %1 · %2%")
                     .arg(formatTokenCount(budget))
                     .arg(qMin<qint64>(999, used * 100 / budget));
     }
