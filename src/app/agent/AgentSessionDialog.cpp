@@ -928,7 +928,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     auto* moreMenu = new QMenu(moreButton);
     moreMenu->addAction(QStringLiteral("导出会话"), this,
                         &AgentSessionDialog::exportSession);
-    moreMenu->addAction(QStringLiteral("重新开始"), this,
+    moreMenu->addAction(QStringLiteral("新建会话"), this,
                         &AgentSessionDialog::restartAgent);
     moreMenu->addAction(QStringLiteral("复制命令"), this,
                         &AgentSessionDialog::copyFallbackCommand);
@@ -1547,14 +1547,11 @@ void AgentSessionDialog::startAgent() {
 
 void AgentSessionDialog::restartAgent() {
     if (replayMode_) exitReplay();
-    // Without a prompt the relaunch would fail after the transcript was already
-    // cleared, leaving an empty conversation tab. Keep the current transcript.
-    if (promptEdit_->toPlainText().trimmed().isEmpty() &&
-        promptImages_.isEmpty()) {
-        appendLog(QStringLiteral("[%1] 请输入本轮要发送给 Agent 的内容。")
-                      .arg(timestamp()));
-        return;
-    }
+    // 新建会话 never needs a prompt: clearing the transcript and starting a fresh
+    // turn is itself the point. A prompt already typed is sent right away.
+    const QString pendingPrompt = promptEdit_->toPlainText();
+    const bool hasPendingPrompt = !pendingPrompt.trimmed().isEmpty() ||
+                                  !promptImages_.isEmpty();
     // cancel() blocks until the process is gone, so the cancel/exit notices are
     // delivered first; clearing afterwards keeps the new transcript clean.
     if (launcher_ && launcher_->isRunning()) launcher_->cancel();
@@ -1572,7 +1569,15 @@ void AgentSessionDialog::restartAgent() {
     if (conversationView_) conversationView_->clearConversation();
     lastError_.clear();
     turnConsumed_ = true; // force a fresh turn/token even if the bridge stays up
-    startAgent();
+    if (hasPendingPrompt) {
+        startAgent();
+        return;
+    }
+    // No prompt: bring a clean session up so the status line is ready and the
+    // next 发送 opens a brand-new conversation.
+    startSession();
+    appendLog(QStringLiteral("[%1] 已开始新会话，输入内容后发送。").arg(timestamp()));
+    updateUi();
 }
 
 void AgentSessionDialog::cancelAgent() {
