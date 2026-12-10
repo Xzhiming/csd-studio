@@ -95,7 +95,7 @@ QString linkifyPaths(const QString& markdown) {
     // Relative ("ui/Main.csd"), bare ("Main.csd") and absolute
     // ("/Volumes/…/Main.csd") paths all qualify.
     static const QRegularExpression pattern(QStringLiteral(
-        R"((?<![\w/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:csd|csi|csb|png|jpe?g|plist))(?!['\w/.\-]))"));
+        R"((?<![\w/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:csd|csi|csb|png|jpe?g|webp|bmp|gif|plist))(?!['\w/.\-]))"));
     QStringList lines = markdown.split(QLatin1Char('\n'));
     bool inFence = false;
     for (QString& line : lines) {
@@ -288,7 +288,7 @@ QStringList imagePathsInText(const QString& text) {
     while (matches.hasNext()) paths.append(matches.next().captured(1));
     if (!paths.isEmpty()) return paths;
     static const QRegularExpression bareImage(QStringLiteral(
-        R"((?<![\w/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:png|jpe?g))(?!['\w/.\-]))"));
+        R"((?<![\w/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:png|jpe?g|webp|bmp|gif))(?!['\w/.\-]))"));
     matches = bareImage.globalMatch(text);
     while (matches.hasNext()) paths.append(matches.next().captured(1));
     paths.removeDuplicates();

@@ -1080,7 +1080,10 @@ void MainWindow::ensureAgentDock() {
                     }
                     if (path.endsWith(QLatin1String(".png"), Qt::CaseInsensitive) ||
                         path.endsWith(QLatin1String(".jpg"), Qt::CaseInsensitive) ||
-                        path.endsWith(QLatin1String(".jpeg"), Qt::CaseInsensitive)) {
+                        path.endsWith(QLatin1String(".jpeg"), Qt::CaseInsensitive) ||
+                        path.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive) ||
+                        path.endsWith(QLatin1String(".bmp"), Qt::CaseInsensitive) ||
+                        path.endsWith(QLatin1String(".gif"), Qt::CaseInsensitive)) {
                         app::showImagePreview(path, this);
                         return;
                     }
