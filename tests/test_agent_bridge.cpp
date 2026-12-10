@@ -2753,6 +2753,7 @@ int main(int argc, char** argv) {
         QJsonObject selfArgs;
         selfArgs.insert(QStringLiteral("turnId"), undoer.turnId);
         {
+            const int callsBefore = host.confirmationCalls;
             const QJsonObject structured =
                 callTool(port, undoer.token.toLatin1(), undoerSession,
                          QStringLiteral("undo_turn"), selfArgs)
@@ -2763,8 +2764,11 @@ int main(int argc, char** argv) {
                        .toObject()
                        .value(QStringLiteral("code"))
                        .toString() == QStringLiteral("BUSY"));
+            // A call that cannot succeed is answered without asking the user.
+            assert(host.confirmationCalls == callsBefore);
         }
         {
+            const int callsBefore = host.confirmationCalls;
             QJsonObject arguments;
             arguments.insert(QStringLiteral("turnId"), QStringLiteral("turn_missing"));
             const QJsonObject structured =
@@ -2776,6 +2780,7 @@ int main(int argc, char** argv) {
                        .toObject()
                        .value(QStringLiteral("code"))
                        .toString() == QStringLiteral("NOT_FOUND"));
+            assert(host.confirmationCalls == callsBefore);
         }
         // The bridge asks the panel; a refusal is final and leaves the document alone.
         {
@@ -3207,6 +3212,22 @@ int main(int argc, char** argv) {
                                                          arguments);
             assert(structured.value(QStringLiteral("ok")).toBool());
             assert(host.document.session().nodeAt({0})->name == "BtnTwo");
+        }
+
+        // A stale revision is rejected before the user is asked to approve it.
+        {
+            const int callsBefore = host.confirmationCalls;
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeIds"), QJsonArray{firstId});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision() + 1);
+            const QJsonObject structured = callStructure(QStringLiteral("delete_nodes"),
+                                                         arguments);
+            assert(structured.value(QStringLiteral("error"))
+                       .toObject()
+                       .value(QStringLiteral("code"))
+                       .toString() == QStringLiteral("STALE_REVISION"));
+            assert(host.confirmationCalls == callsBefore);
+            assert(host.document.session().findByName("BtnNew") != nullptr);
         }
 
         // The user's refusal wins over the edit tier: nothing is deleted.

@@ -831,7 +831,7 @@ revision: 1
   - `edit`：+ 文档/场景/动画写入 + 图集合图（`pack_atlas`，写 `.csi` 与 res 输出）+ 保存 + 删除节点（需确认）。
   - `export`：+ CSB/JSON 导出 + 导出时补齐引用图集。
   - `full`：+ 自定义导出目录 + 批量覆盖 + 更高写入上限。
-- 危险操作默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝返回 `PERMISSION_DENIED`，超时返回 `NEEDS_CONFIRMATION`，宿主没有确认 UI 时按拒绝处理。当前生效的工具是 `delete_nodes`、`undo_turn` 与 `redo_turn`；门禁在 `AgentBridge::dispatchTool` 的档位检查之后、处理器之前统一执行，工具自身不再要求模型传 `confirm`。等待确认期间 HTTP 请求超时暂停计时，避免用户在弹窗里思考时被 408 打断；调用方仍须把 MCP 客户端超时配置得大于该值，不要要求 Agent 通过重复调用来“碰运气”。确认结论写入审计事件 `tool.confirm`（`approved` / `denied` / `timed_out` / `unavailable`）。
+- 危险操作默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝返回 `PERMISSION_DENIED`，超时返回 `NEEDS_CONFIRMATION`，宿主没有确认 UI 时按拒绝处理。当前生效的工具是 `delete_nodes`、`undo_turn` 与 `redo_turn`；门禁在 `AgentBridge::dispatchTool` 的档位检查之后、处理器之前统一执行，工具自身不再要求模型传 `confirm`。等待确认期间 HTTP 请求超时暂停计时，避免用户在弹窗里思考时被 408 打断；调用方仍须把 MCP 客户端超时配置得大于该值，不要要求 Agent 通过重复调用来“碰运气”。确认结论写入审计事件 `tool.confirm`（`approved` / `denied` / `timed_out` / `unavailable`）。工具可在 `ToolRegistry::add` 里挂一个只读的 `Validator`，它在弹窗之前执行：参数不合法、轮次不存在、revision 过期、本轮已不可撤销/重做这类注定失败的调用直接返回错误，不打扰用户确认。
 - 权限档位在 Turn 开始时绑定到 token，Turn 进行中不可切换；面板上的档位切换对**下一轮**生效（每轮新 token 自带新档位）。工具集随档位变化，而 Claude Code 只能通过 API beta 在会话中途增删工具定义，代理模型无法消费；因此切换档位会**丢弃 CLI 会话续接**（`--resume`），下一轮新建 CLI 会话，面板上的对话记录保留。
 - 单轮最多写入次数/节点数设上限（如 500 次工具调用、2000 个节点变更），超出终止并提示用户拆分任务。
 - 所有写入必须带 `expectedRevision`；不匹配返回 `STALE_REVISION`，避免覆盖用户并行修改。

@@ -227,6 +227,40 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
         // to miss in the agent's summary, so the panel asks first (design doc 10.2).
         meta.requiresConfirmation = true;
 
+        // Pre-flight check: everything the handler validates before touching a
+        // node runs first, so an invalid delete never reaches the user's prompt.
+        auto validate = [&bridge](const QJsonObject& arguments,
+                                  const ToolContext&) -> ToolResult {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+            core::CsdEditorSession& session = document->session();
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+            QStringList nodeIds;
+            if (!readNodeIdList(arguments, &nodeIds, &error)) return error;
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            for (const QString& nodeId : nodeIds) {
+                std::vector<int> path;
+                if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                    return ToolResult::failure(
+                        QStringLiteral("STALE_NODE"),
+                        QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                        QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+                }
+                if (path.empty()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("不能删除场景根节点。"));
+                }
+            }
+            return ToolResult{};
+        };
+
         registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
             EditorDocument* document = nullptr;
             QString docId;
@@ -320,7 +354,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             result.data.insert(QStringLiteral("revision"),
                                static_cast<qint64>(session.revision()));
             return result;
-        });
+        }, validate);
     }
 
     {

@@ -52,6 +52,37 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
         meta.destructive = true;
         meta.requiresConfirmation = true;
 
+        // Reject an impossible undo before the user is asked to approve it: the
+        // checks below are the same read-only ones the handler would hit anyway.
+        auto validate = [&bridge](const QJsonObject& arguments,
+                                  const ToolContext& context) -> ToolResult {
+            const QString turnId = arguments.value(QStringLiteral("turnId")).toString();
+            if (turnId.isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 turnId。"));
+            }
+            if (turnId == context.turnId || bridge.isTurnActive(turnId)) {
+                return ToolResult::failure(
+                    QStringLiteral("BUSY"),
+                    QStringLiteral("该轮次仍在进行中，不能撤销。"),
+                    QStringLiteral("等该轮结束后再撤销。"));
+            }
+            if (bridge.changeSet(turnId).documents.empty()) {
+                return ToolResult::failure(
+                    QStringLiteral("NOT_FOUND"),
+                    QStringLiteral("未知的 Turn：%1").arg(turnId),
+                    QStringLiteral("只提供本会话中记录过的 turnId。"));
+            }
+            QString reason;
+            if (!bridge.canUndoTurn(turnId, &reason)) {
+                return ToolResult::failure(
+                    QStringLiteral("CONFLICT"),
+                    reason.isEmpty() ? QStringLiteral("无法撤销本轮。") : reason,
+                    QStringLiteral("请用户手动撤销，或使用强制回滚到轮前快照。"));
+            }
+            return ToolResult{};
+        };
+
         registry.add(meta, [&bridge](const QJsonObject& arguments,
                                      const ToolContext& context) {
             const QString turnId = arguments.value(QStringLiteral("turnId")).toString();
@@ -86,7 +117,7 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
             result.data.insert(QStringLiteral("turnId"), turnId);
             result.data.insert(QStringLiteral("undone"), true);
             return result;
-        });
+        }, validate);
     }
 
     {
@@ -105,6 +136,35 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
         meta.minProfile = Profile::Edit;
         meta.destructive = true;
         meta.requiresConfirmation = true;
+
+        auto validate = [&bridge](const QJsonObject& arguments,
+                                  const ToolContext& context) -> ToolResult {
+            const QString turnId = arguments.value(QStringLiteral("turnId")).toString();
+            if (turnId.isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 turnId。"));
+            }
+            if (turnId == context.turnId || bridge.isTurnActive(turnId)) {
+                return ToolResult::failure(
+                    QStringLiteral("BUSY"),
+                    QStringLiteral("该轮次仍在进行中，不能重做。"),
+                    QStringLiteral("等该轮结束后再重做。"));
+            }
+            if (bridge.changeSet(turnId).documents.empty()) {
+                return ToolResult::failure(
+                    QStringLiteral("NOT_FOUND"),
+                    QStringLiteral("未知的 Turn：%1").arg(turnId),
+                    QStringLiteral("只提供本会话中记录过的 turnId。"));
+            }
+            QString reason;
+            if (!bridge.canRedoTurn(turnId, &reason)) {
+                return ToolResult::failure(
+                    QStringLiteral("CONFLICT"),
+                    reason.isEmpty() ? QStringLiteral("无法重做本轮。") : reason,
+                    QStringLiteral("只有撤销之后、且撤销栈没有被新改动覆盖时才能重做。"));
+            }
+            return ToolResult{};
+        };
 
         registry.add(meta, [&bridge](const QJsonObject& arguments,
                                      const ToolContext& context) {
@@ -131,7 +191,7 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
             result.data.insert(QStringLiteral("turnId"), turnId);
             result.data.insert(QStringLiteral("redone"), true);
             return result;
-        });
+        }, validate);
     }
 
 }

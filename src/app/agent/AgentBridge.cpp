@@ -456,6 +456,20 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
                                           QStringLiteral("工具处理器缺失。")));
     }
 
+    ToolContext context;
+    context.host = host_;
+    context.profile = turn.profile;
+    context.turnId = turn.turnId;
+
+    // Cheap argument/feasibility check first: the user should not be asked to
+    // approve a call that is already known to fail (design doc 10.2).
+    if (toolMeta->requiresConfirmation) {
+        if (const ToolRegistry::Validator* validator = tools_.validator(name)) {
+            ToolResult invalid = (*validator)(arguments, context);
+            if (!invalid.ok) return finish(invalid);
+        }
+    }
+
     // Destructive tools suspend here until the panel answers (design doc 10.2).
     // The confirmation has its own budget, so the HTTP server's 30 s timer must
     // not fail the request while the user is still deciding.
@@ -508,11 +522,6 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
         }
         logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
     }
-
-    ToolContext context;
-    context.host = host_;
-    context.profile = turn.profile;
-    context.turnId = turn.turnId;
 
     ToolResult result;
     try {

@@ -485,3 +485,9 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   校验后应用并写审计 `turn.redo`；新增 `redo_turn` 工具（Edit 档位、需确认、
   与 `undo_turn` 对称）与 Review 页「重做本轮」按钮（状态行区分「已撤销，可重做」）。
   `test_agent_bridge` 覆盖撤销→重做还原、二次重做拒绝与重做后再次撤销。
+- 12-10 续七十一（确认前先校验）：`ToolRegistry` 新增只读的 `Validator` 钩子，
+  `AgentBridge::dispatchTool` 在档位检查之后、确认弹窗之前执行它——注定失败的
+  调用（参数缺失、轮次不存在或进行中、revision 过期、本轮已不可撤销/重做）直接
+  返回错误，不再让用户去批准一个必然失败的操作。`delete_nodes`、`undo_turn`、
+  `redo_turn` 各自挂上校验器；`test_agent_bridge` 断言这些错误路径不会触发
+  `confirmToolCall`，而仍然可行的调用照旧弹窗。

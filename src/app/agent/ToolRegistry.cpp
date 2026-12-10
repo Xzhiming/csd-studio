@@ -2,8 +2,9 @@
 
 namespace csdstudio::app::agent {
 
-void ToolRegistry::add(ToolMeta meta, Handler handler) {
-    entries_.push_back(Entry{std::move(meta), std::move(handler)});
+void ToolRegistry::add(ToolMeta meta, Handler handler, Validator validator) {
+    entries_.push_back(
+        Entry{std::move(meta), std::move(handler), std::move(validator)});
 }
 
 const ToolMeta* ToolRegistry::meta(const QString& name) const {
@@ -16,6 +17,13 @@ const ToolMeta* ToolRegistry::meta(const QString& name) const {
 const ToolRegistry::Handler* ToolRegistry::handler(const QString& name) const {
     for (const Entry& entry : entries_) {
         if (entry.meta.name == name) return &entry.handler;
+    }
+    return nullptr;
+}
+
+const ToolRegistry::Validator* ToolRegistry::validator(const QString& name) const {
+    for (const Entry& entry : entries_) {
+        if (entry.meta.name == name && entry.validator) return &entry.validator;
     }
     return nullptr;
 }
