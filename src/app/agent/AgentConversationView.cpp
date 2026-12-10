@@ -425,6 +425,9 @@ QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
         // bubble to the edge no matter how long the message is.
         auto* outer = new QHBoxLayout(container);
         outer->setContentsMargins(0, 0, 0, 0);
+        // A bubble is as tall as its text; without Maximum the container soaks
+        // up the leftover viewport height and the next message lands far below.
+        container->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
         outer->addStretch(1);
         holder = new QWidget(container);
         holder->setMaximumWidth(520);
