@@ -603,6 +603,7 @@ void AgentConversationView::finishToolGroup() {
 
 void AgentConversationView::addUserMessage(const QString& text) {
     closeTurnSection();
+    pendingTurnDurationMs_ = -1;
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
@@ -763,12 +764,18 @@ void AgentConversationView::ensureTurnSection() {
 
 void AgentConversationView::closeTurnSection() {
     if (!turnBody_) return;
-    // The real turn duration arrives from the bridge afterwards; until then the
-    // label stays neutral instead of inventing a "0s" that reads as a bug.
+    // The bridge may report the duration before this call; use it when it is
+    // already known, otherwise stay neutral instead of inventing a "0s".
+    QString label = QStringLiteral("分析过程");
+    if (pendingTurnDurationMs_ > 0) {
+        label = QStringLiteral("用时 %1")
+                    .arg(formatTurnDuration(pendingTurnDurationMs_));
+        pendingTurnDurationMs_ = -1;
+    }
     if (turnToggle_) {
-        turnToggle_->setProperty("turnLabel", QStringLiteral("分析过程"));
+        turnToggle_->setProperty("turnLabel", label);
         turnToggle_->setChecked(false);
-        turnToggle_->setText(QStringLiteral("▸ 分析过程"));
+        turnToggle_->setText(QStringLiteral("▸ ") + label);
         lastTurnToggle_ = turnToggle_;
     }
     if (turnBody_) turnBody_->setVisible(false);
@@ -780,7 +787,12 @@ void AgentConversationView::closeTurnSection() {
 }
 
 void AgentConversationView::setLastTurnDuration(qint64 durationMs) {
-    if (!lastTurnToggle_ || durationMs <= 0) return;
+    if (durationMs <= 0) return;
+    if (!lastTurnToggle_) {
+        // The section has not closed yet; keep it for closeTurnSection().
+        pendingTurnDurationMs_ = durationMs;
+        return;
+    }
     const QString label =
         QStringLiteral("用时 %1").arg(formatTurnDuration(durationMs));
     lastTurnToggle_->setProperty("turnLabel", label);

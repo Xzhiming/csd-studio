@@ -155,6 +155,7 @@ private:
     QWidget* turnBody_ = nullptr;
     QVBoxLayout* turnBodyLayout_ = nullptr;
     QPointer<QToolButton> lastTurnToggle_;
+    qint64 pendingTurnDurationMs_ = -1;
     QWidget* streamBubble_ = nullptr;
 };
 
