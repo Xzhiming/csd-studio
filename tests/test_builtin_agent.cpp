@@ -626,6 +626,43 @@ void testConversationHistoryAndUsage() {
     assert(messageText(messages.at(0).toObject()) == QStringLiteral("fresh"));
 }
 
+void testConversationCompaction() {
+    FakeTransport transport;
+    BuiltinAgent agent;
+    agent.setTransport(&transport);
+    agent.setApiKey(QStringLiteral("test-key"));
+
+    // Three settled exchanges: the two oldest become one digest message.
+    QJsonArray saved;
+    for (int i = 1; i <= 3; ++i) {
+        saved.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                 {QStringLiteral("content"), QStringLiteral("prompt %1").arg(i)}});
+        saved.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                 {QStringLiteral("content"), QStringLiteral("answer %1").arg(i)}});
+    }
+    QString error;
+    assert(agent.restoreConversation(saved, &error));
+    assert(agent.conversation().size() == 6);
+
+    int turnsReported = 0;
+    QObject::connect(&agent, &BuiltinAgent::contextCompacted, &agent,
+                     [&turnsReported](int turns, qint64, qint64) { turnsReported = turns; });
+    agent.compactConversation();
+    const QJsonArray compacted = agent.conversation();
+    assert(turnsReported == 2);
+    assert(compacted.size() == 3);
+    // The digest keeps the older prompts readable and the newest turn intact.
+    const QString digest = messageText(compacted.at(0).toObject());
+    assert(digest.contains(QStringLiteral("prompt 1")));
+    assert(digest.contains(QStringLiteral("prompt 2")));
+    assert(!digest.contains(QStringLiteral("prompt 3")));
+    assert(messageText(compacted.at(2).toObject()) == QStringLiteral("answer 3"));
+
+    // Compacting with nothing but the newest turn left is a no-op.
+    agent.compactConversation();
+    assert(agent.conversation().size() == 3);
+}
+
 void testConversationRestore() {
     FakeTransport transport;
     BuiltinAgent agent;
@@ -1357,6 +1394,7 @@ int main(int argc, char** argv) {
     testToolLoopLimit();
     testCancel();
     testConversationHistoryAndUsage();
+    testConversationCompaction();
     testConversationRestore();
     testContextTrimming();
     testCostEstimate();

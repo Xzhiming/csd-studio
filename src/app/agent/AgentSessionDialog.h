@@ -61,6 +61,8 @@ public:
     // The transcript embeds previews for image paths it can resolve; the host
     // supplies project-root knowledge so the panel stays path-agnostic.
     void setConversationPathResolver(std::function<QString(const QString&)> resolver);
+    // Refreshes the "上下文 12k / 200k" readout in the header.
+    void updateContextUsage();
 
 signals:
     // The user clicked a node change in the Review list; the host should switch to
@@ -255,6 +257,8 @@ private:
     QDialog* diagnosticsDialog_ = nullptr;
     // "本轮 入 / 出 · $费用" in the header; keeps usage visible with 设置 folded.
     QLabel* headerUsageLabel_ = nullptr;
+    QLabel* contextLabel_ = nullptr;
+    qint64 lastTurnInputTokens_ = 0;
     QComboBox* profileCombo_ = nullptr;
     QComboBox* runModeCombo_ = nullptr;
     QWidget* cliBox_ = nullptr;

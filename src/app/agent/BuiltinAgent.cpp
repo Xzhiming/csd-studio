@@ -1351,6 +1351,51 @@ void BuiltinAgent::pruneEarlierToolResults() {
     if (changed) emit toolResultsPruned();
 }
 
+void BuiltinAgent::compactConversation() {
+    const QVector<int> starts = turnStarts(messages_);
+    if (starts.size() <= 1) return;
+    const int currentStart = starts.last();
+    const qint64 before = estimateMessagesTokens(messages_);
+
+    QStringList digest;
+    for (int t = 0; t + 1 < starts.size(); ++t) {
+        const QJsonObject message = messages_.at(starts.at(t)).toObject();
+        QString prompt;
+        const QJsonArray content = message.value(QStringLiteral("content")).toArray();
+        for (const QJsonValue& value : content) {
+            const QJsonObject block = value.toObject();
+            if (block.value(QStringLiteral("type")).toString() !=
+                QLatin1String("text")) {
+                continue;
+            }
+            prompt = block.value(QStringLiteral("text")).toString().simplified();
+            break;
+        }
+        if (prompt.isEmpty()) continue;
+        digest.append(QStringLiteral("- %1").arg(prompt.left(160)));
+    }
+    if (digest.isEmpty()) return;
+
+    QJsonObject summary;
+    summary.insert(QStringLiteral("role"), QStringLiteral("user"));
+    QJsonObject block;
+    block.insert(QStringLiteral("type"), QStringLiteral("text"));
+    block.insert(QStringLiteral("text"),
+                 QStringLiteral("（较早 %1 轮对话已压缩。以下是这些轮次的用户请求摘要，"
+                                "细节不再保留；如需原始内容请让用户重新提供。）\n%2")
+                     .arg(digest.size())
+                     .arg(digest.join(QLatin1Char('\n'))));
+    summary.insert(QStringLiteral("content"), QJsonArray{block});
+
+    for (int i = 0; i < currentStart; ++i) messages_.removeAt(0);
+    messages_.prepend(summary);
+    // Compaction happens between turns: keep the persisted copy in step so the
+    // panel saves the shortened history instead of the full one.
+    history_ = messages_;
+    contextTrimNotified_ = false;
+    emit contextCompacted(digest.size(), before, estimateMessagesTokens(messages_));
+}
+
 void BuiltinAgent::pruneEarlierTurnImages() {
     const QVector<int> starts = turnStarts(messages_);
     if (starts.size() <= 1) return; // only the turn being sent

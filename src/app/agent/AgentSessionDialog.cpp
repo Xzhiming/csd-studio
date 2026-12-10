@@ -365,9 +365,14 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     settingsButton_->setCursor(Qt::PointingHandCursor);
     settingsButton_->setToolTip(QStringLiteral(
         "运行方式、API Key、上下文预算、费用预算、MCP 端点与诊断信息。"));
+    contextLabel_ = new QLabel(header);
+    contextLabel_->setObjectName(QStringLiteral("agentUsage"));
+    contextLabel_->setToolTip(
+        QStringLiteral("当前对话占用的上下文（估算）与预算上限。"));
     headerLayout->addWidget(title);
     headerLayout->addWidget(statusLabel_);
     headerLayout->addStretch(1);
+    headerLayout->addWidget(contextLabel_);
     headerLayout->addWidget(headerUsageLabel_);
     layout->addWidget(header);
 
@@ -917,6 +922,13 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                         &AgentSessionDialog::restartAgent);
     moreMenu->addAction(QStringLiteral("复制命令"), this,
                         &AgentSessionDialog::copyFallbackCommand);
+    moreMenu->addAction(QStringLiteral("压缩上下文"), this, [this]() {
+        if (!builtinMode() || !builtin_) {
+            appendLog(QStringLiteral("压缩上下文仅适用于内置 Agent（当前为 CLI 会话）。"));
+            return;
+        }
+        builtin_->compactConversation();
+    });
     moreButton->setMenu(moreMenu);
 
     // Change review lives behind one footer toggle instead of a tab nobody
@@ -1189,6 +1201,20 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     });
     connect(builtin_, &BuiltinAgent::usageUpdated, this,
             &AgentSessionDialog::updateUsageDisplay);
+    connect(builtin_, &BuiltinAgent::contextCompacted, this,
+            [this](int compactedTurns, qint64 tokensBefore, qint64 tokensAfter) {
+                appendLog(QStringLiteral("[%1] 上下文压缩：%2 轮合并为摘要，约 %3 → %4 tokens。")
+                              .arg(timestamp())
+                              .arg(compactedTurns)
+                              .arg(tokensBefore)
+                              .arg(tokensAfter));
+                if (conversationView_) {
+                    conversationView_->addSystemLine(
+                        QStringLiteral("上下文压缩 · %1 轮较早对话已合并为摘要")
+                            .arg(compactedTurns));
+                }
+                updateContextUsage();
+            });
     connect(builtin_, &BuiltinAgent::toolResultsPruned, this, [this]() {
         appendLog(QStringLiteral("[%1] 较早工具结果已压缩为长度说明，以节省上下文。")
                       .arg(timestamp()));
@@ -1692,6 +1718,7 @@ void AgentSessionDialog::updateUi() {
     // Editing a Skill mid-turn would change the tool surface the running turn
     // was built against, so the manager waits until the turn finishes.
     if (skillsButton_) skillsButton_->setEnabled(!running);
+    updateContextUsage();
     if (exportButton_) {
         const bool hasTranscript =
             conversationView_ && !conversationView_->exportEntries().isEmpty();
@@ -2862,6 +2889,29 @@ void AgentSessionDialog::handleToolCallFinished(const QString& toolName,
     persistTranscript();
 }
 
+void AgentSessionDialog::updateContextUsage() {
+    if (!contextLabel_) return;
+    qint64 used = 0;
+    qint64 budget = 0;
+    if (builtinMode() && builtin_) {
+        used = builtin_->estimatedContextTokens();
+        budget = builtin_->contextBudgetTokens();
+    } else {
+        used = lastTurnInputTokens_;
+    }
+    if (used <= 0) {
+        contextLabel_->clear();
+        return;
+    }
+    QString text = QStringLiteral("上下文 %1").arg(formatTokenCount(used));
+    if (budget > 0) {
+        text += QStringLiteral(" / %1（%2%）")
+                    .arg(formatTokenCount(budget))
+                    .arg(qMin<qint64>(999, used * 100 / budget));
+    }
+    contextLabel_->setText(text);
+}
+
 void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
                                             qint64 durationMs) {
     QString line = QStringLiteral("[%1] 本轮结束 · %2")
@@ -2875,6 +2925,7 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     lastTurnStatus_ = ok ? QStringLiteral("成功") : QStringLiteral("失败");
     lastTurnDurationMs_ = durationMs;
     if (conversationView_) conversationView_->setLastTurnDuration(durationMs);
+    updateContextUsage();
     // A failed turn keeps its request available for an explicit "重试本轮";
     // success clears it so the button cannot replay an old turn by accident.
     retryAvailable_ = !ok;
@@ -2980,6 +3031,12 @@ void AgentSessionDialog::handleTurnUsage(qint64 inputTokens,
                                          qint64 cacheWriteTokens,
                                          double costUsd) {
     const bool hasIn = inputTokens >= 0;
+    // CLI has no direct context readout; its last prompt size is the closest
+    // available approximation of what the next turn will send.
+    if (hasIn) {
+        lastTurnInputTokens_ = inputTokens;
+        updateContextUsage();
+    }
     const bool hasOut = outputTokens >= 0;
     const bool hasCacheRead = cacheReadTokens >= 0;
     const bool hasCacheWrite = cacheWriteTokens >= 0;

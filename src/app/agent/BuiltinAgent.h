@@ -186,6 +186,11 @@ public:
     // accumulate from these values instead of starting at zero.
     void seedSessionUsage(const AgentUsage& usage, double costUsd, bool priced);
     qint64 estimatedContextTokens() const;
+    int contextBudgetTokens() const { return contextBudgetTokens_; }
+    // Replaces everything before the current turn with a short digest. Unlike
+    // trimConversation() it keeps a trace of what happened, so the model still
+    // knows the conversation's shape at a fraction of the tokens.
+    void compactConversation();
 
     // Starts a fresh conversation. The next start() sends only its own prompt;
     // session token/cost totals reset too. Called when the user restarts the
@@ -242,6 +247,9 @@ signals:
     void contextTrimmed(int removedMessages, qint64 estimatedContextTokens);
     // Older tool results were collapsed into size notes to save tokens.
     void toolResultsPruned();
+    // Older turns were folded into one digest message.
+    void contextCompacted(int compactedTurns, qint64 tokensBefore,
+                          qint64 tokensAfter);
 
 private:
     struct Block {
