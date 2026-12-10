@@ -372,7 +372,6 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     headerLayout->addWidget(title);
     headerLayout->addWidget(statusLabel_);
     headerLayout->addStretch(1);
-    headerLayout->addWidget(contextLabel_);
     headerLayout->addWidget(headerUsageLabel_);
     layout->addWidget(header);
 
@@ -865,6 +864,14 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     composerActions->addWidget(sendButton_);
     composerLayout->addLayout(composerActions);
     layout->addWidget(composerCard);
+
+    // The context readout belongs next to the input: it answers "how much room
+    // is left before the next prompt" and is easier to notice there.
+    auto* contextRow = new QHBoxLayout();
+    contextRow->setContentsMargins(2, 0, 2, 0);
+    contextRow->addWidget(contextLabel_);
+    contextRow->addStretch(1);
+    layout->addLayout(contextRow);
 
     commandLabel_ = new QLabel(this);
     commandLabel_->setWordWrap(true);
