@@ -2841,6 +2841,7 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     }
     lastTurnStatus_ = ok ? QStringLiteral("成功") : QStringLiteral("失败");
     lastTurnDurationMs_ = durationMs;
+    if (conversationView_) conversationView_->setLastTurnDuration(durationMs);
     // A failed turn keeps its request available for an explicit "重试本轮";
     // success clears it so the button cannot replay an old turn by accident.
     retryAvailable_ = !ok;

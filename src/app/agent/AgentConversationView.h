@@ -69,6 +69,8 @@ public:
     // other transcript item finalises the stream).
     void appendAssistantDelta(const QString& delta);
     void finishAssistantText(const QString& text);
+    // Bridge-reported turn duration; without it the section shows no timing.
+    void setLastTurnDuration(qint64 durationMs);
     void addSystemLine(const QString& text);
     void addToolCall(const QString& callId, const QString& toolName,
                      const QJsonObject& input);
@@ -152,7 +154,7 @@ private:
     QToolButton* turnToggle_ = nullptr;
     QWidget* turnBody_ = nullptr;
     QVBoxLayout* turnBodyLayout_ = nullptr;
-    QElapsedTimer turnClock_;
+    QPointer<QToolButton> lastTurnToggle_;
     QWidget* streamBubble_ = nullptr;
 };
 

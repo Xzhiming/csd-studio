@@ -597,8 +597,6 @@ void AgentConversationView::finishToolGroup() {
 
 void AgentConversationView::addUserMessage(const QString& text) {
     closeTurnSection();
-    // The answer's duration covers the whole turn, like Codex's "用时".
-    turnClock_.start();
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
@@ -717,7 +715,6 @@ QString formatTurnDuration(qint64 ms) {
 
 void AgentConversationView::ensureTurnSection() {
     if (turnBodyLayout_) return;
-    if (!turnClock_.isValid()) turnClock_.start();
     auto* header = new QFrame(content_);
     header->setStyleSheet(
         QStringLiteral("QFrame { background: transparent; border: none; }"));
@@ -760,20 +757,30 @@ void AgentConversationView::ensureTurnSection() {
 
 void AgentConversationView::closeTurnSection() {
     if (!turnBody_) return;
-    const QString label =
-        QStringLiteral("用时 %1").arg(formatTurnDuration(turnClock_.elapsed()));
+    // The real turn duration arrives from the bridge afterwards; until then the
+    // label stays neutral instead of inventing a "0s" that reads as a bug.
     if (turnToggle_) {
-        turnToggle_->setProperty("turnLabel", label);
+        turnToggle_->setProperty("turnLabel", QStringLiteral("分析过程"));
         turnToggle_->setChecked(false);
-        turnToggle_->setText(QStringLiteral("▸ ") + label);
+        turnToggle_->setText(QStringLiteral("▸ 分析过程"));
+        lastTurnToggle_ = turnToggle_;
     }
     if (turnBody_) turnBody_->setVisible(false);
     turnHeader_ = nullptr;
     turnToggle_ = nullptr;
     turnBody_ = nullptr;
     turnBodyLayout_ = nullptr;
-    turnClock_.invalidate();
     turnGroups_.clear();
+}
+
+void AgentConversationView::setLastTurnDuration(qint64 durationMs) {
+    if (!lastTurnToggle_ || durationMs <= 0) return;
+    const QString label =
+        QStringLiteral("用时 %1").arg(formatTurnDuration(durationMs));
+    lastTurnToggle_->setProperty("turnLabel", label);
+    const bool open = lastTurnToggle_->isChecked();
+    lastTurnToggle_->setText((open ? QStringLiteral("▾ ") : QStringLiteral("▸ ")) +
+                             label);
 }
 
 void AgentConversationView::addToolCall(const QString& callId,

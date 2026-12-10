@@ -322,6 +322,17 @@ int main(int argc, char* argv[]) {
               !fencedLabel->text().contains(QStringLiteral("href=\"ui/Main.csd\"")),
           "paths inside a code fence stay literal");
 
+    // The user's own words render as a right-aligned bubble, not bare text.
+    view.clearConversation();
+    view.addUserMessage(QStringLiteral("检查一下底部边距"));
+    QLabel* userLabel = nullptr;
+    for (QLabel* label : view.findChildren<QLabel*>()) {
+        if (label->text() == QStringLiteral("检查一下底部边距")) userLabel = label;
+    }
+    check(userLabel != nullptr, "user message renders a label");
+    check(userLabel && userLabel->styleSheet().contains(QStringLiteral("#2f3033")),
+          "user message keeps its bubble background");
+
     // Tool runs collapse once the answer lands, and the heading reopens them.
     view.clearConversation();
     for (const char* id : {"g1", "g2"}) {
@@ -344,11 +355,15 @@ int main(int argc, char* argv[]) {
     // The whole analysis folds behind a "用时 Ns" row, like Codex.
     QToolButton* turnHeader = nullptr;
     for (QToolButton* button : view.findChildren<QToolButton*>()) {
-        if (button->text().contains(QStringLiteral("用时"))) turnHeader = button;
+        if (button->text().contains(QStringLiteral("分析过程"))) turnHeader = button;
     }
-    check(turnHeader != nullptr, "the turn shows how long the analysis took");
+    check(turnHeader != nullptr, "the turn collapses into an analysis section");
     check(turnHeader && turnHeader->text().startsWith(QStringLiteral("▸")),
           "the analysis section folds once the answer arrives");
+    view.setLastTurnDuration(65200);
+    check(turnHeader &&
+              turnHeader->text().contains(QStringLiteral("用时 1m 5s")),
+          "the section shows the bridge-reported duration");
     if (turnHeader) {
         turnHeader->setChecked(true);
         check(turnHeader->text().startsWith(QStringLiteral("▾")),
