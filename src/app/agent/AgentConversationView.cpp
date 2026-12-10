@@ -156,6 +156,18 @@ void setAssistantBubbleText(QLabel* label, const QString& markdown) {
     label->setText(markdownToRichText(markdown, label->font()));
 }
 
+// Codex-style row label: the tool plus its one short string argument, so the
+// transcript says what happened without expanding anything.
+QString shortArgument(const QJsonObject& input) {
+    for (auto it = input.constBegin(); it != input.constEnd(); ++it) {
+        if (!it.value().isString()) continue;
+        const QString value = it.value().toString();
+        if (value.isEmpty() || value.size() > 48) continue;
+        return value;
+    }
+    return QString();
+}
+
 QString shortToolName(const QString& name) {
     const QString prefix = QStringLiteral("mcp__csdstudio__");
     return name.startsWith(prefix) ? name.mid(prefix.size()) : name;
@@ -512,15 +524,7 @@ void AgentConversationView::clearConversation() {
     layout_->addStretch(0);
 }
 
-void AgentConversationView::resetToolGroup() {
-    toolGroupHead_ = nullptr;
-    toolGroupCountLabel_ = nullptr;
-    toolGroupName_.clear();
-    toolGroupCount_ = 0;
-}
-
 void AgentConversationView::addUserMessage(const QString& text) {
-    resetToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
     insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user"), this));
@@ -531,7 +535,6 @@ void AgentConversationView::addUserMessage(const QString& text) {
 }
 
 void AgentConversationView::addAssistantText(const QString& text) {
-    resetToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
     insertWidget(
@@ -595,7 +598,6 @@ void AgentConversationView::finishAssistantText(const QString& text) {
         entry.insert(QStringLiteral("text"), shown);
         entries_.replace(streamEntryIndex_, entry);
     }
-    resetToolGroup();
     // Previews only make sense once the message is complete: a path arriving in
     // the last delta would otherwise be missed.
     if (streamBubble_) {
@@ -607,7 +609,6 @@ void AgentConversationView::finishAssistantText(const QString& text) {
 }
 
 void AgentConversationView::addSystemLine(const QString& text) {
-    resetToolGroup();
     finalizeStream();
     auto* label = new QLabel(text, content_);
     label->setWordWrap(true);
@@ -662,23 +663,20 @@ void AgentConversationView::addToolCall(const QString& callId,
     toggle->setCheckable(true);
     toggle->setChecked(false);
     toggle->setCursor(Qt::PointingHandCursor);
-    toggle->setText(QStringLiteral("▸ ") + shownName);
+    const QString argument = shortArgument(input);
+    const QString rowName =
+        argument.isEmpty() ? shownName
+                           : QStringLiteral("%1(%2)").arg(shownName, argument);
+    toggle->setText(QStringLiteral("• ") + rowName);
     toggle->setStyleSheet(
         QStringLiteral("QToolButton { color: #9aa2b0; font-size: 11px; "
                        "border: none; background: transparent; padding: 0; } "
                        "QToolButton:hover { color: #e6edf7; }"));
-    const bool sameGroup = toolGroupHead_ != nullptr && toolGroupName_ == shownName;
     auto* statusLabel = new QLabel(QStringLiteral("运行中…"), frame);
     statusLabel->setStyleSheet(
         QStringLiteral("QLabel { color: #d7a84a; font-size: 10px; border: none; "
                        "background: transparent; }"));
     header->addWidget(toggle);
-    auto* countLabel = new QLabel(frame);
-    countLabel->setStyleSheet(QStringLiteral(
-        "QLabel { color: #7d8592; font-size: 10px; border: none; "
-        "background: transparent; }"));
-    countLabel->hide();
-    header->addWidget(countLabel);
     header->addStretch(1);
     header->addWidget(statusLabel);
     frameLayout->addLayout(header);
@@ -712,28 +710,13 @@ void AgentConversationView::addToolCall(const QString& callId,
     frameLayout->addWidget(details);
     details->hide();
     connect(toggle, &QToolButton::toggled, frame,
-            [toggle, details, shownName](bool open) {
-                toggle->setText((open ? QStringLiteral("▾ ") : QStringLiteral("▸ ")) +
-                                shownName);
+            [toggle, details, rowName](bool open) {
+                toggle->setText((open ? QStringLiteral("▾ ") : QStringLiteral("• ")) +
+                                rowName);
                 details->setVisible(open);
             });
 
     insertWidget(frame);
-    if (sameGroup) {
-        // Same tool again with nothing in between: keep the row visible once and
-        // count the repeats, so a 12-step edit run reads as three lines.
-        frame->hide();
-        ++toolGroupCount_;
-        if (toolGroupCountLabel_) {
-            toolGroupCountLabel_->setText(QStringLiteral("×%1").arg(toolGroupCount_));
-            toolGroupCountLabel_->show();
-        }
-    } else {
-        toolGroupHead_ = frame;
-        toolGroupName_ = shownName;
-        toolGroupCount_ = 1;
-        toolGroupCountLabel_ = countLabel;
-    }
 
     ToolCard card;
     card.statusLabel = statusLabel;
