@@ -788,6 +788,12 @@ void AgentConversationView::closeTurnSection() {
 
 void AgentConversationView::setLastTurnDuration(qint64 durationMs) {
     if (durationMs <= 0) return;
+    // Persist the timing so a replayed session shows the same "用时" as the
+    // live one; the entry sits right after the answer it belongs to.
+    QJsonObject turnEntry;
+    turnEntry.insert(QStringLiteral("kind"), QStringLiteral("turn"));
+    turnEntry.insert(QStringLiteral("durationMs"), durationMs);
+    entries_.append(turnEntry);
     if (!lastTurnToggle_) {
         // The section has not closed yet; keep it for closeTurnSection().
         pendingTurnDurationMs_ = durationMs;
@@ -1103,6 +1109,8 @@ int AgentConversationView::replayEntries(const QJsonArray& entries,
             addAssistantText(entry.value(QStringLiteral("text")).toString());
         } else if (kind == QLatin1String("system")) {
             addSystemLine(entry.value(QStringLiteral("text")).toString());
+        } else if (kind == QLatin1String("turn")) {
+            setLastTurnDuration(entry.value(QStringLiteral("durationMs")).toInteger(-1));
         } else if (kind == QLatin1String("tool")) {
             // Saved call ids can repeat across turns (or be empty); replay each
             // card under a private serial so one result never settles another.
