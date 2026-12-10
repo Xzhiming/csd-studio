@@ -75,6 +75,15 @@
 namespace csdstudio::app::agent {
 
 namespace {
+QString formatDurationText(qint64 ms) {
+    const qint64 seconds = qMax<qint64>(0, ms) / 1000;
+    if (seconds < 60) return QStringLiteral("%1s").arg(seconds);
+    if (seconds < 3600) {
+        return QStringLiteral("%1m %2s").arg(seconds / 60).arg(seconds % 60);
+    }
+    return QStringLiteral("%1h %2m").arg(seconds / 3600).arg((seconds % 3600) / 60);
+}
+
 
 QString timestamp() {
     return QTime::currentTime().toString(QStringLiteral("HH:mm:ss"));
@@ -2669,7 +2678,7 @@ bool AgentSessionDialog::showReviewSnapshot(const QString& sessionDir,
                               ok ? QStringLiteral("OK")
                                  : QStringLiteral("失败 %1").arg(
                                        call.value(QStringLiteral("errorCode")).toString())),
-                     ms >= 0 ? QStringLiteral("%1 ms").arg(ms) : QString(),
+                     ms >= 0 ? formatDurationText(ms) : QString(),
                      call.value(QStringLiteral("summary")).toString()});
                 item->setToolTip(2, call.value(QStringLiteral("summary")).toString());
             }
@@ -2852,7 +2861,7 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
     QString line = QStringLiteral("[%1] 本轮结束 · %2")
                        .arg(timestamp(), ok ? QStringLiteral("成功")
                                             : QStringLiteral("失败"));
-    if (durationMs >= 0) line += QStringLiteral(" · %1 ms").arg(durationMs);
+    if (durationMs >= 0) line += QStringLiteral(" · %1").arg(formatDurationText(durationMs));
     appendLog(line);
     if (!ok && !resultText.trimmed().isEmpty()) {
         appendLog(resultText.trimmed());
@@ -2904,7 +2913,8 @@ void AgentSessionDialog::handleTurnFinished(bool ok, const QString& resultText,
         conversationView_->addSystemLine(
             QStringLiteral("本轮结束 · %1%2")
                 .arg(ok ? QStringLiteral("成功") : QStringLiteral("失败"))
-                .arg(durationMs >= 0 ? QStringLiteral(" · %1 ms").arg(durationMs)
+                .arg(durationMs >= 0 ? QStringLiteral(" · %1").arg(
+                                           formatDurationText(durationMs))
                                      : QString()));
         announceBudgetMilestones();
     }
@@ -3519,7 +3529,7 @@ void AgentSessionDialog::refreshReview() {
                       .arg(okCalls)
                       .arg(failedCalls);
         if (lastTurnDurationMs_ >= 0) {
-            summary += QStringLiteral(" · 耗时 %1 ms").arg(lastTurnDurationMs_);
+            summary += QStringLiteral(" · 耗时 %1").arg(formatDurationText(lastTurnDurationMs_));
         }
     }
     reviewSummary_->setText(summary);
@@ -3596,7 +3606,7 @@ void AgentSessionDialog::refreshReview() {
             const qint64 durationMs = call.value(QStringLiteral("durationMs")).toInteger(-1);
             auto* callItem = new QTreeWidgetItem(
                 callsRoot, {label,
-                            durationMs >= 0 ? QStringLiteral("%1 ms").arg(durationMs)
+                            durationMs >= 0 ? formatDurationText(durationMs)
                                             : QString(),
                             call.value(QStringLiteral("summary")).toString()});
             callItem->setToolTip(2, call.value(QStringLiteral("summary")).toString());
