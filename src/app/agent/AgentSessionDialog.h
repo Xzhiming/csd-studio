@@ -26,6 +26,7 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QTabWidget;
+class QStackedWidget;
 class QTimer;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -328,7 +329,7 @@ private:
     QPlainTextEdit* contextView_ = nullptr;
     QPlainTextEdit* logView_ = nullptr;
     AgentConversationView* conversationView_ = nullptr;
-    QTabWidget* tabs_ = nullptr;
+    QStackedWidget* stack_ = nullptr;
     QWidget* reviewPage_ = nullptr;
     QLabel* reviewSummary_ = nullptr;
     QTreeWidget* reviewTree_ = nullptr;

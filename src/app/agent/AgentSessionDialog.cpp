@@ -40,6 +40,7 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QTime>
 #include <QTimer>
@@ -668,6 +669,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
             auto* diagTabs = new QTabWidget(diagnosticsDialog_);
             diagTabs->addTab(contextView_, QStringLiteral("上下文"));
             diagTabs->addTab(logView_, QStringLiteral("日志"));
+            diagTabs->addTab(activityPage_, QStringLiteral("活动"));
             diagLayout->addWidget(diagTabs, 1);
         }
         diagnosticsDialog_->show();
@@ -698,8 +700,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     connect(promptEdit_, &QPlainTextEdit::textChanged, this,
             &AgentSessionDialog::updateSendState);
 
-    tabs_ = new QTabWidget(this);
-    conversationView_ = new AgentConversationView(tabs_);
+    // Chat surface and the turn's change review share one stack; there is no tab
+    // bar, because no mature agent makes the user switch tabs to read a reply.
+    stack_ = new QStackedWidget(this);
+    conversationView_ = new AgentConversationView(stack_);
     // Read-only replay banner, shown above the tabs while browsing a saved
     // session; sending or restarting exits the replay.
     replayBanner_ = new QLabel(this);
@@ -708,17 +712,17 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
         QStringLiteral("QLabel { color: #d7a84a; padding: 2px 4px; }"));
     replayBanner_->hide();
     layout->addWidget(replayBanner_);
-    contextView_ = new QPlainTextEdit(tabs_);
+    contextView_ = new QPlainTextEdit(stack_);
     contextView_->setReadOnly(true);
     contextView_->setLineWrapMode(QPlainTextEdit::NoWrap);
-    logView_ = new QPlainTextEdit(tabs_);
+    logView_ = new QPlainTextEdit(stack_);
     logView_->setReadOnly(true);
     // Both live in the diagnostics dialog; until it opens they stay hidden
     // instead of floating over the tab stack as orphan children.
     contextView_->hide();
     logView_->hide();
 
-    reviewPage_ = new QWidget(tabs_);
+    reviewPage_ = new QWidget(stack_);
     auto* reviewLayout = new QVBoxLayout(reviewPage_);
     reviewLayout->setContentsMargins(0, 0, 0, 0);
     reviewSummary_ = new QLabel(reviewPage_);
@@ -768,7 +772,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     // Activity is the process timeline (reads / edits / validation / export);
     // Review stays the result view. Rows replay the persisted audit trail and
     // then follow live events.
-    activityPage_ = new QWidget(tabs_);
+    activityPage_ = new QWidget(stack_);
     auto* activityLayout = new QVBoxLayout(activityPage_);
     activityLayout->setContentsMargins(0, 0, 0, 0);
     activityTree_ = new QTreeWidget(activityPage_);
@@ -784,11 +788,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     activityTree_->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     activityLayout->addWidget(activityTree_, 1);
 
-    tabs_->addTab(conversationView_, QStringLiteral("对话"));
-    tabs_->addTab(reviewPage_, QStringLiteral("Review"));
-    tabs_->addTab(activityPage_, QStringLiteral("Activity"));
-    tabs_->setDocumentMode(true);
-    layout->addWidget(tabs_, 1);
+    stack_->addWidget(conversationView_);
+    stack_->addWidget(reviewPage_);
+    layout->addWidget(stack_, 1);
 
     // Composer card: the text box and every action that applies to *this*
     // message live together. Session-level actions sit in the quiet footer.
@@ -907,10 +909,29 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                         &AgentSessionDialog::copyFallbackCommand);
     moreButton->setMenu(moreMenu);
 
+    // Change review lives behind one footer toggle instead of a tab nobody
+    // visited; it swaps the transcript for the turn's diff view.
+    auto* changesButton = new QPushButton(QStringLiteral("本轮改动"), this);
+    changesButton->setObjectName(QStringLiteral("ghostButton"));
+    changesButton->setCursor(Qt::PointingHandCursor);
+    changesButton->setToolTip(
+        QStringLiteral("查看本轮改动的文档与调用，可整轮撤销 / 重做。"));
+    connect(changesButton, &QPushButton::clicked, this, [this, changesButton]() {
+        if (stack_->currentWidget() == reviewPage_) {
+            stack_->setCurrentWidget(conversationView_);
+            changesButton->setText(QStringLiteral("本轮改动"));
+            return;
+        }
+        refreshReview();
+        stack_->setCurrentWidget(reviewPage_);
+        changesButton->setText(QStringLiteral("返回对话"));
+    });
+
     auto* footer = new QHBoxLayout();
     footer->setSpacing(2);
     footer->addWidget(historyButton_);
     footer->addWidget(skillsButton_);
+    footer->addWidget(changesButton);
     footer->addWidget(moreButton);
     footer->addStretch(1);
     footer->addWidget(stopButton_);
@@ -1022,10 +1043,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     connect(bridge_, &AgentBridge::turnEnded, this,
             [this](const QString&) { refreshReview(); });
     // Refresh on arrival so a review tab opened later never shows stale buttons.
-    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
-        if (tabs_->currentWidget() == reviewPage_) refreshReview();
-        if (tabs_->currentWidget() == activityPage_) refreshActivity();
-    });
+
     connect(bridge_, &AgentBridge::auditEventLogged, this,
             [this](const QJsonObject& entry) { appendActivity(entry); });
     // Starter suggestions in the empty transcript fill the composer; the user
@@ -2582,7 +2600,7 @@ void AgentSessionDialog::continueSession(const QString& sessionDir) {
     // the next turn replaces it.
     historyReview_ = showReviewSnapshot(
         sessionDir, QStringLiteral("历史快照，不可撤销；新一轮结束后更新。"));
-    if (tabs_) tabs_->setCurrentWidget(conversationView_);
+    if (stack_) stack_->setCurrentWidget(conversationView_);
     updateCliModelLabel();
     appendLog(builtinResume
                   ? QStringLiteral("[%1] 继续历史会话 %2（%3 条），下一轮延续内置对话。")
@@ -2618,7 +2636,7 @@ void AgentSessionDialog::replaySession(const QString& sessionDir) {
     }
     // Review: show the snapshot of the newest saved turn (file mtime order).
     showReviewSnapshot(sessionDir, QStringLiteral("历史快照，不可撤销。"));
-    if (tabs_) tabs_->setCurrentWidget(conversationView_);
+    if (stack_) stack_->setCurrentWidget(conversationView_);
     refreshActivity();
     appendLog(QStringLiteral("[%1] 回看历史会话 %2（%3 条）。")
                   .arg(timestamp(), QFileInfo(sessionDir).fileName())
