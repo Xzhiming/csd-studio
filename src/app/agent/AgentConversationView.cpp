@@ -416,16 +416,31 @@ void appendImagePreviews(QVBoxLayout* box, AgentConversationView* owner,
 
 QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
                    AgentConversationView* owner, QLabel** outLabel = nullptr) {
+    const bool userRole = role == QStringLiteral("user");
     auto* container = new QWidget(parent);
-    auto* box = new QVBoxLayout(container);
-    box->setContentsMargins(0, 0, 0, 0);
-    box->setSpacing(4);
+    QVBoxLayout* box = nullptr;
+    if (userRole) {
+        // Right-aligned like every chat client: a stretch on the left pins the
+        // bubble to the edge no matter how long the message is.
+        auto* outer = new QHBoxLayout(container);
+        outer->setContentsMargins(0, 0, 0, 0);
+        outer->addStretch(1);
+        auto* holder = new QWidget(container);
+        holder->setMaximumWidth(520);
+        box = new QVBoxLayout(holder);
+        box->setContentsMargins(0, 0, 0, 0);
+        box->setSpacing(4);
+        outer->addWidget(holder);
+    } else {
+        box = new QVBoxLayout(container);
+        box->setContentsMargins(0, 0, 0, 0);
+        box->setSpacing(4);
+    }
     auto* label = new QLabel(container);
     label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse |
                                    Qt::LinksAccessibleByMouse);
     label->setOpenExternalLinks(false);
-    const bool userRole = role == QStringLiteral("user");
     if (!userRole) {
         setAssistantBubbleText(label, text);
     } else {
@@ -441,7 +456,6 @@ QWidget* makeBubble(QWidget* parent, const QString& text, const QString& role,
             QStringLiteral("QLabel { background: #2f3033; border: none; "
                            "border-radius: 14px; color: #e8eaee; "
                            "padding: 9px 13px; }"));
-        container->setMaximumWidth(520);
     } else {
         label->setStyleSheet(QStringLiteral("QLabel { background: transparent; "
                                             "border: none; color: #dfe2e8; "
@@ -583,6 +597,8 @@ void AgentConversationView::finishToolGroup() {
 
 void AgentConversationView::addUserMessage(const QString& text) {
     closeTurnSection();
+    // The answer's duration covers the whole turn, like Codex's "用时".
+    turnClock_.start();
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
@@ -595,6 +611,7 @@ void AgentConversationView::addUserMessage(const QString& text) {
 }
 
 void AgentConversationView::addAssistantText(const QString& text) {
+    closeTurnSection();
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
@@ -690,14 +707,17 @@ void AgentConversationView::addSystemLine(const QString& text) {
 }
 
 QString formatTurnDuration(qint64 ms) {
-    const qint64 seconds = ms / 1000;
+    const qint64 seconds = qMax<qint64>(0, ms) / 1000;
     if (seconds < 60) return QStringLiteral("%1s").arg(seconds);
-    return QStringLiteral("%1m %2s").arg(seconds / 60).arg(seconds % 60);
+    if (seconds < 3600) {
+        return QStringLiteral("%1m %2s").arg(seconds / 60).arg(seconds % 60);
+    }
+    return QStringLiteral("%1h %2m").arg(seconds / 3600).arg((seconds % 3600) / 60);
 }
 
 void AgentConversationView::ensureTurnSection() {
     if (turnBodyLayout_) return;
-    turnClock_.start();
+    if (!turnClock_.isValid()) turnClock_.start();
     auto* header = new QFrame(content_);
     header->setStyleSheet(
         QStringLiteral("QFrame { background: transparent; border: none; }"));
@@ -880,8 +900,6 @@ void AgentConversationView::addToolCall(const QString& callId,
         groupHeaderToggle_ = new QToolButton(headerFrame);
         groupHeaderToggle_->setCursor(Qt::PointingHandCursor);
         groupHeaderToggle_->setCheckable(true);
-        // Codex shows grouped rows expanded; the heading collapses them.
-        groupHeaderToggle_->setChecked(true);
         groupHeaderToggle_->setStyleSheet(
             QStringLiteral("QToolButton { color: #c9d4e6; font-size: 11px; "
                            "border: none; background: transparent; padding: 0; } "
@@ -894,7 +912,7 @@ void AgentConversationView::addToolCall(const QString& callId,
         groupBodyLayout_->setSpacing(0);
         groupCategory_ = category;
         groupCount_ = 1;
-        groupHeaderToggle_->setText(QStringLiteral("• ") +
+        groupHeaderToggle_->setText(QStringLiteral("▸ ") +
                                     categoryLabel(category, groupCount_));
         toggle->setProperty("rowPrefix", QStringLiteral("└ "));
         toggle->setText(QStringLiteral("└ ") + rowName);
@@ -916,6 +934,7 @@ void AgentConversationView::addToolCall(const QString& callId,
                                  categoryLabel(groupCategory, count));
                          });
         groupBodyLayout_->addWidget(frame);
+        groupBody_->hide();
         turnGroups_.append({groupHeaderToggle_, groupBody_});
         turnBodyLayout_->addWidget(headerFrame);
         turnBodyLayout_->addWidget(groupBody_);
