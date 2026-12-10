@@ -2909,6 +2909,18 @@ int main(int argc, char** argv) {
         QString visibleUndoError;
         assert(bridge.undoTurn(visibleTurn.turnId, &visibleUndoError));
         assert(host.document.session().xmlDocument().source() == sourceBeforeVisible);
+
+        // Redo restores exactly the steps the undo removed, and only once.
+        QString redoReason;
+        assert(bridge.canRedoTurn(visibleTurn.turnId, &redoReason));
+        assert(bridge.redoTurn(visibleTurn.turnId, &visibleUndoError));
+        plain = host.document.session().findByName("Plain");
+        assert(plain != nullptr);
+        assert(plain->visibleForFrame);
+        assert(!bridge.canRedoTurn(visibleTurn.turnId, &redoReason));
+        // Leave the document where the following blocks expect it.
+        assert(bridge.undoTurn(visibleTurn.turnId, &visibleUndoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforeVisible);
     }
 
     // Fine-grained undo: the bridge reverts one document's turn steps, and refuses

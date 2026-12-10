@@ -99,6 +99,12 @@ public:
     XmlDocument undoRange(const XmlDocument& current, std::size_t begin, std::size_t end) const;
     // Moves the cursor back to `begin` after undoRange() was applied.
     void commitUndoRange(std::size_t begin);
+    // Re-applies the contiguous range [begin, end) that sits above the cursor:
+    // the exact inverse of undoRange(). The caller must have verified that the
+    // range still belongs to the turn it is restoring.
+    XmlDocument redoRange(const XmlDocument& current, std::size_t begin, std::size_t end) const;
+    // Moves the cursor to `end` after redoRange() was applied.
+    void commitRedoRange(std::size_t end);
 
 private:
     std::vector<UndoStep> steps_;

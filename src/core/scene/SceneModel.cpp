@@ -778,6 +778,42 @@ bool CsdEditorSession::undoRangeTo(std::size_t begin, std::size_t end, std::stri
     return true;
 }
 
+std::size_t CsdEditorSession::redoTurnStepCount(const std::string& turnId) const {
+    const std::size_t cursor = undoStack_.cursor();
+    const std::size_t steps = undoStack_.stepCount();
+    std::size_t count = 0;
+    while (cursor + count < steps &&
+           !undoStack_.stepIdsForTurn(turnId, cursor + count, cursor + count + 1)
+                .empty()) {
+        ++count;
+    }
+    return count;
+}
+
+bool CsdEditorSession::canRedoTurn(const std::string& turnId,
+                                   std::string* reasonOut) const {
+    if (redoTurnStepCount(turnId) == 0) {
+        if (reasonOut) *reasonOut = "没有可重做的本轮步骤。";
+        return false;
+    }
+    if (reasonOut) reasonOut->clear();
+    return true;
+}
+
+bool CsdEditorSession::redoTurn(const std::string& turnId, std::string* errorOut) {
+    const std::size_t count = redoTurnStepCount(turnId);
+    if (count == 0) {
+        if (errorOut) *errorOut = "没有可重做的本轮步骤。";
+        return false;
+    }
+    const std::size_t begin = undoStack_.cursor();
+    xmlDoc_ = undoStack_.redoRange(xmlDoc_, begin, begin + count);
+    undoStack_.commitRedoRange(begin + count);
+    bumpRevision();
+    rebuildSceneTree();
+    return true;
+}
+
 bool CsdEditorSession::restoreSnapshot(const std::string& source, bool wasDirtyBefore,
                                        std::string* errorOut) {
     std::string parseErr;

@@ -179,6 +179,7 @@ private:
     void updateUndoDocumentButton();
     QString selectedReviewDocId() const;
     void undoReviewedTurn();
+    void redoReviewedTurn();
     void rollbackReviewedTurn();
 
     // Activity timeline (design doc 12.3): the persisted audit trail replayed on
@@ -318,6 +319,7 @@ private:
     QLabel* reviewStatus_ = nullptr;
     QPushButton* undoDocButton_ = nullptr;
     QPushButton* undoButton_ = nullptr;
+    QPushButton* redoButton_ = nullptr;
     QPushButton* rollbackButton_ = nullptr;
     QWidget* activityPage_ = nullptr;
     QTreeWidget* activityTree_ = nullptr;

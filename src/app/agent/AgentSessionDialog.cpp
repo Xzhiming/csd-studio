@@ -88,6 +88,7 @@ QString activityEventLabel(const QString& event) {
     if (event == QLatin1String("tool.call")) return QStringLiteral("工具调用");
     if (event == QLatin1String("tool.confirm")) return QStringLiteral("危险操作确认");
     if (event == QLatin1String("turn.undo")) return QStringLiteral("撤销本轮");
+    if (event == QLatin1String("turn.redo")) return QStringLiteral("重做本轮");
     if (event == QLatin1String("turn.undo_document")) return QStringLiteral("撤销文档变更");
     if (event == QLatin1String("turn.force_rollback")) return QStringLiteral("强制回滚");
     return event;
@@ -706,10 +707,14 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     undoDocButton_ = new QPushButton(QStringLiteral("撤销选中文档"), reviewPage_);
     undoDocButton_->setToolTip(QStringLiteral("只回退选中文档在本轮的改动。"));
     undoButton_ = new QPushButton(QStringLiteral("撤销本轮"), reviewPage_);
+    redoButton_ = new QPushButton(QStringLiteral("重做本轮"), reviewPage_);
+    redoButton_->setToolTip(
+        QStringLiteral("重新应用刚撤销的本轮改动；撤销栈被新改动覆盖后不可用。"));
     rollbackButton_ = new QPushButton(QStringLiteral("强制回滚到轮前快照"), reviewPage_);
     reviewButtons->addWidget(reviewStatus_, 1);
     reviewButtons->addWidget(undoDocButton_);
     reviewButtons->addWidget(undoButton_);
+    reviewButtons->addWidget(redoButton_);
     reviewButtons->addWidget(rollbackButton_);
     reviewLayout->addLayout(reviewButtons);
 
@@ -873,6 +878,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
     connect(undoDocButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::undoReviewedDocument);
     connect(undoButton_, &QPushButton::clicked, this, &AgentSessionDialog::undoReviewedTurn);
+    connect(redoButton_, &QPushButton::clicked, this, &AgentSessionDialog::redoReviewedTurn);
     connect(rollbackButton_, &QPushButton::clicked, this,
             &AgentSessionDialog::rollbackReviewedTurn);
     connect(reviewTree_, &QTreeWidget::itemActivated, this,
@@ -2559,6 +2565,7 @@ bool AgentSessionDialog::showReviewSnapshot(const QString& sessionDir,
     }
     if (reviewStatus_) reviewStatus_->setText(statusText);
     if (undoButton_) undoButton_->setEnabled(false);
+    if (redoButton_) redoButton_->setEnabled(false);
     if (undoDocButton_) undoDocButton_->setEnabled(false);
     if (rollbackButton_) rollbackButton_->setEnabled(false);
     return found;
@@ -2594,6 +2601,7 @@ void AgentSessionDialog::updateReplayUi() {
     if (restartButton_) restartButton_->setEnabled(false);
     if (stopButton_) stopButton_->setEnabled(false);
     if (undoButton_) undoButton_->setEnabled(false);
+    if (redoButton_) redoButton_->setEnabled(false);
     if (undoDocButton_) undoDocButton_->setEnabled(false);
     if (rollbackButton_) rollbackButton_->setEnabled(false);
     // The replayed transcript is exportable even though live actions are not.
@@ -3471,6 +3479,12 @@ void AgentSessionDialog::refreshReview() {
     if (reviewUndone_ && turnRevertible) reviewUndone_ = false;
     const bool canUndo = !reviewUndone_ && turnRevertible;
     if (undoButton_) undoButton_->setEnabled(canUndo);
+    // Redo is live state, independent of who undid: the panel, the editor's
+    // Ctrl+Z, or the model's undo_turn all leave the same steps above the cursor.
+    QString redoReason;
+    const bool canRedo =
+        !live && bridge_ && !turnId.isEmpty() && bridge_->canRedoTurn(turnId, &redoReason);
+    if (redoButton_) redoButton_->setEnabled(canRedo);
     if (rollbackButton_) {
         rollbackButton_->setEnabled(!reviewUndone_ && !live && anyChanged);
     }
@@ -3478,8 +3492,9 @@ void AgentSessionDialog::refreshReview() {
     QString statusText;
     if (turnId.isEmpty()) {
         statusText.clear();
-    } else if (reviewUndone_) {
-        statusText = QStringLiteral("本轮已撤销。");
+    } else if (reviewUndone_ || (canRedo && !turnRevertible)) {
+        statusText = canRedo ? QStringLiteral("本轮已撤销，可重做。")
+                             : QStringLiteral("本轮已撤销。");
     } else if (live && !anyChanged) {
         statusText = QStringLiteral("进行中 · 暂无改动");
     } else if (live) {
@@ -3557,6 +3572,21 @@ void AgentSessionDialog::undoReviewedTurn() {
     }
     reviewUndone_ = true;
     appendLog(QStringLiteral("[%1] 已撤销本轮 %2 的改动。")
+                  .arg(timestamp(), reviewTurnId_.left(18)));
+    refreshReview();
+}
+
+void AgentSessionDialog::redoReviewedTurn() {
+    if (!bridge_ || reviewTurnId_.isEmpty()) return;
+    QString error;
+    if (!bridge_->redoTurn(reviewTurnId_, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法重做本轮"),
+                             error.isEmpty() ? QStringLiteral("重做失败。") : error);
+        refreshReview();
+        return;
+    }
+    reviewUndone_ = false;
+    appendLog(QStringLiteral("[%1] 已重做本轮 %2 的改动。")
                   .arg(timestamp(), reviewTurnId_.left(18)));
     refreshReview();
 }

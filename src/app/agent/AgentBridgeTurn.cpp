@@ -135,6 +135,84 @@ bool AgentBridge::undoTurn(const QString& turnId, QString* errorOut) {
     return ok;
 }
 
+bool AgentBridge::canRedoTurn(const QString& turnId, QString* reasonOut) {
+    const auto fail = [reasonOut](const QString& why) {
+        if (reasonOut) *reasonOut = why;
+        return false;
+    };
+    if (turnId.isEmpty()) return fail(QStringLiteral("缺少 turnId。"));
+    if (!turnManager_.hasTurn(turnId.toStdString())) {
+        return fail(QStringLiteral("未知的 Turn。"));
+    }
+    // A read-only predicate: the panel calls this on every refresh, so it must
+    // not seal merge groups or otherwise touch the documents.
+    const core::TurnManager::TurnChangeSet& set = changeSet(turnId);
+    if (set.documents.empty()) return fail(QStringLiteral("本轮没有修改文档。"));
+
+    const std::vector<core::TurnManager::Document> documents = turnDocuments();
+    bool any = false;
+    for (const auto& change : set.documents) {
+        if (!change.changed()) continue;
+        core::CsdEditorSession* session = nullptr;
+        for (const auto& doc : documents) {
+            if (doc.key == change.key) {
+                session = doc.session;
+                break;
+            }
+        }
+        if (!session) return fail(QStringLiteral("文档已关闭，无法重做。"));
+        std::string reason;
+        if (!session->canRedoTurn(turnId.toStdString(), &reason)) {
+            return fail(QString::fromStdString(
+                reason.empty() ? "没有可重做的本轮步骤。" : reason));
+        }
+        any = true;
+    }
+    if (!any) return fail(QStringLiteral("本轮没有可重做的改动。"));
+    if (reasonOut) reasonOut->clear();
+    return true;
+}
+
+bool AgentBridge::redoTurn(const QString& turnId, QString* errorOut) {
+    if (isTurnActive(turnId)) {
+        if (errorOut) *errorOut = QStringLiteral("本轮仍在进行中，无法重做。");
+        return false;
+    }
+    // Same laziness rule as forceRollbackTurn(): a turn that ended without the
+    // panel collecting it still has its steps on the undo stack.
+    if (changeSet(turnId).documents.empty()) collectTurn(turnId);
+    QString reason;
+    if (!canRedoTurn(turnId, &reason)) {
+        if (errorOut) *errorOut = reason;
+        logTurnRevert(turnId, QStringLiteral("turn.redo"), false, reason);
+        return false;
+    }
+    const core::TurnManager::TurnChangeSet& set = changeSet(turnId);
+    const std::vector<core::TurnManager::Document> documents = turnDocuments();
+    for (const auto& change : set.documents) {
+        if (!change.changed()) continue;
+        core::CsdEditorSession* session = nullptr;
+        for (const auto& doc : documents) {
+            if (doc.key == change.key) {
+                session = doc.session;
+                break;
+            }
+        }
+        if (!session) continue; // canRedoTurn already rejected this case
+        std::string error;
+        if (!session->redoTurn(turnId.toStdString(), &error)) {
+            const QString why = QString::fromStdString(
+                error.empty() ? "无法重做本轮。" : error);
+            if (errorOut) *errorOut = why;
+            logTurnRevert(turnId, QStringLiteral("turn.redo"), false, why);
+            return false;
+        }
+    }
+    logTurnRevert(turnId, QStringLiteral("turn.redo"), true, QString());
+    emit documentsEdited();
+    return true;
+}
+
 bool AgentBridge::canUndoDocument(const QString& turnId, const QString& docId,
                                   QString* reasonOut) {
     std::string reason;

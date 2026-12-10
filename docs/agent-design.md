@@ -529,7 +529,8 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `select_nodes` | 修改编辑器选择（非撤销副作用） | `nodeIds[]` |
 | `set_preview_device` | 切换适配预览设备（非撤销副作用） | `deviceId` |
 | `set_timeline_frame` / `play_timeline` | 预览动画 | `frame`, `playing` |
-| `undo_turn` | 仅在用户明确要求时撤销本会话某轮 Agent 改动；Turn 进行中不可用；调用时面板弹窗请用户确认；不提供通用 undo/redo | `turnId` |
+| `undo_turn` | 仅在用户明确要求时撤销本会话某轮 Agent 改动；Turn 进行中不可用；调用时面板弹窗请用户确认 | `turnId` |
+| `redo_turn` | 重新应用 `undo_turn` 刚撤销的改动，只恢复撤销游标之上仍属于该轮、且未被新改动覆盖的步骤；调用时面板弹窗请用户确认 | `turnId` |
 
 #### 导出与校验
 
@@ -557,7 +558,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `duplicate_nodes` 默认复制为源节点之后的下一个同级；传入 `parentNodeId` 时复制到该父节点下（`index` 指定插入位置，必须同时给 `parentNodeId`，且不能超过目标子节点数）。深拷贝整棵子树，Name/Tag/ActionTag 唯一化；禁止复制场景根，禁止目标落在源子树内，禁止同批包含祖先与后代；批量失败回退已应用的复制。
 >
-> `undo_turn` 只能撤销本会话中由 Agent 创建的 Turn，且必须先通过 7.2 的前置条件校验；不提供通用 `undo` / `redo`，用户自己的撤销仍走编辑器 UI。
+> `undo_turn` / `redo_turn` 只作用于本会话中由 Agent 创建的 Turn，且必须先通过 7.2 的前置条件校验；它们不是通用撤销，用户自己的编辑仍走编辑器 UI。面板的「重做本轮」与工具调用的是同一条路径：只有撤销游标之上的连续本轮步骤会被重做，撤销后一旦有新改动覆盖撤销栈就返回 `CONFLICT`。
 >
 > `set_node_props` 的白名单按 ctype 维护，属性范围参考 `docs/research-and-plan.md` 中的高频属性表；未列入白名单的属性和未知值返回 `UNSUPPORTED`，不静默丢弃。`Position` / `Size` / `AnchorPoint` / `Scale` / `RotationSkew` / `FlipX` / `FlipY` 归 `set_node_transform`，文本专属属性归 `set_node_text`，`Alpha` 以 `set_node_alpha` 为主路径（`set_node_transform` 的 `alpha` 是同属性便捷别名，两者都写 `Alpha` 且同值 no-op），节点 `CColor` 归 `set_node_color`。
 >
@@ -830,7 +831,7 @@ revision: 1
   - `edit`：+ 文档/场景/动画写入 + 图集合图（`pack_atlas`，写 `.csi` 与 res 输出）+ 保存 + 删除节点（需确认）。
   - `export`：+ CSB/JSON 导出 + 导出时补齐引用图集。
   - `full`：+ 自定义导出目录 + 批量覆盖 + 更高写入上限。
-- 危险操作默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝返回 `PERMISSION_DENIED`，超时返回 `NEEDS_CONFIRMATION`，宿主没有确认 UI 时按拒绝处理。当前生效的工具是 `delete_nodes` 与 `undo_turn`；门禁在 `AgentBridge::dispatchTool` 的档位检查之后、处理器之前统一执行，工具自身不再要求模型传 `confirm`。等待确认期间 HTTP 请求超时暂停计时，避免用户在弹窗里思考时被 408 打断；调用方仍须把 MCP 客户端超时配置得大于该值，不要要求 Agent 通过重复调用来“碰运气”。确认结论写入审计事件 `tool.confirm`（`approved` / `denied` / `timed_out` / `unavailable`）。
+- 危险操作默认 `requiresConfirmation`：工具调用**同步挂起**等待面板确认，确认超时独立于 30 秒的普通请求超时（默认 120 秒，见 6.1），确认后继续执行；拒绝返回 `PERMISSION_DENIED`，超时返回 `NEEDS_CONFIRMATION`，宿主没有确认 UI 时按拒绝处理。当前生效的工具是 `delete_nodes`、`undo_turn` 与 `redo_turn`；门禁在 `AgentBridge::dispatchTool` 的档位检查之后、处理器之前统一执行，工具自身不再要求模型传 `confirm`。等待确认期间 HTTP 请求超时暂停计时，避免用户在弹窗里思考时被 408 打断；调用方仍须把 MCP 客户端超时配置得大于该值，不要要求 Agent 通过重复调用来“碰运气”。确认结论写入审计事件 `tool.confirm`（`approved` / `denied` / `timed_out` / `unavailable`）。
 - 权限档位在 Turn 开始时绑定到 token，Turn 进行中不可切换；面板上的档位切换对**下一轮**生效（每轮新 token 自带新档位）。工具集随档位变化，而 Claude Code 只能通过 API beta 在会话中途增删工具定义，代理模型无法消费；因此切换档位会**丢弃 CLI 会话续接**（`--resume`），下一轮新建 CLI 会话，面板上的对话记录保留。
 - 单轮最多写入次数/节点数设上限（如 500 次工具调用、2000 个节点变更），超出终止并提示用户拆分任务。
 - 所有写入必须带 `expectedRevision`；不匹配返回 `STALE_REVISION`，避免覆盖用户并行修改。
@@ -1174,7 +1175,10 @@ AgentEvent {
 > `CsdEditorSession` 增加 `revision`（用户编辑、Agent 写入、撤销/重做 +1；保存不变；
 > 重新加载归 1 并开启新的 undo epoch），`UndoStep` 带 `origin` / `turnId` / `stepId`，
 > 合并只发生在同 `mergeKey` 且同 origin/turn 的步骤之间；`UndoStack` 新增
-> `mark` / `canUndoRange` / `canUndoTurn` / `undoRange` / `commitUndoRange`。
+> `mark` / `canUndoRange` / `canUndoTurn` / `undoRange` / `commitUndoRange`；
+> 重做侧新增 `redoRange` / `commitRedoRange` 与 `redoTurnStepCount` / `canRedoTurn` /
+> `redoTurn`：只重做撤销游标之上、连续且属于该轮的步骤，作为一次 revision 递增，
+> 游标被新编辑截断后自然失效，因此不需要额外保存重做计划。
 > `TurnManager` 记录 Turn 开始时的 revision、undo epoch、undo cursor 与源文本，
 > 结束 Turn 生成 `TurnChangeSet`，`undoTurn` 先整体校验再逐文档应用 inverse patches，
 > 任一文档不满足（已关闭、已重载、其后有用户编辑）即整体拒绝并返回 CONFLICT。

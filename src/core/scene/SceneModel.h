@@ -392,6 +392,12 @@ public:
     bool canUndoTurn(const std::string& turnId, std::size_t begin, std::size_t end,
                      std::string* reasonOut) const;
     bool undoRangeTo(std::size_t begin, std::size_t end, std::string* errorOut);
+    // Re-applies the steps of `turnId` that a whole-turn undo reverted, as one
+    // revision bump. The contiguous run above the cursor must still be the
+    // turn's: undo them, then this restores exactly what was undone.
+    std::size_t redoTurnStepCount(const std::string& turnId) const;
+    bool canRedoTurn(const std::string& turnId, std::string* reasonOut) const;
+    bool redoTurn(const std::string& turnId, std::string* errorOut);
     // Restores the whole document source from a snapshot (force rollback). Bumps
     // revision, clears undo/redo history, resets the edit context, and marks the
     // document dirty when `wasDirtyBefore` is true (the restored pre-turn content

@@ -89,6 +89,51 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
         });
     }
 
+    {
+        QJsonObject properties;
+        properties.insert(
+            QStringLiteral("turnId"),
+            stringProp(QStringLiteral("Turn ID to re-apply after an undo_turn, as "
+                                      "reported in that call's result.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("redo_turn"), QStringLiteral("重做 Agent 轮次"),
+            QStringLiteral("Re-apply the document changes of a turn that undo_turn "
+                           "reverted. Only the steps still sitting above the undo "
+                           "cursor are restored. The user is asked to approve the call."),
+            {ToolEffect::UndoRedo}, QStringLiteral("turn"),
+            objectSchema(properties, {QStringLiteral("turnId")}), false);
+        meta.minProfile = Profile::Edit;
+        meta.destructive = true;
+        meta.requiresConfirmation = true;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            const QString turnId = arguments.value(QStringLiteral("turnId")).toString();
+            if (turnId.isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 turnId。"));
+            }
+            if (turnId == context.turnId || bridge.isTurnActive(turnId)) {
+                return ToolResult::failure(
+                    QStringLiteral("BUSY"),
+                    QStringLiteral("该轮次仍在进行中，不能重做。"),
+                    QStringLiteral("等该轮结束后再重做。"));
+            }
+            QString error;
+            if (!bridge.redoTurn(turnId, &error)) {
+                return ToolResult::failure(
+                    QStringLiteral("CONFLICT"),
+                    error.isEmpty() ? QStringLiteral("无法重做本轮。") : error,
+                    QStringLiteral("只有在撤销之后、且撤销栈没有被新改动覆盖时才能重做。"));
+            }
+            ToolResult result;
+            result.summary = QStringLiteral("已重做轮次 %1 的全部改动。").arg(turnId);
+            result.data.insert(QStringLiteral("turnId"), turnId);
+            result.data.insert(QStringLiteral("redone"), true);
+            return result;
+        });
+    }
+
 }
 
 } // namespace csdstudio::app::agent

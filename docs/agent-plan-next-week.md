@@ -478,3 +478,10 @@ P0b 收尾，让 Agent 能在 App 内一键拉起并完成真实只读会话；�
   `SessionSummary::searchText`；历史窗口把它挂在行数据上参与过滤，搜索框提示改为
   「标题、对话正文、时间…」。`test_agent_conversation_view` 断言摘要同时索引用户
   指令与助手回复。
+- 12-10 续七十（整轮撤销支持重做）：`UndoStack` 新增 `redoRange` / `commitRedoRange`，
+  `CsdEditorSession` 新增 `redoTurnStepCount` / `canRedoTurn` / `redoTurn`：只重做
+  撤销游标之上连续属于该轮的步骤，一次 revision 递增；撤销后一旦有新编辑截断撤销栈，
+  重做自然失效，不用另存重做计划。`AgentBridge::redoTurn` / `canRedoTurn` 逐文档
+  校验后应用并写审计 `turn.redo`；新增 `redo_turn` 工具（Edit 档位、需确认、
+  与 `undo_turn` 对称）与 Review 页「重做本轮」按钮（状态行区分「已撤销，可重做」）。
+  `test_agent_bridge` 覆盖撤销→重做还原、二次重做拒绝与重做后再次撤销。

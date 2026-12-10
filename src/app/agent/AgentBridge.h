@@ -82,6 +82,11 @@ public:
     // Live check for the panel: re-evaluates the current undo stacks, so an edit
     // made after the turn disables "撤销本轮" without waiting for a new endTurn.
     bool canUndoTurn(const QString& turnId, QString* reasonOut = nullptr);
+    // Re-applies the steps a whole-turn undo reverted, as one revision bump per
+    // document. Only the contiguous run of this turn's steps above the cursor is
+    // restored, so a stale or superseded undo simply reports "nothing to redo".
+    bool redoTurn(const QString& turnId, QString* errorOut);
+    bool canRedoTurn(const QString& turnId, QString* reasonOut = nullptr);
     // Fine-grained revert of one document's changes from the turn, leaving the
     // other documents alone. `docId` may be any document the turn changed.
     bool undoDocument(const QString& turnId, const QString& docId, QString* errorOut);

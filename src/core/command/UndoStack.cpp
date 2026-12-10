@@ -162,4 +162,21 @@ void UndoStack::commitUndoRange(std::size_t begin) {
     sealMergeGroup();
 }
 
+XmlDocument UndoStack::redoRange(const XmlDocument& current, std::size_t begin,
+                                 std::size_t end) const {
+    XmlDocument doc = current;
+    end = std::min(end, steps_.size());
+    for (std::size_t i = begin; i < end; ++i) {
+        for (const auto& patch : steps_[i].forwardPatches) {
+            doc = doc.applyPatch(patch);
+        }
+    }
+    return doc;
+}
+
+void UndoStack::commitRedoRange(std::size_t end) {
+    cursor_ = std::min(end, steps_.size());
+    sealMergeGroup();
+}
+
 } // namespace csdstudio::core
