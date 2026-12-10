@@ -168,6 +168,53 @@ QString shortArgument(const QJsonObject& input) {
     return QString();
 }
 
+// Codex groups a run of related calls under one action heading ("Explored",
+// "Edited 3 files") instead of printing every call flat. Category is derived
+// from the tool name so the transcript stays readable without new tool metadata.
+using ToolCategory = AgentConversationView::ToolCategory;
+
+ToolCategory categoryForTool(const QString& tool) {
+    static const QStringList explore{QStringLiteral("list_"), QStringLiteral("get_"),
+                                     QStringLiteral("read_"), QStringLiteral("search_"),
+                                     QStringLiteral("find_"), QStringLiteral("describe_"),
+                                     QStringLiteral("suggest_"), QStringLiteral("inspect_")};
+    static const QStringList edit{QStringLiteral("create_"), QStringLiteral("set_"),
+                                  QStringLiteral("delete_"), QStringLiteral("move_"),
+                                  QStringLiteral("rename_"), QStringLiteral("update_"),
+                                  QStringLiteral("reorder_"), QStringLiteral("apply_")};
+    static const QStringList exportTools{QStringLiteral("export_"), QStringLiteral("pack_"),
+                                         QStringLiteral("generate_")};
+    for (const QString& prefix : explore) {
+        if (tool.startsWith(prefix)) return ToolCategory::Explore;
+    }
+    for (const QString& prefix : edit) {
+        if (tool.startsWith(prefix)) return ToolCategory::Edit;
+    }
+    for (const QString& prefix : exportTools) {
+        if (tool.startsWith(prefix)) return ToolCategory::Export;
+    }
+    if (tool == QStringLiteral("undo_turn") || tool == QStringLiteral("redo_turn")) {
+        return ToolCategory::Turn;
+    }
+    return ToolCategory::Other;
+}
+
+// Same wording Codex uses for these runs: Explored / Edited / Ran.
+QString categoryLabel(ToolCategory category, int count) {
+    switch (category) {
+    case ToolCategory::Explore:
+        return QStringLiteral("Explored");
+    case ToolCategory::Edit:
+        return QStringLiteral("Edited %1 nodes").arg(count);
+    case ToolCategory::Export:
+    case ToolCategory::Turn:
+        return QStringLiteral("Ran %1 tools").arg(count);
+    case ToolCategory::Other:
+        break;
+    }
+    return QStringLiteral("Ran");
+}
+
 QString shortToolName(const QString& name) {
     const QString prefix = QStringLiteral("mcp__csdstudio__");
     return name.startsWith(prefix) ? name.mid(prefix.size()) : name;
@@ -524,7 +571,17 @@ void AgentConversationView::clearConversation() {
     layout_->addStretch(0);
 }
 
+void AgentConversationView::finishToolGroup() {
+    groupHeader_ = nullptr;
+    groupHeaderToggle_ = nullptr;
+    groupBody_ = nullptr;
+    groupBodyLayout_ = nullptr;
+    groupCategory_ = ToolCategory::Other;
+    groupCount_ = 0;
+}
+
 void AgentConversationView::addUserMessage(const QString& text) {
+    finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
     insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user"), this));
@@ -535,6 +592,7 @@ void AgentConversationView::addUserMessage(const QString& text) {
 }
 
 void AgentConversationView::addAssistantText(const QString& text) {
+    finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
     insertWidget(
@@ -598,6 +656,7 @@ void AgentConversationView::finishAssistantText(const QString& text) {
         entry.insert(QStringLiteral("text"), shown);
         entries_.replace(streamEntryIndex_, entry);
     }
+    finishToolGroup();
     // Previews only make sense once the message is complete: a path arriving in
     // the last delta would otherwise be missed.
     if (streamBubble_) {
@@ -609,6 +668,7 @@ void AgentConversationView::finishAssistantText(const QString& text) {
 }
 
 void AgentConversationView::addSystemLine(const QString& text) {
+    finishToolGroup();
     finalizeStream();
     auto* label = new QLabel(text, content_);
     label->setWordWrap(true);
@@ -667,6 +727,7 @@ void AgentConversationView::addToolCall(const QString& callId,
     const QString rowName =
         argument.isEmpty() ? shownName
                            : QStringLiteral("%1(%2)").arg(shownName, argument);
+    toggle->setProperty("rowPrefix", QStringLiteral("• "));
     toggle->setText(QStringLiteral("• ") + rowName);
     toggle->setStyleSheet(
         QStringLiteral("QToolButton { color: #9aa2b0; font-size: 11px; "
@@ -711,12 +772,70 @@ void AgentConversationView::addToolCall(const QString& callId,
     details->hide();
     connect(toggle, &QToolButton::toggled, frame,
             [toggle, details, rowName](bool open) {
-                toggle->setText((open ? QStringLiteral("▾ ") : QStringLiteral("• ")) +
-                                rowName);
+                const QString prefix =
+                    toggle->property("rowPrefix").toString();
+                toggle->setText((open ? QStringLiteral("▾ ") : prefix) + rowName);
                 details->setVisible(open);
             });
 
-    insertWidget(frame);
+    // Codex-style grouping: related calls share one heading; unrelated tools
+    // stand on their own row.
+    const ToolCategory category = categoryForTool(shownName);
+    if (category == ToolCategory::Other) {
+        finishToolGroup();
+        insertWidget(frame);
+    } else if (groupBodyLayout_ != nullptr && groupCategory_ == category) {
+        ++groupCount_;
+        toggle->setProperty("rowPrefix", QStringLiteral("└ "));
+        toggle->setText(QStringLiteral("└ ") + rowName);
+        groupBodyLayout_->addWidget(frame);
+        if (groupHeaderToggle_) {
+            groupHeaderToggle_->setText(QStringLiteral("• ") +
+                                        categoryLabel(category, groupCount_));
+        }
+    } else {
+        finishToolGroup();
+        auto* headerFrame = new QFrame(content_);
+        headerFrame->setStyleSheet(
+            QStringLiteral("QFrame { background: transparent; border: none; }"));
+        auto* headerLayout = new QHBoxLayout(headerFrame);
+        headerLayout->setContentsMargins(2, 0, 2, 0);
+        headerLayout->setSpacing(0);
+        groupHeaderToggle_ = new QToolButton(headerFrame);
+        groupHeaderToggle_->setCursor(Qt::PointingHandCursor);
+        groupHeaderToggle_->setCheckable(true);
+        // Codex shows grouped rows expanded; the heading collapses them.
+        groupHeaderToggle_->setChecked(true);
+        groupHeaderToggle_->setStyleSheet(
+            QStringLiteral("QToolButton { color: #c9d4e6; font-size: 11px; "
+                           "border: none; background: transparent; padding: 0; } "
+                           "QToolButton:hover { color: #e6edf7; }"));
+        headerLayout->addWidget(groupHeaderToggle_);
+        headerLayout->addStretch(1);
+        groupBody_ = new QWidget(content_);
+        groupBodyLayout_ = new QVBoxLayout(groupBody_);
+        groupBodyLayout_->setContentsMargins(14, 0, 0, 0);
+        groupBodyLayout_->setSpacing(0);
+        groupCategory_ = category;
+        groupCount_ = 1;
+        groupHeaderToggle_->setText(QStringLiteral("• ") +
+                                    categoryLabel(category, groupCount_));
+        toggle->setProperty("rowPrefix", QStringLiteral("└ "));
+        toggle->setText(QStringLiteral("└ ") + rowName);
+        QObject::connect(groupHeaderToggle_, &QToolButton::toggled, groupBody_,
+                         [this](bool open) {
+                             groupBody_->setVisible(open);
+                             if (!groupHeaderToggle_) return;
+                             const QString text =
+                                 categoryLabel(groupCategory_, groupCount_);
+                             groupHeaderToggle_->setText(
+                                 (open ? QStringLiteral("• ") : QStringLiteral("▸ ")) +
+                                 text);
+                         });
+        groupBodyLayout_->addWidget(frame);
+        insertWidget(headerFrame);
+        insertWidget(groupBody_);
+    }
 
     ToolCard card;
     card.statusLabel = statusLabel;

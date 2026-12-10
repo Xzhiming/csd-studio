@@ -12,7 +12,9 @@
 #include <QStringList>
 #include <QVector>
 
+class QFrame;
 class QLabel;
+class QToolButton;
 class QVBoxLayout;
 class QWidget;
 
@@ -28,6 +30,8 @@ class AgentConversationView : public QScrollArea {
 
 public:
     enum class ToolState { Running, Ok, Failed };
+    // A run of related calls shares one heading, Codex style.
+    enum class ToolCategory { Explore, Edit, Export, Turn, Other };
     Q_ENUM(ToolState)
 
     explicit AgentConversationView(QWidget* parent = nullptr);
@@ -125,7 +129,16 @@ private:
     int streamEntryIndex_ = -1;
     QString streamText_;
     bool scrollPending_ = false;
+    void finishToolGroup();
+
     PathResolver pathResolver_;
+    QFrame* groupHeader_ = nullptr;
+    QToolButton* groupHeaderToggle_ = nullptr;
+    QWidget* groupBody_ = nullptr;
+    QVBoxLayout* groupBodyLayout_ = nullptr;
+    ToolCategory groupCategory_ = ToolCategory::Other;
+    QString groupLabel_;
+    int groupCount_ = 0;
     QWidget* streamBubble_ = nullptr;
 };
 
