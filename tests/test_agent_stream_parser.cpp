@@ -200,6 +200,9 @@ void testPartialMessages() {
     assert(countType(events, AgentEventType::UnparsedLine) == 0);
     assert(countType(events, AgentEventType::AssistantTextDelta) == 2);
     assert(countType(events, AgentEventType::AssistantText) == 1);
+    // The thinking block produces exactly one marker pair, not one per delta.
+    assert(countType(events, AgentEventType::ThinkingStarted) == 1);
+    assert(countType(events, AgentEventType::ThinkingFinished) == 1);
 
     QString streamed;
     for (const AgentEvent& event : events) {
@@ -214,6 +217,56 @@ void testPartialMessages() {
     for (const AgentEvent& event : events) {
         assert(!event.text.contains(QStringLiteral("先想想")) ||
                event.type == AgentEventType::Ignored);
+    }
+}
+
+// Thinking markers: one start/finish pair per block, no reasoning text, and a
+// block left open is closed by the aggregated message or the result event.
+void testThinkingMarkers() {
+    // Aggregated-only stream (no --include-partial-messages frames).
+    {
+        AgentStreamParser parser;
+        const QList<AgentEvent> events = parser.feed(
+            R"({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"秘密"},{"type":"text","text":"答案"}]}})"
+            "\n");
+        assert(countType(events, AgentEventType::ThinkingStarted) == 1);
+        assert(countType(events, AgentEventType::ThinkingFinished) == 1);
+        assert(countType(events, AgentEventType::AssistantText) == 1);
+        for (const AgentEvent& event : events) {
+            assert(!event.text.contains(QStringLiteral("秘密")));
+        }
+    }
+
+    // Redacted thinking streams only a start and a stop.
+    {
+        AgentStreamParser parser;
+        const QList<AgentEvent> events = parser.feed(
+            R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}})"
+            "\n"
+            R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"xxx"}}})"
+            "\n"
+            R"({"type":"stream_event","event":{"type":"content_block_stop","index":0}})"
+            "\n");
+        assert(countType(events, AgentEventType::ThinkingStarted) == 1);
+        assert(countType(events, AgentEventType::ThinkingFinished) == 1);
+        for (const AgentEvent& event : events) {
+            assert(event.text.isEmpty());
+        }
+    }
+
+    // A missing content_block_stop (truncated stream) is closed by the result.
+    {
+        AgentStreamParser parser;
+        QList<AgentEvent> events = parser.feed(
+            R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}})"
+            "\n");
+        assert(countType(events, AgentEventType::ThinkingStarted) == 1);
+        assert(countType(events, AgentEventType::ThinkingFinished) == 0);
+        events = parser.feed(
+            R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})"
+            "\n");
+        assert(countType(events, AgentEventType::ThinkingFinished) == 1);
+        assert(countType(events, AgentEventType::TurnFinished) == 1);
     }
 }
 
@@ -258,6 +311,7 @@ int main() {
     testNestedImagePayload();
     testErrorResult();
     testPartialMessages();
+    testThinkingMarkers();
     testResultUsage();
     std::cout << "test_agent_stream_parser passed\n";
     return 0;

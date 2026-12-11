@@ -33,15 +33,15 @@ Agent 功能本身已经比较完整，当前真正值得先做的不是「补�
 
 | 测量项 | 方法 | 结果 |
 | --- | --- | --- |
-| 全量测试 | `ctest --test-dir build-debug` | **35/35 通过**，约 40s |
-| 工具面（Read） | `toolsJson(Profile::Read)` | 22 个工具，16.3 KB，约 **4.1k tokens** |
-| 工具面（Edit） | `toolsJson(Profile::Edit)` | 52 个工具，50.3 KB，约 **12.6k tokens** |
-| 工具面（Export/Full） | `toolsJson(Profile::Export/Full)` | 53 个工具，51.3 KB，约 **12.8k tokens** |
+| 全量测试 | `ctest --test-dir build-debug` | **37/37 通过**，约 33s |
+| 工具面（Read） | `toolsJson(Profile::Read)` | 23 个工具，17.4 KB，约 **4.4k tokens** |
+| 工具面（Edit） | `toolsJson(Profile::Edit)` | 53 个工具，50.6 KB，约 **12.9k tokens** |
+| 工具面（Export/Full） | `toolsJson(Profile::Export/Full)` | 54 个工具，51.5 KB，约 **13.2k tokens** |
 | transcript 写入/读取 | 临时基准（已还原） | 1000 条 1ms/2ms；5000 条 **8ms/10ms** |
 | 长会话视图构建 | 临时基准（已还原） | 100 轮 15ms；500 轮 82ms；1000 轮 **178ms** |
-| 流式增量渲染 | 临时基准（已还原） | 100 delta **86ms**；300 delta **774ms**；500 delta **2176ms** |
+| 流式增量渲染 | 临时基准（已还原） | 节流前 100 delta **86ms**；300 delta **774ms**；500 delta **2176ms**；节流后 500 delta **约 850ms** |
 | 真实工具耗时 | 本机 `events.jsonl` 聚合 | `verify_workspace_resources` 139 次，avg **2.10s**，中位 **1.29s**，p90 **2.78s**，max **73.6s**，合计 **292.5s** |
-| 资源扫描规模 | 审计日志 `resultSummary` + `params` | 136 次传 `dir`、1 次 `docIds`、2 次 full；但每次都扫描 1079 个文档 / 30226 处引用（先全扫再过滤） |
+| 资源扫描规模 | 审计日志 `resultSummary` + `params` | P0-1 之前：136 次传 `dir`、1 次 `docIds`、2 次 full，但每次都扫描 1079 个文档 / 30226 处引用（先全扫再过滤）；P0-1 之后按 `dir` / `docIds` 收敛 |
 
 > 说明：工具面 token 是按字符数估算（≈4 字符/token），真实值以 API `usage` 为准。
 > 工具定义有 prompt caching 兜底，所以它的主要影响是**上下文容量**，不是美元成本。
@@ -171,40 +171,64 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 
 **方案**：
 
-- [ ] Windows 用 Credential Manager（`CredReadW` / `CredWriteW` / `CredDeleteW`），
-  target 如 `csdstudio.agent/anthropic-api-key`。
+- [x] Windows 用 Credential Manager（`CredReadW` / `CredWriteW` / `CredDeleteW`），
+  target `csdstudio.agent/anthropic-api-key`，`CRED_TYPE_GENERIC` +
+  `CRED_PERSIST_LOCAL_MACHINE`。
+- [ ] Windows 真机验证保存 / 读回 / 删除（CI 只验证编译与链接）。
 - [ ] Linux 可选 libsecret；不可用时明确标注，不回退明文。
-- [ ] 设置页「记住密钥」在 Windows 可用；测试使用可注入后端。
+- [x] 设置页「记住密钥」在 Windows 可用；`AgentKeyStore::Backend` 可注入，
+  `test_agent_key_store` 用内存后端覆盖保存、覆盖、清空、失败路径。
 
 **验收**：Windows 保存 / 读回 / 删除密钥；macOS 行为不变。
 
 ### P2-1 思考过程展示
 
-- [ ] CLI 的 `thinking_delta` / `redacted_thinking` 目前被解析器忽略。
-  折叠显示「思考中 / 思考 Ns」；不把思考正文写入 transcript（只写摘要或标记）；
-  回放不重复。
-- [ ] 验收：流式与最终文本两种到达顺序都正常。
+- [x] CLI 的 `thinking_delta` / `redacted_thinking` 不再被忽略：解析器只发
+  `ThinkingStarted` / `ThinkingFinished`，思考正文不进入事件、transcript 只记
+  `{kind:"thinking", durationMs}`；界面显示「思考中… / 思考 Ns」，回放只出现一次。
+- [x] 验收：token 流式到达与只拿到聚合 `assistant` 消息两种顺序都有测试；
+  截断流由 `result` / `message_start` 兜底关闭，不会留下永久「思考中」。
 
 ### P2-2 设计稿对比
 
-- [ ] 新增只读 `compare_viewport_to_image`：按设计分辨率 / 预览设备 / 截图 DPR
-  归一化对齐，返回合成图（并排 / 叠加 / 差异）+ 差异比例 + 主要差异区域。
-- [ ] 纯函数 `ImageDiff` + 桥接测试（越界、非图片、缺失、超大图）。
-- [ ] `csd-design-to-ui` Skill 升版：截图后先比较，按差异区域修，限定轮数。
-- [ ] 属于增强项；模型本身也能看图，自动对比主要提升确定性与可复现性。
+- [x] 新增只读 `compare_viewport_to_image`：把设计图缩放到画布像素网格后比较，
+  返回合成图（diff / overlay / sideBySide）+ 差异比例 + 主要差异区域；宽高比不一致时
+  标记 `aspectMismatch`。
+- [x] 纯函数 `ImageDiff` + 桥接测试（越界、非图片、缺失、超大图、模式非法）。
+- [x] `csd-design-to-ui` Skill 升版（rev 6）：先比较，按差异区域修，限定两轮。
+- [x] 属于增强项；模型本身也能看图，自动对比主要提升确定性与可复现性。
 
 ### P2-3 面板拆分
 
-- [ ] `AgentSessionDialog.cpp` 当前 4019 行；按 composer / session state / review /
+- [x] `AgentSessionDialog.cpp` 当前 4019 行；按 composer / session state / review /
   activity / settings 拆成部分类或 presenter。
-- [ ] 行为不变；`--smoke-agent*` 与现有测试全绿。
+- [x] 行为不变；`--smoke-agent*` 与现有测试全绿。
+
+> 实现方式：沿用 `AgentBridgeSupport` 的 `detail` 约定。`AgentSessionDialog.cpp`
+> 4027 → 2136 行；新增 `AgentSessionDialogSupport.{h,cpp}`（共用小工具）与
+> `Composer` / `History` / `Usage` / `Review` / `Activity` 五个 TU。83 个成员函数
+> 逐一比对，函数体逐字节一致。顺带修了 `--smoke-agent-settings` 找不到按钮的旧问题
+> （设置按钮的 objectName 由 `ghostButton` 改为 `settingsButton`，样式表两套规则等价）。
 
 ### P2-4 安全与可观测性
 
-- [ ] 工具结果显式标记为「不可信数据」；补提示词注入回归用例
+- [x] 工具结果显式标记为「不可信数据」；补提示词注入回归用例
   （工程文本诱导越权、路径越界、符号链接）。
-- [ ] 按工具聚合耗时 / 失败率 / 取消率（审计已有 `durationMs`，只需汇总展示），
+- [x] 按工具聚合耗时 / 失败率 / 取消率（审计已有 `durationMs`，只需汇总展示），
   用于优化工具描述与 Skill。
+
+> 实现方式：`AgentTypes::untrustedDataMarker()` 是唯一文案源（`[不可信数据]`），
+> MCP 文本块与内置运行时共用；`structuredContent.untrusted = true` 是机器可读的
+> 同一语义，`boundedStructuredContent` 截断时保留。规则只在
+> `initializeInstructions` 写一次，两个运行时共享。回归用例用一份含越权诱导的
+> CSD（根节点名、LabelText、UserData），断言工具面仍是只读集合（`tools/list`
+> 不含 `export_document` / `set_node_props`）、`export_document` 仍
+> `PERMISSION_DENIED`、`../outside/secret.png`、`dir: ../..` 与
+> `escape → outside` 符号链接仍越界、正常结果带 marker 与 `untrusted` 标记。
+>
+> 工具统计由 `AgentToolStats` 纯函数聚合（只读审计的 `tool.call`），UI 放在诊断
+> 对话框「活动」页，与时间线共用 ≤500 条内存事件，实时事件只重算不读盘。
+> p90 取最近秩；取消用 `TURN_INACTIVE`、超时用 `NEEDS_CONFIRMATION` 作代理指标。
 
 ### P3 可选 / 需产品确认
 
@@ -237,3 +261,18 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   P1-1 `.cmd` 启动映射（优先 node + cli.js）。复审后补：环境自检复用同一映射、
   工具/系统行不再强制滚动、缓存上限、`dir` 不存在时报错、目录只遍历一次、
   同尺寸 + mtime 失效测试。35/35 测试通过；Windows 真机/CI 验证仍待补。
+- 2026-12-11：完成 P1-2 Windows 密钥存储（Credential Manager）与可注入后端测试。
+  36/36 测试通过；Windows 真机保存 / 读回 / 删除仍待验证。
+- 2026-12-11：完成 P2-1 思考标记（解析 → launcher 计时 → 对话视图 → 回放），
+  思考正文不入库；补 message_start 兜底关闭。36/36 测试通过。
+- 2026-12-11：完成 P2-2 `compare_viewport_to_image` + `ImageDiff` 纯函数 + Skill
+  rev 6；`read_asset_image` 的路径校验/解码/编码抽成共用 helper。37/37 测试通过。
+  差异区域按 16×16 网格聚合后合并，只报告占比 ≥10% 的格子，小面积差异可能被省略。
+- 2026-12-11：完成 P2-3 面板拆分。`AgentSessionDialog.cpp` 4027 → 2136 行，
+  新增 Support 共用头 + Composer/History/Usage/Review/Activity 五个 TU，
+  83 个成员函数无遗漏、函数体一致；顺带修复 `--smoke-agent-settings`。
+  37/37 测试通过；`--smoke-agent` / `-settings` / `-skills` / `-image` 离屏截图正常。
+- 2026-12-11：完成 P2-4。工具结果统一加 `[不可信数据]` 前缀 +
+  `structuredContent.untrusted`，规则只写在共享的 initialize 指令里；新增提示词注入
+  回归用例（越权诱导 / 路径越界 / 符号链接）。新增 `AgentToolStats` 与「活动」页
+  工具统计表（调用 / 失败 / 拒绝 / 超时 / 平均 / P90）。38/38 测试通过。

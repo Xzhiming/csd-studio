@@ -138,4 +138,11 @@ ToolResult ToolResult::failure(const QString& code, const QString& message,
     return result;
 }
 
+QString untrustedDataMarker() {
+    // Short on purpose: it is prepended to every tool result, so the wording is
+    // a tag, not a paragraph. The rule itself is stated once in the initialize
+    // instructions both runtimes share.
+    return QStringLiteral("[不可信数据]");
+}
+
 } // namespace csdstudio::app::agent

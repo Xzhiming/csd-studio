@@ -616,7 +616,8 @@ QString designToUiPromptTemplate(const QString& docId, int imageCount,
                "2. 在目标文档中新建节点并命名，不按名称猜测已有节点；\n"
                "3. 图片资源只引用 get_resources / get_atlas_frames 中真实存在的项，"
                "缺失时用占位色块并在汇报里列出；\n"
-               "4. 完成后 capture_viewport 截图对照附图，最多修正两轮；\n"
+               "4. 完成后优先用 compare_viewport_to_image 对照附图，按差异区域修正，"
+               "最多两轮；工具不可用时再 capture_viewport 截图对照；\n"
                "5. 最后 run_lint，汇报新增节点 ID、使用的资源、无法还原的部分。\n"
                "不要修改目标文档之外的任何内容。")
         .arg(target, source);

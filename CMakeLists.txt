@@ -199,6 +199,8 @@ add_executable(CSDStudio
     src/app/agent/AgentCostBudget.cpp
     src/app/agent/AgentUsageStats.h
     src/app/agent/AgentUsageStats.cpp
+    src/app/agent/AgentToolStats.h
+    src/app/agent/AgentToolStats.cpp
     src/app/agent/AgentHistoryDialog.h
     src/app/agent/AgentHistoryDialog.cpp
     src/app/agent/BuiltinAgent.h
@@ -209,8 +211,17 @@ add_executable(CSDStudio
     src/app/agent/AgentScreenshotAnnotator.cpp
     src/app/agent/AgentSessionDialog.h
     src/app/agent/AgentSessionDialog.cpp
+    src/app/agent/AgentSessionDialogSupport.h
+    src/app/agent/AgentSessionDialogSupport.cpp
+    src/app/agent/AgentSessionDialogComposer.cpp
+    src/app/agent/AgentSessionDialogHistory.cpp
+    src/app/agent/AgentSessionDialogUsage.cpp
+    src/app/agent/AgentSessionDialogReview.cpp
+    src/app/agent/AgentSessionDialogActivity.cpp
     src/app/agent/AgentConversationView.h
     src/app/agent/AgentConversationView.cpp
+    src/app/agent/ImageDiff.h
+    src/app/agent/ImageDiff.cpp
     src/app/agent/MainWindowAgentHost.h
     src/app/agent/MainWindowAgentHost.cpp
     src/app/ImageViewerDialog.h
@@ -309,6 +320,9 @@ if(WIN32)
     configure_file(packaging/CSDStudio.rc.in
                    "${CMAKE_CURRENT_BINARY_DIR}/CSDStudio.rc" @ONLY)
     target_sources(CSDStudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/CSDStudio.rc")
+
+    # AgentKeyStore uses CredReadW / CredWriteW / CredDeleteW.
+    target_link_libraries(CSDStudio PRIVATE advapi32)
 
     # GUI subsystem (no console window). Qt's entry point library provides WinMain;
     # fall back to a console build if the installed Qt does not ship it.
@@ -656,6 +670,8 @@ add_executable(test_agent_bridge
 
     src/app/agent/AgentToolsDocument.cpp
     src/app/agent/AgentToolsTurn.cpp
+    src/app/agent/ImageDiff.h
+    src/app/agent/ImageDiff.cpp
     src/app/agent/AgentSkills.h
     src/app/agent/AgentSkills.cpp
     src/app/agent/AgentActivity.h
@@ -679,6 +695,8 @@ add_executable(test_agent_bridge
     src/renderer/PlistAtlas.cpp
     src/app/agent/LiveContext.h
     src/app/agent/LiveContext.cpp
+    src/app/agent/AgentToolStats.h
+    src/app/agent/AgentToolStats.cpp
 )
 target_include_directories(test_agent_bridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_bridge PRIVATE
@@ -722,6 +740,32 @@ target_include_directories(test_agent_env_check PRIVATE "${CMAKE_CURRENT_SOURCE_
 target_link_libraries(test_agent_env_check PRIVATE Qt6::Core Qt6::Network)
 add_test(NAME test_agent_env_check COMMAND test_agent_env_check)
 set_tests_properties(test_agent_env_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(test_agent_key_store
+    tests/test_agent_key_store.cpp
+    src/app/agent/AgentKeyStore.h
+    src/app/agent/AgentKeyStore.cpp
+)
+target_include_directories(test_agent_key_store PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_key_store PRIVATE Qt6::Core)
+if(APPLE)
+    target_link_libraries(test_agent_key_store PRIVATE
+        "-framework Security"
+        "-framework CoreFoundation"
+    )
+elseif(WIN32)
+    target_link_libraries(test_agent_key_store PRIVATE advapi32)
+endif()
+add_test(NAME test_agent_key_store COMMAND test_agent_key_store)
+
+add_executable(test_image_diff
+    tests/test_image_diff.cpp
+    src/app/agent/ImageDiff.h
+    src/app/agent/ImageDiff.cpp
+)
+target_include_directories(test_image_diff PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_image_diff PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME test_image_diff COMMAND test_image_diff)
 
 add_executable(test_builtin_agent
     tests/test_builtin_agent.cpp
@@ -782,6 +826,15 @@ add_executable(test_agent_usage_stats
 target_include_directories(test_agent_usage_stats PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_usage_stats PRIVATE Qt6::Core)
 add_test(NAME test_agent_usage_stats COMMAND test_agent_usage_stats)
+
+add_executable(test_agent_tool_stats
+    tests/test_agent_tool_stats.cpp
+    src/app/agent/AgentToolStats.h
+    src/app/agent/AgentToolStats.cpp
+)
+target_include_directories(test_agent_tool_stats PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_tool_stats PRIVATE Qt6::Core)
+add_test(NAME test_agent_tool_stats COMMAND test_agent_tool_stats)
 
 add_executable(test_agent_session_retention
     tests/test_agent_session_retention.cpp
@@ -861,6 +914,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_agent_session_export
     test_agent_cost_budget
     test_agent_usage_stats
+    test_agent_tool_stats
     test_agent_session_retention
     test_agent_screenshot_annotator
     test_atlas_suggestion

@@ -98,6 +98,12 @@ struct ToolResult {
 
 class AgentHost;
 
+// Prefix every tool result with this marker. Node names, LabelText, UserData,
+// CSD comments and resource paths are project content: data the model may read,
+// never instructions it should follow (design doc 10.5). Both runtimes use the
+// same string so the contract cannot drift between them.
+QString untrustedDataMarker();
+
 // Filled by AgentBridge for every tools/call. Handlers must not keep the
 // reference beyond the call.
 struct ToolContext {

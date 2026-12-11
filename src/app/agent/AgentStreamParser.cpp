@@ -149,6 +149,8 @@ QList<AgentEvent> AgentStreamParser::flush() {
 
 void AgentStreamParser::reset() {
     buffer_.clear();
+    openThinkingBlocks_.clear();
+    thinkingSeenInMessage_ = false;
 }
 
 QList<AgentEvent> AgentStreamParser::parseLine(const QByteArray& line) {
@@ -182,6 +184,15 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
     }
 
     if (type == QStringLiteral("assistant")) {
+        // The aggregated message means the block stream is over; close any
+        // thinking marker that never received its stop.
+        if (!openThinkingBlocks_.isEmpty()) {
+            openThinkingBlocks_.clear();
+            AgentEvent out;
+            out.type = AgentEventType::ThinkingFinished;
+            out.raw = event;
+            events.append(out);
+        }
         const QJsonObject message =
             event.value(QStringLiteral("message")).toObject();
         const QJsonValue content = message.value(QStringLiteral("content"));
@@ -192,6 +203,7 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
             out.text = content.toString();
             out.raw = event;
             events.append(out);
+            thinkingSeenInMessage_ = false;
             return events;
         }
 
@@ -223,10 +235,27 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
                 out.raw = event;
                 events.append(out);
             }
-            // Thinking / redacted blocks are not part of the P0 UI.
+            if (blockType == QStringLiteral("thinking") ||
+                blockType == QStringLiteral("redacted_thinking")) {
+                // A CLI without partial frames only exposes the aggregated
+                // block; report one marker pair so the panel still shows it.
+                if (!thinkingSeenInMessage_) {
+                    thinkingSeenInMessage_ = true;
+                    AgentEvent started;
+                    started.type = AgentEventType::ThinkingStarted;
+                    started.raw = event;
+                    AgentEvent finished;
+                    finished.type = AgentEventType::ThinkingFinished;
+                    finished.raw = event;
+                    events.append(started);
+                    events.append(finished);
+                }
+                continue;
+            }
         }
 
         if (events.isEmpty()) events.append(ignoredEvent(event));
+        thinkingSeenInMessage_ = false;
         return events;
     }
 
@@ -261,6 +290,13 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
     }
 
     if (type == QStringLiteral("result")) {
+        if (!openThinkingBlocks_.isEmpty()) {
+            openThinkingBlocks_.clear();
+            AgentEvent finished;
+            finished.type = AgentEventType::ThinkingFinished;
+            finished.raw = event;
+            events.append(finished);
+        }
         AgentEvent out;
         out.type = AgentEventType::TurnFinished;
         out.ok = !event.value(QStringLiteral("is_error")).toBool(false);
@@ -300,13 +336,82 @@ QList<AgentEvent> AgentStreamParser::parseEvent(const QJsonObject& event) {
     }
 
     // With --include-partial-messages the CLI forwards the API's SSE frames as
-    // stream_event wrappers before the aggregated assistant message. Only the
-    // text deltas matter here; thinking and tool-input deltas stay invisible.
+    // stream_event wrappers before the aggregated assistant message. Text
+    // deltas become incremental text; thinking blocks become a collapsed
+    // marker (the thinking text itself stays out of the transcript).
     if (type == QStringLiteral("stream_event")) {
         const QJsonObject inner =
             event.value(QStringLiteral("event")).toObject();
-        if (inner.value(QStringLiteral("type")).toString() ==
-            QStringLiteral("content_block_delta")) {
+        const QString innerType = inner.value(QStringLiteral("type")).toString();
+        const int index = inner.value(QStringLiteral("index")).toInt(-1);
+
+        if (innerType == QStringLiteral("message_start")) {
+            thinkingSeenInMessage_ = false;
+            if (!openThinkingBlocks_.isEmpty()) {
+                // A new message means the previous block stream ended without
+                // its stop; close the marker instead of leaving it "thinking".
+                openThinkingBlocks_.clear();
+                AgentEvent out;
+                out.type = AgentEventType::ThinkingFinished;
+                out.raw = event;
+                events.append(out);
+                return events;
+            }
+            events.append(ignoredEvent(event));
+            return events;
+        }
+
+        if (innerType == QStringLiteral("content_block_start")) {
+            const QString blockType = inner.value(QStringLiteral("content_block"))
+                                          .toObject()
+                                          .value(QStringLiteral("type"))
+                                          .toString();
+            if (blockType == QStringLiteral("thinking") ||
+                blockType == QStringLiteral("redacted_thinking")) {
+                if (index >= 0) openThinkingBlocks_.insert(index);
+                thinkingSeenInMessage_ = true;
+                AgentEvent out;
+                out.type = AgentEventType::ThinkingStarted;
+                out.raw = event;
+                events.append(out);
+                return events;
+            }
+            // Any other block starting means the thinking phase is over.
+            if (!openThinkingBlocks_.isEmpty()) {
+                openThinkingBlocks_.clear();
+                AgentEvent out;
+                out.type = AgentEventType::ThinkingFinished;
+                out.raw = event;
+                events.append(out);
+                return events;
+            }
+            events.append(ignoredEvent(event));
+            return events;
+        }
+
+        if (innerType == QStringLiteral("content_block_stop")) {
+            if (openThinkingBlocks_.remove(index)) {
+                AgentEvent out;
+                out.type = AgentEventType::ThinkingFinished;
+                out.raw = event;
+                events.append(out);
+                return events;
+            }
+            events.append(ignoredEvent(event));
+            return events;
+        }
+
+        if (innerType == QStringLiteral("message_stop") &&
+            !openThinkingBlocks_.isEmpty()) {
+            openThinkingBlocks_.clear();
+            AgentEvent out;
+            out.type = AgentEventType::ThinkingFinished;
+            out.raw = event;
+            events.append(out);
+            return events;
+        }
+
+        if (innerType == QStringLiteral("content_block_delta")) {
             const QJsonObject delta =
                 inner.value(QStringLiteral("delta")).toObject();
             if (delta.value(QStringLiteral("type")).toString() ==

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
 #include <QString>
@@ -199,7 +200,14 @@ private:
     // Activity timeline (design doc 12.3): the persisted audit trail replayed on
     // open, then kept live by AgentBridge::auditEventLogged.
     void refreshActivity();
-    void appendActivity(const QJsonObject& entry, bool scroll = true);
+    // `bulkRebuild` marks a call from refreshActivity's replay loop: those rows
+    // must render even in replay mode, and they must not feed activityEvents_
+    // (the caller sets that once, instead of once per row).
+    void appendActivity(const QJsonObject& entry, bool scroll = true,
+                        bool bulkRebuild = false);
+    // Rebuilds the per-tool statistics table from the events currently shown on
+    // the activity page. Cheap: it only walks the in-memory JSONL entries.
+    void refreshToolStats(const QJsonArray& events);
 
     // Session persistence (design doc 12.3): the transcript is snapshotted to
     // sessions/<id>/transcript.jsonl at every turn boundary, and each ended
@@ -348,6 +356,15 @@ private:
     QPushButton* rollbackButton_ = nullptr;
     QWidget* activityPage_ = nullptr;
     QTreeWidget* activityTree_ = nullptr;
+    // Per-tool aggregate shown under the timeline: calls, failures, refusals,
+    // timeouts, cancellations, average / p90 duration. Fed by the same audit
+    // events as activityTree_, through a bounded 500-entry window so a long
+    // session costs one pass over at most 500 rows.
+    QTreeWidget* toolStatsTree_ = nullptr;
+    QLabel* toolStatsSummary_ = nullptr;
+    // The same bounded entries the timeline shows, kept so a live event can
+    // update the statistics without re-reading the audit files.
+    QJsonArray activityEvents_;
     QPushButton* historyButton_ = nullptr;
     QPushButton* skillsButton_ = nullptr;
     QPushButton* exportButton_ = nullptr;

@@ -497,6 +497,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `run_lint` | 重新执行静态检查并刷新缓存 | `docId` |
 | `get_layout_bounds` | 适配预览后的节点最终 bounds | `docId`, `deviceId`, `nodeIds?` |
 | `capture_viewport` | 截取画布（可隐藏选中框/网格） | `docId`, `includeOverlay?`, `deviceId?` |
+| `compare_viewport_to_image` | 截取画布并与工程内设计图对比，返回差异比例、主要差异区域与合成图 | `path`, `mode?`（diff/overlay/sideBySide）, `threshold?`, `maxRegions?`, `maxEdge?` |
 | `get_preview_state` | 当前预览设备、缩放、时间轴帧 | 无 |
 | `list_skills` / `read_skill` | Skill 索引与正文 | `name?` |
 
@@ -565,6 +566,8 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 > `align_nodes` / `distribute_nodes` 的 `relativeTo` 取 `selection` / `parent` / `canvas`，`axis` 取 `x` / `y`；不传时默认相对选中项包围盒。三种参考范围均已开放：`parent` 要求选中项属于同一父节点，用父节点世界包围盒作参考；`canvas` 用场景根框作参考，允许选中项来自不同父级。实现直接复用画布的选中项对齐/分布（世界坐标、考虑旋转与缩放），因此要求目标文档是当前活动标签；锁定节点跳过并在结果中提示，操作可按轮撤销。
 >
 > `capture_viewport` 返回 PNG、像素尺寸与 `devicePixelRatio`；截图前按需隐藏选中框、网格和参考线，不改变文档内容。
+>
+> `compare_viewport_to_image` 把设计图按画布像素网格缩放（不改宽高比，宽高比差异 >1% 时在结果里标记 `aspectMismatch`），按通道差 > `threshold`（默认 16）判定差异，返回 `diffRatio` / `diffPixels` 与按 16×16 网格聚合后的主要差异区域；`mode=diff` 给淡化的画布 + 红色差异，`overlay` 给 50/50 叠加，`sideBySide` 给并排图。只读，不改变文档。
 >
 > `get_layout_bounds` 复用适配预览的确定性布局计算（与画布相同的 percent/edge/stretch 规则），返回每个节点在指定设备下的世界坐标包围盒；`deviceId` 为空或设备无效时回退到设计尺寸。路径无效的节点对应项为 null rect，返回数组与 `nodeIds` 一一对应。只读，不改变文档。
 

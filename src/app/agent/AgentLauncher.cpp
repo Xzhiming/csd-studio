@@ -449,6 +449,7 @@ void AgentLauncher::resetState() {
     sawResult_ = false;
     cancelRequested_ = false;
     errorEmitted_ = false;
+    thinkingActive_ = false;
 }
 
 void AgentLauncher::onReadyReadStdout() {
@@ -485,6 +486,7 @@ void AgentLauncher::onProcessError(QProcess::ProcessError error) {
 void AgentLauncher::onProcessFinished(int exitCode, QProcess::ExitStatus status) {
     startTimer_->stop();
     drainProcessOutput();
+    finishThinking();
 
     if (!errorEmitted_ && !cancelRequested_) {
         // Every non-canceled launch must end with a result event. Anything else
@@ -559,6 +561,18 @@ void AgentLauncher::handleEvent(const AgentEvent& event) {
         emit assistantTextDelta(event.text);
         break;
 
+    case AgentEventType::ThinkingStarted:
+        if (!thinkingActive_) {
+            thinkingActive_ = true;
+            thinkingTimer_.start();
+            emit thinkingStarted();
+        }
+        break;
+
+    case AgentEventType::ThinkingFinished:
+        finishThinking();
+        break;
+
     case AgentEventType::ToolCallStarted:
         toolNames_.insert(event.callId, event.toolName);
         {
@@ -585,6 +599,7 @@ void AgentLauncher::handleEvent(const AgentEvent& event) {
 
     case AgentEventType::TurnFinished:
         sawResult_ = true;
+        finishThinking();
         if (!event.ok && looksLikeAuthFailure(event.text)) {
             fail(Error::AuthenticationFailed,
                  QStringLiteral(
@@ -610,7 +625,14 @@ void AgentLauncher::handleEvent(const AgentEvent& event) {
     }
 }
 
+void AgentLauncher::finishThinking() {
+    if (!thinkingActive_) return;
+    thinkingActive_ = false;
+    emit thinkingFinished(thinkingTimer_.isValid() ? thinkingTimer_.elapsed() : -1);
+}
+
 void AgentLauncher::fail(Error error, const QString& message) {
+    finishThinking();
     if (errorEmitted_) return;
     errorEmitted_ = true;
     emit errorOccurred(error, message);

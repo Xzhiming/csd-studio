@@ -70,6 +70,10 @@ public:
     // other transcript item finalises the stream).
     void appendAssistantDelta(const QString& delta);
     void finishAssistantText(const QString& text);
+    // Collapsed thinking marker: shows "思考中…" while the model reasons, then
+    // "思考 Ns". The reasoning text is never added to the transcript.
+    void beginThinking();
+    void finishThinking(qint64 durationMs);
     // Bridge-reported turn duration; without it the section shows no timing.
     void setLastTurnDuration(qint64 durationMs);
     void addSystemLine(const QString& text);
@@ -143,6 +147,8 @@ private:
     QString streamText_;
     QTimer* streamRenderTimer_ = nullptr;
     bool streamRenderPending_ = false;
+    QLabel* thinkingLabel_ = nullptr;
+    int thinkingEntryIndex_ = -1;
     // Only keep the view pinned to the bottom while the user is already there;
     // scrolling up to read must not be undone by the next delta.
     bool followStream_ = true;

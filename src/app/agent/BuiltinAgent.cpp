@@ -31,11 +31,13 @@ QString compactJson(const QJsonObject& object) {
 
 // Text handed back to the model for one tool call. The MCP layer returns the
 // same content as text + structuredContent; the API loop only has text/image
-// blocks, so fold the structured data into the text.
+// blocks, so fold the structured data into the text. The leading marker keeps
+// the untrusted-data contract identical in both runtimes.
 QString toolResultText(const ToolResult& result) {
-    QString text;
+    QString text = untrustedDataMarker();
     if (result.ok) {
-        text = result.summary.isEmpty() ? QStringLiteral("OK") : result.summary;
+        text += QLatin1Char(' ') +
+                (result.summary.isEmpty() ? QStringLiteral("OK") : result.summary);
         if (!result.data.isEmpty()) {
             text += QStringLiteral("\ndata: ") + compactJson(result.data);
         }
@@ -48,7 +50,8 @@ QString toolResultText(const ToolResult& result) {
                     warnings.join(QStringLiteral("; "));
         }
     } else {
-        text = QStringLiteral("[%1] %2").arg(result.errorCode, result.errorMessage);
+        text += QLatin1Char(' ') +
+                QStringLiteral("[%1] %2").arg(result.errorCode, result.errorMessage);
         if (!result.hint.isEmpty()) text += QStringLiteral("\n") + result.hint;
         if (!result.details.isEmpty()) {
             text += QStringLiteral("\ndetails: ") + compactJson(result.details);

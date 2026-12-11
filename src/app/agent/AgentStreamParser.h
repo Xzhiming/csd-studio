@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QVector>
 
@@ -19,6 +20,11 @@ enum class AgentEventType {
     // final AssistantText for the same message still follows; consumers replace
     // the streamed bubble with that authoritative text instead of appending it.
     AssistantTextDelta,
+    // A thinking / redacted_thinking block opened or closed. The thinking text
+    // itself is deliberately not exposed: the panel only shows a collapsed
+    // "思考中 / 思考 Ns" marker.
+    ThinkingStarted,
+    ThinkingFinished,
     ToolCallStarted,
     ToolCallFinished,
     TurnFinished,
@@ -65,6 +71,12 @@ private:
     QList<AgentEvent> parseEvent(const QJsonObject& event);
 
     QByteArray buffer_;
+    // Content-block indices of thinking blocks that opened but have not sent
+    // content_block_stop yet. Used to emit exactly one ThinkingFinished.
+    QSet<int> openThinkingBlocks_;
+    // Whether the current assistant message already produced a thinking
+    // marker. Guards the aggregated-message fallback against double-reporting.
+    bool thinkingSeenInMessage_ = false;
 };
 
 } // namespace csdstudio::app::agent

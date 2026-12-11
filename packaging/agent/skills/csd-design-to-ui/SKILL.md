@@ -1,7 +1,7 @@
 ---
 name: csd-design-to-ui
 description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
-revision: 5
+revision: 6
 ---
 
 # 适用场景
@@ -49,9 +49,13 @@ revision: 5
    这类不存在的属性。
 4. 图片资源：`set_node_resource` 绑定 atlas 帧或散图；九宫格按钮用 `set_scale9`。
 5. 排版：同级用 `align_nodes` / `distribute_nodes`；需要贴边或百分比时用 `set_layout`。
-6. 截图自查：`capture_viewport`（默认隐藏选中框 / 网格等叠加层）与附图对照，先比包围盒
-   四边是否对齐，再比字号、颜色、斜体/阴影/描边等样式，列出差异（位置、比例、颜色、缺失元素）。
-7. 修正一轮：只修差异最大的 3～5 处，再截一次；最多两轮修正，之后停止并汇报剩余差异。
+6. 截图对比：优先调用 `compare_viewport_to_image`（`path` 填附图路径，默认
+   `mode=diff`）。工具会把附图缩放到画布像素网格，返回差异比例、差异像素数与主要
+   差异区域（`regions`：x/y/width/height/ratio）。先按区域核对包围盒四边，再比字号、
+   颜色、斜体/阴影/描边。区域框重叠难以判断时，用 `mode=overlay` 或 `sideBySide`
+   再看一次。附图不在工程内或工具不可用时，退回 `capture_viewport` 肉眼对照，并说明。
+7. 修正一轮：只修差异最大的 3～5 个区域，再调用一次 `compare_viewport_to_image`；
+   差异比例不再明显下降时停止，最多两轮，之后停止并汇报剩余差异。
 8. 收尾：`run_lint` 并修掉能修的问题；向用户汇报新增节点清单、使用的资源、无法还原的部分。
 
 # 迭代与失败预算
@@ -62,7 +66,8 @@ revision: 5
 
 # 完成证据
 
-- 至少一张搭建后的 `capture_viewport` 截图。
+- 至少一次 `compare_viewport_to_image` 的差异比例与区域记录；工具不可用时改为至少一张
+  搭建后的 `capture_viewport` 截图。
 - `run_lint` 通过，或剩余问题已解释。
 - 汇报里包含新增节点的 ID 与命名。
 

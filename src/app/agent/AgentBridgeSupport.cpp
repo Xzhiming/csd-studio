@@ -143,10 +143,14 @@ QString trimTrailingSlash(QString path) {
 }
 
 QString toolResultText(const ToolResult& result) {
+    const QString marker = untrustedDataMarker();
     if (result.ok) {
-        return result.summary.isEmpty() ? QStringLiteral("OK") : result.summary;
+        const QString summary =
+            result.summary.isEmpty() ? QStringLiteral("OK") : result.summary;
+        return marker + QLatin1Char(' ') + summary;
     }
-    QString text = QStringLiteral("[%1] %2").arg(result.errorCode, result.errorMessage);
+    QString text = marker + QLatin1Char(' ') +
+                   QStringLiteral("[%1] %2").arg(result.errorCode, result.errorMessage);
     if (!result.hint.isEmpty()) text += QStringLiteral("\n") + result.hint;
     return text;
 }
@@ -161,7 +165,7 @@ QJsonObject boundedStructuredContent(const QJsonObject& structured, int maxChars
     // the model never becomes a multi-hundred-kilobyte context item.
     QJsonObject bounded;
     for (const char* key : {"ok", "tool", "callId", "turnId", "timestamp", "summary",
-                            "warnings", "error"}) {
+                            "warnings", "error", "untrusted"}) {
         const QJsonValue value = structured.value(QLatin1String(key));
         if (!value.isUndefined()) bounded.insert(QLatin1String(key), value);
     }

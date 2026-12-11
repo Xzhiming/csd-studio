@@ -117,6 +117,10 @@ signals:
     // Incremental text while the model is still generating. The final
     // assistantText for the same message follows and wins.
     void assistantTextDelta(const QString& text);
+    // A thinking block opened / closed. Only the marker is exposed; the
+    // reasoning text never leaves the parser.
+    void thinkingStarted();
+    void thinkingFinished(qint64 durationMs);
     void toolCallStarted(const QString& toolName, const QString& callId,
                          const QJsonObject& input);
     void toolCallFinished(const QString& toolName, const QString& callId,
@@ -145,6 +149,8 @@ private:
     void fail(Error error, const QString& message);
     bool looksLikeAuthFailure(const QString& text) const;
     void resetState();
+    // Emits thinkingFinished once if a thinking block is still open.
+    void finishThinking();
 
     QProcess* process_ = nullptr;
     QTimer* startTimer_ = nullptr;
@@ -152,6 +158,8 @@ private:
 
     QHash<QString, QString> toolNames_;      // callId -> tool name
     QHash<QString, QElapsedTimer> toolTimers_; // callId -> start time
+    QElapsedTimer thinkingTimer_;
+    bool thinkingActive_ = false;
 
     QByteArray stderrBuffer_;
     QString stderrAll_; // bounded; used to classify auth failures on exit

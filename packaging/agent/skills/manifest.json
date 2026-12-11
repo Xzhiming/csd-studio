@@ -118,8 +118,8 @@
     },
     {
       "name": "csd-design-to-ui",
-      "revision": 5,
-      "sha256": "6d36e99ce49365d7bbfdc9bdb36d0666773dd7c0bc8232e6e2cb1627738981a9",
+      "revision": 6,
+      "sha256": "af5616e8767b7373594797322af7d96db80b5d4765ba5022f12e52316cd3498d",
       "description": "Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy and properties, then verify with a viewport capture.",
       "tools": [
         "read_skill",
@@ -153,6 +153,7 @@
         "select_nodes",
         "get_layout_bounds",
         "capture_viewport",
+        "compare_viewport_to_image",
         "run_lint",
         "get_lint_issues"
       ],

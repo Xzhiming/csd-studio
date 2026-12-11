@@ -138,6 +138,23 @@ int main(int argc, char* argv[]) {
     check(view.assistantBubbleCount() == 3,
           "streams split by another transcript item are separate bubbles");
 
+    // --- Thinking marker ---------------------------------------------------
+    view.clearConversation();
+    view.beginThinking();
+    check(view.assistantBubbleCount() == 0, "thinking marker adds no assistant bubble");
+    view.finishThinking(2345);
+    QJsonArray thinkingEntries = view.exportEntries();
+    check(thinkingEntries.size() == 1, "one thinking entry");
+    check(thinkingEntries.first().toObject().value(QStringLiteral("kind")).toString() ==
+              QStringLiteral("thinking"),
+          "entry kind is thinking");
+    check(thinkingEntries.first().toObject().value(QStringLiteral("durationMs")).toInteger() ==
+              2345,
+          "thinking duration is recorded");
+    // Replay shows the marker once, without duplicating it.
+    view.replayEntries(thinkingEntries, QStringLiteral("未完成"));
+    check(view.exportEntries().size() == 1, "thinking marker replays once");
+
     // Leading whitespace from a first delta must not create an empty bubble.
     view.clearConversation();
     view.appendAssistantDelta(QStringLiteral("\n"));

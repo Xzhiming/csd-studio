@@ -286,12 +286,18 @@ void testStreamingText(const QString& dir) {
         "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_stream\"}'\n"
         "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\","
         "\"message\":{\"id\":\"msg_1\"}}}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
-        "\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"你\"}}}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\","
+        "\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}}'\n"
         "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
         "\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考中\"}}}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_stop\","
+        "\"index\":0}}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\","
+        "\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}'\n"
         "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
-        "\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"好\"}}}'\n"
+        "\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"你\"}}}'\n"
+        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
+        "\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"好\"}}}'\n"
         "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
         "{\"type\":\"text\",\"text\":\"你好\"}]}}'\n"
         "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
@@ -315,6 +321,16 @@ void testStreamingText(const QString& dir) {
                      [&](const QString& text) { finalTexts.append(text); });
     QObject::connect(&launcher, &AgentLauncher::turnFinished,
                      [&](bool ok, const QString&, qint64) { sawResult = ok; });
+    int thinkingStarted = 0;
+    int thinkingFinished = 0;
+    qint64 thinkingMs = -1;
+    QObject::connect(&launcher, &AgentLauncher::thinkingStarted,
+                     [&]() { ++thinkingStarted; });
+    QObject::connect(&launcher, &AgentLauncher::thinkingFinished,
+                     [&](qint64 durationMs) {
+                         ++thinkingFinished;
+                         thinkingMs = durationMs;
+                     });
 
     QEventLoop loop;
     QObject::connect(&launcher, &AgentLauncher::finished,
@@ -329,7 +345,11 @@ void testStreamingText(const QString& dir) {
 
     assert(deltaCount == 2);
     assert(streamed == QStringLiteral("你好"));
-    // Thinking deltas never reach the transcript; the aggregated text does.
+    assert(thinkingStarted == 1);
+    assert(thinkingFinished == 1);
+    assert(thinkingMs >= 0);
+    // Thinking deltas never reach the transcript; only marker signals do.
+    assert(!streamed.contains(QStringLiteral("思考中")));
     assert(finalTexts.size() == 1);
     assert(finalTexts.first() == QStringLiteral("你好"));
     assert(sawResult);

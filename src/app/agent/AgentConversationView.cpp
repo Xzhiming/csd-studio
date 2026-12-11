@@ -586,6 +586,8 @@ AgentConversationView::AgentConversationView(QWidget* parent)
 void AgentConversationView::clearConversation() {
     // Drop the stream linkage before the widgets it points at are destroyed.
     finalizeStream();
+    thinkingLabel_ = nullptr;
+    thinkingEntryIndex_ = -1;
     followStream_ = true;
     finishToolGroup();
     turnGroups_.clear();
@@ -632,6 +634,7 @@ void AgentConversationView::addUserMessage(const QString& text) {
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
+    if (thinkingLabel_) finishThinking(-1);
     followStream_ = true;
     insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user"), this),
                  Qt::AlignRight);
@@ -733,6 +736,43 @@ void AgentConversationView::finishAssistantText(const QString& text) {
     }
     finalizeStream();
     if (followStream_) scrollToBottom();
+}
+
+void AgentConversationView::beginThinking() {
+    if (thinkingLabel_) return;
+    // A new assistant message starts with its thinking block, so close whatever
+    // the previous message left open. Otherwise the marker would be inserted
+    // after an open tool group while later calls keep appending above it.
+    finishToolGroup();
+    finalizeStream();
+    auto* label = new QLabel(QStringLiteral("思考中…"), content_);
+    label->setWordWrap(true);
+    label->setStyleSheet(
+        QStringLiteral("QLabel { color:#7f8794; font-size:11px; font-style:italic;"
+                       " padding:1px 4px; }"));
+    thinkingLabel_ = label;
+    insertWidget(label, {}, false);
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("kind"), QStringLiteral("thinking"));
+    entry.insert(QStringLiteral("durationMs"), -1);
+    thinkingEntryIndex_ = entries_.size();
+    entries_.append(entry);
+}
+
+void AgentConversationView::finishThinking(qint64 durationMs) {
+    if (!thinkingLabel_) return;
+    const qint64 seconds = durationMs >= 0 ? durationMs / 1000 : -1;
+    thinkingLabel_->setText(seconds >= 1
+                                ? QStringLiteral("思考 %1s").arg(seconds)
+                                : QStringLiteral("思考"));
+    if (thinkingEntryIndex_ >= 0 && thinkingEntryIndex_ < entries_.size()) {
+        QJsonObject entry = entries_.at(thinkingEntryIndex_).toObject();
+        entry.insert(QStringLiteral("durationMs"), durationMs);
+        entries_.replace(thinkingEntryIndex_, entry);
+    }
+    thinkingLabel_ = nullptr;
+    thinkingEntryIndex_ = -1;
 }
 
 void AgentConversationView::addSystemLine(const QString& text) {
@@ -1149,6 +1189,9 @@ int AgentConversationView::replayEntries(const QJsonArray& entries,
             addAssistantText(entry.value(QStringLiteral("text")).toString());
         } else if (kind == QLatin1String("system")) {
             addSystemLine(entry.value(QStringLiteral("text")).toString());
+        } else if (kind == QLatin1String("thinking")) {
+            beginThinking();
+            finishThinking(entry.value(QStringLiteral("durationMs")).toInteger(-1));
         } else if (kind == QLatin1String("turn")) {
             setLastTurnDuration(entry.value(QStringLiteral("durationMs")).toInteger(-1));
         } else if (kind == QLatin1String("tool")) {
