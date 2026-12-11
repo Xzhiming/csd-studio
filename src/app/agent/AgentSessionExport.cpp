@@ -71,18 +71,31 @@ QString redactText(const QString& text) {
     QString out = text;
     const QString home = QDir::homePath();
     if (home.size() > 1) {
-        out.replace(home, QStringLiteral("~"));
-        // A session captured on Windows may be exported and read elsewhere.
-        const QString nativeHome = QDir::toNativeSeparators(home);
-        if (nativeHome != home) out.replace(nativeHome, QStringLiteral("~"));
+        // Both separators, because a Windows session can be exported and read
+        // elsewhere. Windows is also case-insensitive: a path the user typed
+        // in different case still names the same home directory.
+        const QStringList variants = {home, QDir::toNativeSeparators(home)};
+        for (const QString& variant : variants) {
+            if (variant.isEmpty()) continue;
+#if defined(Q_OS_WIN)
+            out.replace(QRegularExpression(
+                            QRegularExpression::escape(variant),
+                            QRegularExpression::CaseInsensitiveOption),
+                        QStringLiteral("~"));
+#else
+            out.replace(variant, QStringLiteral("~"));
+#endif
+        }
     }
     static const QRegularExpression anthropicKey(
         QStringLiteral("\\bsk-ant-[A-Za-z0-9_-]{8,}\\b"));
-    out.replace(anthropicKey, QStringLiteral("sk-ant-***"));
+    // Plain text markers: "***" would open/close Markdown emphasis and could
+    // restyle the rest of the exported document.
+    out.replace(anthropicKey, QStringLiteral("sk-ant-REDACTED"));
     static const QRegularExpression bearerToken(
         QStringLiteral("\\bBearer\\s+[A-Za-z0-9._~+/-]{20,}=*"),
         QRegularExpression::CaseInsensitiveOption);
-    out.replace(bearerToken, QStringLiteral("Bearer ***"));
+    out.replace(bearerToken, QStringLiteral("Bearer REDACTED"));
     return out;
 }
 

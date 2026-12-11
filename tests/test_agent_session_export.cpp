@@ -189,28 +189,32 @@ int main(int argc, char* argv[]) {
 
     // An export leaves the machine: the home directory and obvious API tokens
     // are scrubbed everywhere, while ordinary conversation text is untouched.
+    // A home of "/" is deliberately left alone (redacting it would erase every
+    // separator), so the home-path assertions only apply to a real prefix.
+    const QString home = QDir::homePath();
     SessionInfo privateInfo;
-    privateInfo.projectRoot =
-        QDir::homePath() + QStringLiteral("/work/secret.csd");
+    privateInfo.projectRoot = home + QStringLiteral("/work/secret.csd");
     QJsonArray privateEntries;
     QJsonObject privateEntry;
     privateEntry.insert(QStringLiteral("kind"), QStringLiteral("user"));
     privateEntry.insert(
         QStringLiteral("text"),
         QStringLiteral("我的密钥是 sk-ant-api03-AbCdEf0123456789，路径 %1/notes.txt")
-            .arg(QDir::homePath()));
+            .arg(home));
     privateEntries.append(privateEntry);
     const QString privateMarkdown =
         toMarkdown(privateInfo, privateEntries, QJsonObject());
-    contains(privateMarkdown, QStringLiteral("~/work/secret.csd"),
-             "home redacted in metadata", &failures);
-    contains(privateMarkdown, QStringLiteral("~/notes.txt"),
-             "home redacted in transcript", &failures);
-    contains(privateMarkdown, QStringLiteral("sk-ant-***"), "api key redacted",
-             &failures);
+    if (home.size() > 1) {
+        contains(privateMarkdown, QStringLiteral("~/work/secret.csd"),
+                 "home redacted in metadata", &failures);
+        contains(privateMarkdown, QStringLiteral("~/notes.txt"),
+                 "home redacted in transcript", &failures);
+    }
+    contains(privateMarkdown, QStringLiteral("sk-ant-REDACTED"),
+             "api key redacted", &failures);
     contains(privateMarkdown, QStringLiteral("我的密钥是"), "ordinary text kept",
              &failures);
-    if (privateMarkdown.contains(QDir::homePath()) ||
+    if ((home.size() > 1 && privateMarkdown.contains(home)) ||
         privateMarkdown.contains(QStringLiteral("AbCdEf0123456789"))) {
         ++failures;
         std::fprintf(stderr, "FAIL: export leaked the home directory or key\n");
