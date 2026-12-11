@@ -11,6 +11,7 @@
 #include "app/WidgetTypes.h"
 #include "app/ResourceAudit.h"
 #include "app/agent/AgentBridge.h"
+#include "app/agent/AgentPathResolution.h"
 #include "app/agent/AgentSessionDialog.h"
 #include "app/agent/MainWindowAgentHost.h"
 #include "app/atlas/AtlasBatch.h"
@@ -1045,22 +1046,25 @@ void MainWindow::ensureAgentDock() {
         // project's csd/csb roots, which is how tools report them.
         // One resolver feeds both the click handler and the transcript's inline
         // previews, so a preview can only appear for a path that would open.
+        // Relative links are tried against the CSD root, then the project root
+        // (models also write "cocosstudio/ui/Main.csd"), then the export root.
+        // A bare file name falls back to an open tab, then a by-name search.
         const auto resolveConversationPath = [this](const QString& raw) -> QString {
-            const QString trimmed = raw.trimmed();
-            if (trimmed.isEmpty()) return {};
-            const QFileInfo direct(trimmed);
-            if (direct.isAbsolute()) {
-                // An absolute link is already the answer: resolving it against
-                // the project roots would invent a bogus path.
-                return direct.exists() ? direct.filePath() : QString();
-            }
-            for (const auto& root : {paths_.csdRoot(), paths_.csbRoot()}) {
+            QStringList bases;
+            for (const auto& root :
+                 {paths_.csdRoot(), paths_.projectRoot(), paths_.csbRoot()}) {
                 if (root.empty()) continue;
-                const QString candidate =
-                    pathToQString(root) + QLatin1Char('/') + trimmed;
-                if (QFileInfo::exists(candidate)) return candidate;
+                bases.append(pathToQString(root));
             }
-            return {};
+            QStringList openFiles;
+            for (int i = 0; i < workspace_->count(); ++i) {
+                const EditorDocument* doc = workspace_->at(i);
+                if (doc) openFiles.append(doc->filePath());
+            }
+            return agent::resolveConversationPath(
+                raw, bases, openFiles,
+                paths_.csdRoot().empty() ? QString()
+                                         : pathToQString(paths_.csdRoot()));
         };
         panel->setConversationPathResolver(resolveConversationPath);
         connect(panel, &agent::AgentSessionDialog::filePathActivated, this,

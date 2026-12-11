@@ -195,6 +195,8 @@ add_executable(CSDStudio
     src/app/agent/AgentTranscriptStore.cpp
     src/app/agent/AgentSessionExport.h
     src/app/agent/AgentSessionExport.cpp
+    src/app/agent/AgentPathResolution.h
+    src/app/agent/AgentPathResolution.cpp
     src/app/agent/AgentCostBudget.h
     src/app/agent/AgentCostBudget.cpp
     src/app/agent/AgentUsageStats.h
@@ -835,6 +837,15 @@ add_executable(test_agent_tool_stats
 target_include_directories(test_agent_tool_stats PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_agent_tool_stats PRIVATE Qt6::Core)
 add_test(NAME test_agent_tool_stats COMMAND test_agent_tool_stats)
+
+add_executable(test_agent_path_resolution
+    tests/test_agent_path_resolution.cpp
+    src/app/agent/AgentPathResolution.h
+    src/app/agent/AgentPathResolution.cpp
+)
+target_include_directories(test_agent_path_resolution PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_agent_path_resolution PRIVATE Qt6::Core)
+add_test(NAME test_agent_path_resolution COMMAND test_agent_path_resolution)
 
 add_executable(test_agent_session_retention
     tests/test_agent_session_retention.cpp
