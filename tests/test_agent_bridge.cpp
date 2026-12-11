@@ -304,6 +304,9 @@ public:
             out->scannedDocuments = 4;
             out->checkedReferences = 12;
             out->totalIssues = all.size();
+            out->timings.insert(QStringLiteral("parseMs"), 1.5);
+            out->timings.insert(QStringLiteral("documentsParsed"), 4);
+            out->timings.insert(QStringLiteral("documentsFromCache"), 0);
         }
         return true;
     }
@@ -1135,6 +1138,10 @@ int main(int argc, char** argv) {
         assert(allData.value(QStringLiteral("totalIssues")).toInt() == 3);
         assert(allData.value(QStringLiteral("returned")).toInt() == 3);
         assert(!allData.value(QStringLiteral("truncated")).toBool());
+        const QJsonObject allTimings =
+            allData.value(QStringLiteral("timings")).toObject();
+        assert(allTimings.value(QStringLiteral("documentsParsed")).toInt() == 4);
+        assert(allTimings.value(QStringLiteral("documentsFromCache")).toInt() == 0);
         const QJsonArray allIssues = allData.value(QStringLiteral("issues")).toArray();
         assert(allIssues.size() == 3);
         assert(allIssues.at(0)

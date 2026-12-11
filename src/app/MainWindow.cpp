@@ -1423,7 +1423,13 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
         scanRoot = target;
     }
 
-    if (docIds.isEmpty()) documentPaths = resourceDocumentsUnder(scanRoot);
+    ResourceAuditTimings timings;
+    if (docIds.isEmpty()) {
+        QElapsedTimer enumerateTimer;
+        enumerateTimer.start();
+        documentPaths = resourceDocumentsUnder(scanRoot);
+        timings.enumerateMs = enumerateTimer.nsecsElapsed() / 1000000.0;
+    }
 
     // Check canonical paths before parsing, including file symlink targets.
     const QString prefix = withTrailingSlash(scanRoot);
@@ -1439,7 +1445,7 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
         scanDocuments.append(info.absoluteFilePath());
     }
 
-    const ResourceAuditResult audit = auditDocumentFiles(paths_, scanDocuments);
+    const ResourceAuditResult audit = auditDocumentFiles(paths_, scanDocuments, &timings);
     QJsonArray issues;
     for (const ResourceIssue& issue : audit.issues) {
         if (issues.size() >= limit) continue;
@@ -1459,6 +1465,15 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
     out->scannedDocuments = audit.scannedDocuments;
     out->checkedReferences = audit.checkedReferences;
     out->totalIssues = audit.issues.size();
+    QJsonObject timing;
+    timing.insert(QStringLiteral("enumerateMs"), timings.enumerateMs);
+    timing.insert(QStringLiteral("parseMs"), timings.parseMs);
+    timing.insert(QStringLiteral("plistMs"), timings.plistMs);
+    timing.insert(QStringLiteral("resolveMs"), timings.resolveMs);
+    timing.insert(QStringLiteral("documentsParsed"), timings.documentsParsed);
+    timing.insert(QStringLiteral("documentsFromCache"),
+                  timings.documentsFromCache);
+    out->timings = timing;
     return true;
 }
 

@@ -83,8 +83,11 @@ Agent 功能本身已经比较完整，当前真正值得先做的不是「补�
   `collectDocumentAssets` 全部走同一缓存，目录枚举也统一为一次遍历。）
 - [x] `auditWorkspaceResources` / `findReferencesTo` /
   `verifyAgentWorkspaceResources` 共用这份索引。
-- [ ] 分段计时（列文件 / 解析 CSD / 解析 plist / `resolveAsset`）仍可补，
+- [x] 分段计时（列文件 / 解析 CSD / 解析 plist / `resolveAsset`）仍可补，
   用于确认冷扫描里剩余的热点；缓存命中后它不再是首要问题。
+  （已完成：`ResourceAuditTimings` 统计 enumerate / parse / plist / resolve 四段耗时与
+  解析/缓存命中数；`verify_workspace_resources` 结果附带 `timings` 对象；
+  `test_resource_audit` 断言冷缓存解析数、命中数与各段耗时为非负。）
 - [x] `verify_workspace_resources` 传 `docIds` 时只扫对应文档；传 `dir` 时只扫该目录，
   不要先全扫再过滤。**这一步独立可做，先于缓存**；按当前日志，136/139 次调用都能直接受益。
   （已完成：新增 `auditDocumentFiles(paths, files)` 与 `resourceDocumentsUnder(path)`，
@@ -287,3 +290,7 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 - 2026-12-11：完成 P3 导出脱敏。导出的会话 Markdown 把 home 目录替换为 `~`，
   并对 `sk-ant-…`、长 `Bearer` token 打码；会话留存与日志轮转代码核对为已有实现。
   38/38 测试通过。
+- 2026-12-11：完成 P0-1 分段计时。`ResourceAuditTimings` 记录列文件、解析 CSD/CSI、
+  解析 plist、`resolveAsset` 四段耗时与解析/缓存命中数；`verify_workspace_resources`
+  的 `data.timings` 直接可看。缓存键改为按 canonical path，符号链接或不同拼写的同一
+  文件共享条目。38/38 测试通过。

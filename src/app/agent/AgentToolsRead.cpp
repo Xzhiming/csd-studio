@@ -1596,6 +1596,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                    scan.scannedDocuments);
                 result.data.insert(QStringLiteral("checkedReferences"),
                                    scan.checkedReferences);
+                if (!scan.timings.isEmpty())
+                    result.data.insert(QStringLiteral("timings"), scan.timings);
                 result.data.insert(QStringLiteral("truncated"),
                                    issues.size() < scan.totalIssues);
                 return result;

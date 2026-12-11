@@ -33,15 +33,29 @@ struct ResourceAuditResult {
     int checkedReferences = 0;
 };
 
+// Where a scan spent its time, and how much of the document parse came from the
+// (path, mtime, size) cache. Optional: pass a default-constructed struct to
+// auditWorkspaceResources/auditDocumentFiles; fields accumulate.
+struct ResourceAuditTimings {
+    double enumerateMs = 0.0;  // directory walk (0 for an explicit file list)
+    double parseMs = 0.0;      // CSD/CSI XML parsing (cache misses only)
+    double plistMs = 0.0;      // atlas plist lookups (hit and miss)
+    double resolveMs = 0.0;    // resolveAsset lookups
+    int documentsParsed = 0;   // cache misses (including unreadable files)
+    int documentsFromCache = 0;
+};
+
 // Scans every .csd/.csi under the workspace for missing files, plists, frames and
 // atlas textures. Read-only: never modifies the workspace.
-ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths);
+ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths,
+                                            ResourceAuditTimings* timings = nullptr);
 
 // Scans only the given .csd/.csi files (absolute paths) with the same rules as
 // auditWorkspaceResources. Lets callers scope a scan to a directory or a set of
 // open documents instead of parsing the whole workspace first.
 ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
-                                        const QStringList& documentFiles);
+                                        const QStringList& documentFiles,
+                                        ResourceAuditTimings* timings = nullptr);
 
 // .csd/.csi files below an absolute file or directory, recursively. CSD files
 // come first, then CSI files, each sorted case-insensitively (the same order as

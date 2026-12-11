@@ -129,9 +129,16 @@ int main() {
     const csdstudio::core::WorkspacePaths paths(root.toStdString());
     CHECK(!paths.csdRoot().empty());
 
-    const ResourceAuditResult audit = auditWorkspaceResources(paths);
+    ResourceAuditTimings workspaceTiming;
+    const ResourceAuditResult audit = auditWorkspaceResources(paths, &workspaceTiming);
     CHECK(audit.scannedDocuments == 4);
     CHECK(audit.checkedReferences == 13);
+    // Cold cache: every scanned document was parsed, none came from the cache.
+    CHECK(workspaceTiming.documentsParsed == 4);
+    CHECK(workspaceTiming.documentsFromCache == 0);
+    CHECK(workspaceTiming.enumerateMs >= 0.0);
+    CHECK(workspaceTiming.parseMs >= 0.0);
+    CHECK(workspaceTiming.resolveMs >= 0.0);
     CHECK(countKind(audit, ResourceIssueKind::MissingFile) == 3);   // CSD + CSI + no-Plist
     CHECK(countKind(audit, ResourceIssueKind::MissingSubCsd) == 1);
     CHECK(countKind(audit, ResourceIssueKind::MissingPlist) == 1);
@@ -140,10 +147,13 @@ int main() {
     CHECK(audit.issues.size() == 7);
 
     // Scoped scans only read the requested documents.
-    const ResourceAuditResult badOnly = auditDocumentFiles(paths, {badCsd});
+    ResourceAuditTimings badOnlyTiming;
+    const ResourceAuditResult badOnly = auditDocumentFiles(paths, {badCsd}, &badOnlyTiming);
     CHECK(badOnly.scannedDocuments == 1);
     CHECK(badOnly.checkedReferences == 5);
     CHECK(badOnly.issues.size() == 5);
+    CHECK(badOnlyTiming.documentsParsed == 0);
+    CHECK(badOnlyTiming.documentsFromCache == 1);
     CHECK(countKind(badOnly, ResourceIssueKind::MissingFile) == 1);
     CHECK(countKind(badOnly, ResourceIssueKind::MissingSubCsd) == 1);
     CHECK(countKind(badOnly, ResourceIssueKind::MissingPlist) == 1);
@@ -251,12 +261,19 @@ int main() {
         "  </AbstractNodeData>\n"
         "</Root>\n")));
     const qint64 cachedSize = QFileInfo(cachedCsd).size();
-    const ResourceAuditResult firstCached = auditDocumentFiles(paths, {cachedCsd});
+    ResourceAuditTimings firstCachedTiming;
+    const ResourceAuditResult firstCached = auditDocumentFiles(paths, {cachedCsd}, &firstCachedTiming);
     CHECK(firstCached.checkedReferences == 1);
     CHECK(firstCached.issues.size() == 1);
-    const ResourceAuditResult secondCached = auditDocumentFiles(paths, {cachedCsd});
+    CHECK(firstCachedTiming.documentsParsed == 1);
+    CHECK(firstCachedTiming.documentsFromCache == 0);
+    ResourceAuditTimings secondCachedTiming;
+    const ResourceAuditResult secondCached = auditDocumentFiles(paths, {cachedCsd}, &secondCachedTiming);
     CHECK(secondCached.checkedReferences == 1);
     CHECK(secondCached.issues.size() == 1);
+    CHECK(secondCachedTiming.documentsParsed == 0);
+    CHECK(secondCachedTiming.documentsFromCache == 1);
+    CHECK(secondCachedTiming.parseMs == 0.0);
 
     CHECK(writeFile(cachedCsd, QByteArray(
         "<Root>\n"
@@ -270,10 +287,13 @@ int main() {
     CHECK(cachedFile.setFileTime(QDateTime::currentDateTime().addSecs(120),
                                  QFileDevice::FileModificationTime));
     cachedFile.close();
-    const ResourceAuditResult editedCached = auditDocumentFiles(paths, {cachedCsd});
+    ResourceAuditTimings editedTiming;
+    const ResourceAuditResult editedCached = auditDocumentFiles(paths, {cachedCsd}, &editedTiming);
     CHECK(editedCached.checkedReferences == 1);
     CHECK(editedCached.issues.size() == 1);
     CHECK(editedCached.issues.first().nodeName == QStringLiteral("b"));
+    CHECK(editedTiming.documentsParsed == 1);
+    CHECK(editedTiming.documentsFromCache == 0);
 
     std::printf("test_resource_audit passed\n");
     return 0;

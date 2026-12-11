@@ -24,6 +24,9 @@ struct WorkspaceResourceScan {
     int scannedDocuments = 0;
     int checkedReferences = 0;
     int totalIssues = 0;
+    // Phase breakdown for diagnosing slow scans: enumerateMs / parseMs /
+    // plistMs / resolveMs and the parsed/from-cache document counts.
+    QJsonObject timings;
 };
 
 // One destructive tool call awaiting the user's approval (design doc 10.2).

@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -126,10 +127,19 @@ QHash<QString, DocumentRefCacheEntry>& documentRefCache() {
     return cache;
 }
 
-void forEachReference(const QString& filePath, const std::function<void(const ReferenceHit&)>& fn) {
+struct ReferenceParseInfo {
+    bool cached = false;
+    double parseMs = 0.0;
+};
+
+void forEachReference(const QString& filePath, const std::function<void(const ReferenceHit&)>& fn,
+                      ReferenceParseInfo* parseInfo = nullptr) {
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile()) return;
-    const QString key = info.absoluteFilePath();
+    // Key by canonical path so a file reached through a symlinked project root
+    // (or a differently spelled temp dir) shares one cache entry.
+    QString key = info.canonicalFilePath();
+    if (key.isEmpty()) key = info.absoluteFilePath();
     const qint64 mtimeMs = info.lastModified().toMSecsSinceEpoch();
     const qint64 size = info.size();
 
@@ -146,8 +156,11 @@ void forEachReference(const QString& filePath, const std::function<void(const Re
         }
     }
     if (!cached) {
+        QElapsedTimer parseTimer;
+        if (parseInfo) parseTimer.start();
         bool opened = false;
         refs = parseDocumentReferences(filePath, &opened);
+        if (parseInfo) parseInfo->parseMs = parseTimer.nsecsElapsed() / 1000000.0;
         // A locked/unreadable file may become readable later; do not cache the
         // empty result as if the document had no references.
         if (!opened) return;
@@ -158,6 +171,7 @@ void forEachReference(const QString& filePath, const std::function<void(const Re
         while (cache.size() >= kMaxCachedDocuments) cache.erase(cache.begin());
         cache.insert(key, {mtimeMs, size, refs});
     }
+    if (parseInfo) parseInfo->cached = cached;
     for (const ReferenceHit& hit : refs) fn(hit);
 }
 
@@ -301,9 +315,21 @@ QStringList resourceDocumentsUnder(const QString& absolutePath) {
 }
 
 ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
-                                       const QStringList& documentFiles) {
+                                       const QStringList& documentFiles,
+                                       ResourceAuditTimings* timings) {
     ResourceAuditResult result;
     if (paths.csdRoot().empty()) return result;
+
+    // Timed only when the caller asked: QElapsedTimer per lookup would be noise
+    // in the normal (non-diagnostic) path.
+    const auto resolveAsset = [&](const QString& relative) {
+        if (!timings) return paths.resolveAsset(relative.toStdString());
+        QElapsedTimer timer;
+        timer.start();
+        auto resolved = paths.resolveAsset(relative.toStdString());
+        timings->resolveMs += timer.nsecsElapsed() / 1000000.0;
+        return resolved;
+    };
 
     QSet<QString> reportedTextures;
     QSet<QString> issueKeys;
@@ -327,23 +353,33 @@ ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
         result.issues.push_back(issue);
     };
 
+    auto recordParse = [&timings](const ReferenceParseInfo& info) {
+        if (!timings) return;
+        timings->parseMs += info.parseMs;
+        if (info.cached) ++timings->documentsFromCache;
+        else ++timings->documentsParsed;
+    };
+
     for (const QString& doc : documentFiles) {
         if (doc.trimmed().isEmpty()) continue;
         ++result.scannedDocuments;
 
         const bool csi = doc.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive);
         if (csi) {
+            ReferenceParseInfo parseInfo;
             forEachReference(doc, [&](const ReferenceHit& hit) {
                 ++result.checkedReferences;
                 if (hit.path.isEmpty()) return;
-                if (paths.resolveAsset(hit.path.toStdString()).empty()) {
+                if (resolveAsset(hit.path).empty()) {
                     addIssue(ResourceIssueKind::MissingFile, doc, QString(), hit.path, QString(),
                              QStringLiteral("图集源图不存在：%1").arg(hit.path));
                 }
-            });
+            }, &parseInfo);
+            recordParse(parseInfo);
             continue;
         }
 
+        ReferenceParseInfo parseInfo;
         forEachReference(doc, [&](const ReferenceHit& hit) {
             ++result.checkedReferences;
             if (hit.path.isEmpty()) return;
@@ -351,7 +387,7 @@ ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
             const bool subCsd = hit.path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive);
             // Match AssetCache/runtime precedence: a directly resolvable file wins over the
             // atlas plist. Stale Plist attributes on plain images must not be reported.
-            if (!paths.resolveAsset(hit.path.toStdString()).empty()) return;
+            if (!resolveAsset(hit.path).empty()) return;
 
             if (hit.plist.isEmpty()) {
                 addIssue(subCsd ? ResourceIssueKind::MissingSubCsd : ResourceIssueKind::MissingFile,
@@ -361,7 +397,7 @@ ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
                 return;
             }
 
-            const auto plistResolved = paths.resolveAsset(hit.plist.toStdString());
+            const auto plistResolved = resolveAsset(hit.plist);
             if (plistResolved.empty()) {
                 addIssue(ResourceIssueKind::MissingPlist, doc, hit.nodeName, hit.path, hit.plist,
                          QStringLiteral("引用的图集 plist 不存在：%1").arg(hit.plist));
@@ -369,7 +405,10 @@ ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
             }
 
             const QString plistAbs = pathToQString(plistResolved);
+            QElapsedTimer plistTimer;
+            plistTimer.start();
             const PlistKeyInfo plistInfo = cachedPlistKeys(plistAbs);
+            if (timings) timings->plistMs += plistTimer.nsecsElapsed() / 1000000.0;
             if (!plistInfo.ok) {
                 addIssue(ResourceIssueKind::MissingPlist, doc, hit.nodeName, hit.path, hit.plist,
                          QStringLiteral("图集 plist 无法解析：%1").arg(hit.plist));
@@ -398,15 +437,21 @@ ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
                              hit.plist, QStringLiteral("图集纹理不存在：%1").arg(textureName));
                 }
             }
-        });
+        }, &parseInfo);
+        recordParse(parseInfo);
     }
 
     return result;
 }
 
-ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths) {
+ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths,
+                                            ResourceAuditTimings* timings) {
     if (paths.csdRoot().empty()) return {};
-    return auditDocumentFiles(paths, resourceDocumentsUnder(pathToQString(paths.csdRoot())));
+    QElapsedTimer enumerateTimer;
+    enumerateTimer.start();
+    const QStringList documents = resourceDocumentsUnder(pathToQString(paths.csdRoot()));
+    if (timings) timings->enumerateMs += enumerateTimer.nsecsElapsed() / 1000000.0;
+    return auditDocumentFiles(paths, documents, timings);
 }
 
 QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
