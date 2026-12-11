@@ -5736,6 +5736,33 @@ int main(int argc, char** argv) {
         assert(host.document.session().findByName("LoopButton") == nullptr);
     }
 
+    // Tool-surface regression budget: tool definitions are sent on every
+    // session start and resume, so their size is a real context cost. These
+    // ceilings sit above today's sizes; crossing one means the surface grew
+    // enough to deserve a deliberate decision, not just another tool.
+    {
+        struct Budget {
+            Profile profile;
+            const char* label;
+            int maxTools;
+            int maxBytes;
+        };
+        const Budget budgets[] = {
+            {Profile::Read, "Read", 26, 20000},
+            {Profile::Edit, "Edit", 58, 56000},
+            {Profile::Full, "Full", 58, 57000},
+        };
+        for (const Budget& budget : budgets) {
+            const QJsonArray tools = bridge.tools().toolsJson(budget.profile);
+            const int bytes =
+                QJsonDocument(tools).toJson(QJsonDocument::Compact).size();
+            std::cout << "tool surface " << budget.label << ": " << tools.size()
+                      << " tools, " << bytes << " bytes\n";
+            assert(tools.size() <= budget.maxTools);
+            assert(bytes <= budget.maxBytes);
+        }
+    }
+
     bridge.stop();
     assert(!bridge.isRunning());
 
