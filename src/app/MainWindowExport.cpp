@@ -406,10 +406,17 @@ void MainWindow::onAuditResources() {
     }
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
-    const ResourceAuditResult audit = auditWorkspaceResources(paths_);
+    const QStringList documents = resourceDocumentsUnder(pathToQString(paths_.csdRoot()));
+    bool canceled = false;
+    const ResourceAuditResult audit =
+        auditDocumentsWithProgress(documents, nullptr, &canceled);
     QApplication::restoreOverrideCursor();
 
     outputDock_->raise();
+    if (canceled) {
+        outputPanel_->appendLog(QStringLiteral("资源引用检查已取消"));
+        return;
+    }
     outputPanel_->appendLog(
         QStringLiteral("资源引用检查：扫描 %1 个文档，检查 %2 处引用，发现 %3 个问题")
             .arg(audit.scannedDocuments)

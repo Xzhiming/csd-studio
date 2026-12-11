@@ -94,16 +94,20 @@ void McpHttpServer::setHandler(std::function<HttpResponse(const HttpRequest&)> h
     handler_ = std::move(handler);
 }
 
-void McpHttpServer::setRequestTimeoutSuspended(bool suspended) {
-    timeoutSuspended_ = suspended;
+void McpHttpServer::beginRequestTimeoutSuspension() {
+    ++timeoutSuspensions_;
+}
+
+void McpHttpServer::endRequestTimeoutSuspension() {
+    if (timeoutSuspensions_ > 0) --timeoutSuspensions_;
 }
 
 void McpHttpServer::armTimeout(Connection* connection) {
     QTimer::singleShot(kRequestTimeoutMs, connection, [this, connection]() {
         if (connection->responded) return;
-        if (timeoutSuspended_) {
-            // A confirmation dialog is open on the GUI thread (design doc 10.2);
-            // its 120 s budget replaces the normal request timeout.
+        if (timeoutSuspensions_ > 0) {
+            // A confirmation dialog is open or a long tool call is still running on
+            // the GUI thread; retry after another full interval.
             armTimeout(connection);
             return;
         }

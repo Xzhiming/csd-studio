@@ -1445,7 +1445,10 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
         scanDocuments.append(info.absoluteFilePath());
     }
 
-    const ResourceAuditResult audit = auditDocumentFiles(paths_, scanDocuments, &timings);
+    bool canceled = false;
+    const ResourceAuditResult audit =
+        auditDocumentsWithProgress(scanDocuments, &timings, &canceled);
+    if (canceled) return fail("CANCELLED", QStringLiteral("资源扫描已取消。"));
     QJsonArray issues;
     for (const ResourceIssue& issue : audit.issues) {
         if (issues.size() >= limit) continue;

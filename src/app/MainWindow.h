@@ -44,6 +44,9 @@ class WorkspaceController;
 
 namespace csdstudio::app {
 
+struct ResourceAuditResult;
+struct ResourceAuditTimings;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
@@ -105,6 +108,11 @@ public:
                                        int limit, agent::WorkspaceResourceScan* out,
                                        QString* errorOut,
                                        QString* errorCodeOut = nullptr);
+    // Scans `documents` with a cancellable progress dialog once the list is large
+    // enough to freeze the UI. canceledOut is set when the user cancels.
+    ResourceAuditResult auditDocumentsWithProgress(const QStringList& documents,
+                                                   ResourceAuditTimings* timings,
+                                                   bool* canceledOut = nullptr);
     // Timeline preview controls for the active document (non-undoable).
     bool setAgentTimelineFrame(int frame, QString* errorOut,
                                QString* errorCodeOut = nullptr);

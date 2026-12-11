@@ -425,6 +425,17 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
         QStringLiteral("call_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (callIdOut) *callIdOut = callId;
 
+    // Long tool calls (resource scans) pump the UI event loop; keep the per-request
+    // 30 s timer from firing while the handler is still running. RAII covers every
+    // return path, including exceptions raised before finish().
+    struct RequestTimeoutSuspension {
+        McpHttpServer* server = nullptr;
+        ~RequestTimeoutSuspension() {
+            if (server) server->endRequestTimeoutSuspension();
+        }
+    } timeoutSuspension{http_};
+    if (http_) http_->beginRequestTimeoutSuspension();
+
     // Every outcome, including unknown/permission-denied tools, is audited and
     // surfaced to the UI. Otherwise probes and denied calls leave no trace.
     auto finish = [&](const ToolResult& result) {
@@ -531,7 +542,6 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
         // Set and cleared around the host call only, so every early return below
         // already sees the normal state again.
         confirmationPending_ = true;
-        if (http_) http_->setRequestTimeoutSuspended(true);
         QElapsedTimer confirmTimer;
         confirmTimer.start();
         const ToolCallConfirmation::Decision decision =
@@ -540,7 +550,6 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
                             : ToolCallConfirmation::Decision::NotHandled;
         const qint64 confirmMs = confirmTimer.elapsed();
         confirmationPending_ = false;
-        if (http_) http_->setRequestTimeoutSuspended(false);
 
         // An approval must never revive a canceled or replaced turn, nor carry a
         // session grant from a dialog whose conversation has already ended.

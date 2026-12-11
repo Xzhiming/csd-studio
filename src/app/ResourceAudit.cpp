@@ -316,7 +316,8 @@ QStringList resourceDocumentsUnder(const QString& absolutePath) {
 
 ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
                                        const QStringList& documentFiles,
-                                       ResourceAuditTimings* timings) {
+                                       ResourceAuditTimings* timings,
+                                       const ResourceAuditProgress& progress) {
     ResourceAuditResult result;
     if (paths.csdRoot().empty()) return result;
 
@@ -360,7 +361,13 @@ ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
         else ++timings->documentsParsed;
     };
 
-    for (const QString& doc : documentFiles) {
+    const int totalDocuments = documentFiles.size();
+    for (int documentIndex = 0; documentIndex < totalDocuments; ++documentIndex) {
+        if (progress && !progress(documentIndex, totalDocuments)) {
+            result.canceled = true;
+            break;
+        }
+        const QString& doc = documentFiles.at(documentIndex);
         if (doc.trimmed().isEmpty()) continue;
         ++result.scannedDocuments;
 
@@ -445,13 +452,14 @@ ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
 }
 
 ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths,
-                                            ResourceAuditTimings* timings) {
+                                            ResourceAuditTimings* timings,
+                                            const ResourceAuditProgress& progress) {
     if (paths.csdRoot().empty()) return {};
     QElapsedTimer enumerateTimer;
     enumerateTimer.start();
     const QStringList documents = resourceDocumentsUnder(pathToQString(paths.csdRoot()));
     if (timings) timings->enumerateMs += enumerateTimer.nsecsElapsed() / 1000000.0;
-    return auditDocumentFiles(paths, documents, timings);
+    return auditDocumentFiles(paths, documents, timings, progress);
 }
 
 QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,

@@ -295,6 +295,33 @@ int main() {
     CHECK(editedTiming.documentsParsed == 1);
     CHECK(editedTiming.documentsFromCache == 0);
 
+    // A progress callback that returns false stops the scan; the partial result
+    // reports canceled and only counts documents already scanned.
+    CHECK(!audit.canceled);
+    int progressCalls = 0;
+    int progressMismatch = 0;
+    int firstTotal = -1;
+    const ResourceAuditResult canceled = auditDocumentFiles(
+        paths, {goodCsd, badCsd, csi}, nullptr, [&](int done, int total) {
+            ++progressCalls;
+            if (progressCalls == 1) firstTotal = total;
+            if (done != progressCalls - 1) ++progressMismatch;
+            return progressCalls < 2;  // stop before the second document
+        });
+    CHECK(canceled.canceled);
+    CHECK(canceled.scannedDocuments == 1);
+    CHECK(progressCalls == 2);
+    CHECK(progressMismatch == 0);
+    CHECK(firstTotal == 3);
+
+    // The workspace entry point forwards the same progress contract.
+    int workspaceCalls = 0;
+    const ResourceAuditResult workspaceCanceled = auditWorkspaceResources(
+        paths, nullptr, [&](int, int) { return ++workspaceCalls < 2; });
+    CHECK(workspaceCanceled.canceled);
+    CHECK(workspaceCanceled.scannedDocuments == 1);
+    CHECK(workspaceCalls == 2);
+
     std::printf("test_resource_audit passed\n");
     return 0;
 }

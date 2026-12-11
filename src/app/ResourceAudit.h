@@ -4,6 +4,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
 namespace csdstudio::core {
 class WorkspacePaths;
 }
@@ -31,7 +33,13 @@ struct ResourceAuditResult {
     QVector<ResourceIssue> issues;
     int scannedDocuments = 0;
     int checkedReferences = 0;
+    bool canceled = false;  // the progress callback asked to stop early
 };
+
+// Called between documents: (documents done, total documents). Returning false
+// stops the scan; the partial result has canceled=true. Kept out of the scan when
+// empty, so callers that do not need progress pay nothing.
+using ResourceAuditProgress = std::function<bool(int done, int total)>;
 
 // Where a scan spent its time, and how much of the document parse came from the
 // (path, mtime, size) cache. Optional: pass a default-constructed struct to
@@ -48,14 +56,16 @@ struct ResourceAuditTimings {
 // Scans every .csd/.csi under the workspace for missing files, plists, frames and
 // atlas textures. Read-only: never modifies the workspace.
 ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths,
-                                            ResourceAuditTimings* timings = nullptr);
+                                            ResourceAuditTimings* timings = nullptr,
+                                            const ResourceAuditProgress& progress = {});
 
 // Scans only the given .csd/.csi files (absolute paths) with the same rules as
 // auditWorkspaceResources. Lets callers scope a scan to a directory or a set of
 // open documents instead of parsing the whole workspace first.
 ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
                                         const QStringList& documentFiles,
-                                        ResourceAuditTimings* timings = nullptr);
+                                        ResourceAuditTimings* timings = nullptr,
+                                        const ResourceAuditProgress& progress = {});
 
 // .csd/.csi files below an absolute file or directory, recursively. CSD files
 // come first, then CSI files, each sorted case-insensitively (the same order as

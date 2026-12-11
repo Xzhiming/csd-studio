@@ -42,6 +42,8 @@
 #include <QMimeData>
 #include <QPointer>
 #include <QProgressDialog>
+#include <QEventLoop>
+#include <memory>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -59,6 +61,48 @@
 
 
 namespace csdstudio::app {
+
+ResourceAuditResult MainWindow::auditDocumentsWithProgress(const QStringList& documents,
+                                                           ResourceAuditTimings* timings,
+                                                           bool* canceledOut) {
+    if (canceledOut) *canceledOut = false;
+    // A full workspace scan can take seconds. For large scans, keep the app
+    // responsive and cancelable by pumping non-socket events between documents.
+    // Socket notifiers stay excluded so a new MCP request cannot re-enter the
+    // handler while this one is still running (the tool timeout is suspended by
+    // AgentBridge for the whole dispatch).
+    constexpr int kProgressMinimumDocuments = 128;
+    std::unique_ptr<QProgressDialog> progress;
+    if (documents.size() >= kProgressMinimumDocuments) {
+        progress = std::make_unique<QProgressDialog>(QStringLiteral("正在扫描资源引用…"),
+                                                     QStringLiteral("取消"), 0,
+                                                     documents.size(), this);
+        progress->setWindowTitle(QStringLiteral("资源扫描"));
+        progress->setWindowModality(Qt::WindowModal);
+        progress->setMinimumDuration(300);
+        progress->setAutoClose(false);
+        progress->setAutoReset(false);
+    }
+    const ResourceAuditProgress onProgress = [&](int done, int total) {
+        if (!progress) return true;
+        // Update and pump the event loop in small batches: every document would
+        // add thousands of processEvents() calls on a 3000-document workspace.
+        constexpr int kPumpEvery = 8;
+        if (done % kPumpEvery != 0 && done + 1 < total) return true;
+        progress->setMaximum(total);
+        progress->setValue(done);
+        QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
+        return !progress->wasCanceled();
+    };
+    const ResourceAuditResult result =
+        auditDocumentFiles(paths_, documents, timings, onProgress);
+    if (progress) {
+        if (!result.canceled) progress->setValue(progress->maximum());
+        progress->close();
+    }
+    if (canceledOut) *canceledOut = result.canceled;
+    return result;
+}
 
 void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
                                 const QString& startDirOverride) {

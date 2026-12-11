@@ -503,7 +503,15 @@ void MainWindow::onPublishProject() {
             outputPanel_->appendLog(QStringLiteral("发布已取消（检查未完成）"));
             return;
         }
-        const ResourceAuditResult audit = auditWorkspaceResources(paths_);
+        bool auditCanceled = false;
+        const QStringList auditDocuments = resourceDocumentsUnder(pathToQString(csdRoot));
+        const ResourceAuditResult audit =
+            auditDocumentsWithProgress(auditDocuments, nullptr, &auditCanceled);
+        if (auditCanceled) {
+            progress.close();
+            outputPanel_->appendLog(QStringLiteral("发布已取消（资源检查未完成）"));
+            return;
+        }
         auditIssues = audit.issues.size();
         const csd2csb::BatchSummary checked = runner.checkDirectory(pathToUtf8(csdRoot));
         checkIssues = checked.issueCount;

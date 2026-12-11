@@ -107,22 +107,30 @@ Agent 功能本身已经比较完整，当前真正值得先做的不是「补�
 ### P0-2 冷扫描不阻塞 UI
 
 **问题**：第一次 full scan（实测 73.6s）在执行期间完全阻塞 UI，且无法取消。
+分段计时后复测：sohooccs 冷扫 1.6s、ww3 3141 文档冷扫 5.7s，80% 时间在 XML 解析；
+缓存命中后 0.27–0.55s。
 
-**方案**：
+**方案（已按测量结果调整为同线程协作式，不引入 worker）**：
 
-- [ ] 把资源扫描放到 worker（`QThread` / `QtConcurrent`），主线程在受控事件循环里等待。
-- [ ] 等待期间拒绝并发的 MCP 写请求（沿用 `BUSY` 语义），避免事件重入。
-- [ ] `McpHttpServer` 对长工具暂停/续期超时（异步化后 30s 定时器会真正触发）。
-- [ ] 支持取消：把 `notifications/cancelled` 或面板「停止」接到扫描的取消标志上。
-- [ ] 索引的线程安全：在 worker 内构建快照，或给索引加锁；不要跨线程直接改 UI 状态。
+- [x] 大扫描（≥128 文档）显示 `QProgressDialog`，每个文档之间
+  `processEvents(QEventLoop::ExcludeSocketNotifiers)`，UI 保持重绘与响应。
+  解析是 CPU-bound，worker 只能把工作挪走、不能减少总时长，且会引入跨线程
+  访问 UI/索引的风险。
+- [x] 事件泵排除 socket notifier，扫描期间新的 MCP 请求不会重入（等价 `BUSY`）。
+- [x] `McpHttpServer` 请求超时改为引用计数挂起，`AgentBridge::dispatchTool`
+  全程挂起；长扫描不会被 30s 定时器提前判定超时。
+- [x] 取消：进度对话框「取消」经 `ResourceAuditProgress` 返回 false，
+  `ResourceAuditResult.canceled = true`，工具返回 `CANCELLED`。
+- [x] 线程安全：审计与 UI 同线程，缓存继续由互斥锁保护；不跨线程改 UI 状态。
+- [ ] 面板「停止」按钮直接取消进行中的扫描（目前通过进度对话框取消）。
 
-**验收**：冷扫描期间 UI 可交互、可取消；结果与同步扫描一致；测试覆盖取消、
-超时、并发请求。**依赖 P0-1 的索引设计。**
+**验收**：冷扫描期间 UI 可交互、可取消；结果与同步扫描一致；测试覆盖取消与
+进度回调（`test_resource_audit`）。超时由 `dispatchTool` 的挂起保证；并发请求
+因 socket notifier 被排除而不会派发。**依赖 P0-1 的索引设计。**
 
-**暂缓理由（2026-12-11）**：P0-1 完成后，136/139 次调用只扫目标文档/目录，且
-未改动文档的解析结果全部命中缓存；只有模型主动要求全工作区结论时才会冷扫。
-先观察线上 `events.jsonl` 中 full scan 的频率与耗时，再决定是否值得引入
-worker + 嵌套事件循环 + MCP 超时挂起这套复杂度。
+**说明**：没有再引入 worker + 嵌套事件循环，因为解析占 80% 且无法并行化到
+UI 之外减少总耗时；当前方案在 1.6–5.7s 的冷扫描内保持界面可用、可取消，
+改造成本和线程风险最低。若后续需要边扫描边编辑同一批文档，再评估 worker。
 
 ### P0-3 流式渲染节流
 
@@ -294,3 +302,6 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   解析 plist、`resolveAsset` 四段耗时与解析/缓存命中数；`verify_workspace_resources`
   的 `data.timings` 直接可看。缓存键改为按 canonical path，符号链接或不同拼写的同一
   文件共享条目。38/38 测试通过。
+- 2026-12-11：完成 P0-2 冷扫描不阻塞 UI。实测 sohooccs 冷扫 1.6s / ww3 5.7s
+  （parse 约 80%），改为大扫描时进度对话框 + 非 socket 事件泵，可取消；MCP 超时
+  改为引用计数挂起。未引入 worker（CPU-bound，且避免线程风险）。38/38 测试通过。

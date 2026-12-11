@@ -46,10 +46,11 @@ public:
 
     void setHandler(std::function<HttpResponse(const HttpRequest&)> handler);
 
-    // Suspends the per-request timeout while a tool call waits for the user's
-    // confirmation (design doc 6.1 / 10.2: the confirmation keeps its own
-    // budget). The timeout resumes as soon as the decision is in.
-    void setRequestTimeoutSuspended(bool suspended);
+    // Suspends the per-request timeout while a tool call runs (confirmation has
+    // its own budget; long scans would otherwise trip the 30 s timer while the UI
+    // pumps events). Reference-counted so nested suspensions compose.
+    void beginRequestTimeoutSuspension();
+    void endRequestTimeoutSuspension();
 
 signals:
     void requestHandled(const QString& method, int status);
@@ -67,7 +68,7 @@ private:
 
     QTcpServer* server_ = nullptr;
     std::function<HttpResponse(const HttpRequest&)> handler_;
-    bool timeoutSuspended_ = false;
+    int timeoutSuspensions_ = 0;
 };
 
 } // namespace csdstudio::app::agent
