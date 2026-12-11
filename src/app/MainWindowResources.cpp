@@ -66,6 +66,21 @@ ResourceAuditResult MainWindow::auditDocumentsWithProgress(const QStringList& do
                                                            ResourceAuditTimings* timings,
                                                            bool* canceledOut) {
     if (canceledOut) *canceledOut = false;
+    // Reject nested scans (e.g. a menu action while an agent scan is running).
+    if (resourceScanActive_) {
+        if (canceledOut) *canceledOut = true;
+        return {};
+    }
+    resourceScanActive_ = true;
+    resourceScanCancelRequested_ = false;
+    struct ScanGuard {
+        bool& active;
+        bool& cancel;
+        ~ScanGuard() {
+            active = false;
+            cancel = false;
+        }
+    } scanGuard{resourceScanActive_, resourceScanCancelRequested_};
     // A full workspace scan can take seconds. For large scans, keep the app
     // responsive and cancelable by pumping non-socket events between documents.
     // Socket notifiers stay excluded so a new MCP request cannot re-enter the
@@ -78,12 +93,15 @@ ResourceAuditResult MainWindow::auditDocumentsWithProgress(const QStringList& do
                                                      QStringLiteral("取消"), 0,
                                                      documents.size(), this);
         progress->setWindowTitle(QStringLiteral("资源扫描"));
-        progress->setWindowModality(Qt::WindowModal);
+        // Non-modal so the agent panel's 停止 button stays usable; the scan only
+        // reads files, and nested scans are rejected by the guard above.
+        progress->setWindowModality(Qt::NonModal);
         progress->setMinimumDuration(300);
         progress->setAutoClose(false);
         progress->setAutoReset(false);
     }
     const ResourceAuditProgress onProgress = [&](int done, int total) {
+        if (resourceScanCancelRequested_) return false;
         if (!progress) return true;
         // Update and pump the event loop in small batches: every document would
         // add thousands of processEvents() calls on a 3000-document workspace.
@@ -100,8 +118,13 @@ ResourceAuditResult MainWindow::auditDocumentsWithProgress(const QStringList& do
         if (!result.canceled) progress->setValue(progress->maximum());
         progress->close();
     }
-    if (canceledOut) *canceledOut = result.canceled;
+    if (canceledOut)
+        *canceledOut = result.canceled || resourceScanCancelRequested_;
     return result;
+}
+
+void MainWindow::cancelAgentResourceScan() {
+    if (resourceScanActive_) resourceScanCancelRequested_ = true;
 }
 
 void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,

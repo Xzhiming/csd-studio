@@ -270,6 +270,8 @@ private:
                                 QPointF position);
     void refreshAfterStructuralChange(const std::vector<int>& selection);
     std::vector<int> activeInsertionParent() const;
+    // Cancels an in-flight resource scan. Called when the user stops the turn.
+    void cancelAgentResourceScan();
 
     csdstudio::core::WorkspacePaths paths_;
     std::shared_ptr<csdstudio::renderer::AssetCache> assetCache_;
@@ -286,6 +288,10 @@ private:
     // other panels, floatable into its own window, and part of the saved layout.
     QDockWidget* agentDock_ = nullptr;
     QPointer<agent::AgentSessionDialog> agentPanel_;
+    // Guards against nested scans (menu/publish/agent) and carries the stop
+    // request from the panel into the progress callback.
+    bool resourceScanActive_ = false;
+    bool resourceScanCancelRequested_ = false;
 
     // Actions
     QAction* actSave_ = nullptr;

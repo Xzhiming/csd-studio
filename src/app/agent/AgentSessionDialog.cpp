@@ -1519,6 +1519,7 @@ void AgentSessionDialog::restartAgent() {
 }
 
 void AgentSessionDialog::cancelAgent() {
+    emit cancelRequested();
     if (builtin_ && builtin_->isRunning()) {
         builtin_->cancel();
         updateUi();

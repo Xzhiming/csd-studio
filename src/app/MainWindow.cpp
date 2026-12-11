@@ -1067,9 +1067,11 @@ void MainWindow::ensureAgentDock() {
                                          : pathToQString(paths_.csdRoot()));
         };
         panel->setConversationPathResolver(resolveConversationPath);
+        // Stopping the turn also aborts an in-flight resource scan promptly.
+        connect(panel, &agent::AgentSessionDialog::cancelRequested, this,
+                &MainWindow::cancelAgentResourceScan);
         connect(panel, &agent::AgentSessionDialog::filePathActivated, this,
-                [this, resolveConversationPath](const QString& raw) {
-                    const QString trimmed = raw.trimmed();
+                [this, resolveConversationPath](const QString& raw) {                    const QString trimmed = raw.trimmed();
                     if (trimmed.isEmpty()) return;
                     const QString path = resolveConversationPath(trimmed);
                     if (path.isEmpty()) {

@@ -122,7 +122,9 @@ Agent 功能本身已经比较完整，当前真正值得先做的不是「补�
 - [x] 取消：进度对话框「取消」经 `ResourceAuditProgress` 返回 false，
   `ResourceAuditResult.canceled = true`，工具返回 `CANCELLED`。
 - [x] 线程安全：审计与 UI 同线程，缓存继续由互斥锁保护；不跨线程改 UI 状态。
-- [ ] 面板「停止」按钮直接取消进行中的扫描（目前通过进度对话框取消）。
+- [x] 取消入口有两个：进度对话框「取消」，以及 Agent 面板「停止」
+  （`AgentSessionDialog::cancelRequested` → `MainWindow::cancelAgentResourceScan`）。
+  扫描进行中重复触发会被 `resourceScanActive_` 拒绝，避免嵌套扫描。
 
 **验收**：冷扫描期间 UI 可交互、可取消；结果与同步扫描一致；测试覆盖取消与
 进度回调（`test_resource_audit`）。超时由 `dispatchTool` 的挂起保证；并发请求
@@ -304,4 +306,5 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   文件共享条目。38/38 测试通过。
 - 2026-12-11：完成 P0-2 冷扫描不阻塞 UI。实测 sohooccs 冷扫 1.6s / ww3 5.7s
   （parse 约 80%），改为大扫描时进度对话框 + 非 socket 事件泵，可取消；MCP 超时
-  改为引用计数挂起。未引入 worker（CPU-bound，且避免线程风险）。38/38 测试通过。
+  改为引用计数挂起。未引入 worker（CPU-bound，且避免线程风险）。取消支持进度对话框
+  与面板「停止」两条入口，重复扫描被拒绝。38/38 测试通过。

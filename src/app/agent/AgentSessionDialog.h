@@ -73,6 +73,9 @@ signals:
     // A project path clicked in the transcript (review or a live message). The
     // host opens it in the canvas (documents) or the image viewer.
     void filePathActivated(const QString& path);
+    // The user asked to stop the running turn; the host uses this to cancel an
+    // in-flight resource scan so it does not keep working after the turn ends.
+    void cancelRequested();
 
 protected:
     void showEvent(QShowEvent* event) override;
