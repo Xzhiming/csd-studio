@@ -1380,23 +1380,24 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
         return fail("INTERNAL", QStringLiteral("资源扫描缺少输出参数。"));
     }
 
-    QSet<QString> allowedSources;
+    QStringList documentPaths;
     for (const QString& docId : docIds) {
         EditorDocument* doc = agentBridge_ ? agentBridge_->document(docId) : nullptr;
         if (!doc) {
             return fail("NOT_FOUND", QStringLiteral("未知文档：%1").arg(docId));
         }
-        const QString path = QFileInfo(doc->filePath()).canonicalFilePath();
-        allowedSources.insert(path.isEmpty() ? QDir::cleanPath(doc->filePath()) : path);
+        documentPaths.append(doc->filePath());
     }
 
-    const QString csdRoot = pathToQString(paths_.csdRoot());
-    const QString rootCanonical = QFileInfo(csdRoot).canonicalFilePath();
-    QString dirPrefix;
+    const QString rootCanonical = QFileInfo(pathToQString(paths_.csdRoot())).canonicalFilePath();
+    if (rootCanonical.isEmpty()) {
+        return fail("UNSUPPORTED", QStringLiteral("当前工程没有 csdRoot。"));
+    }
+    const auto withTrailingSlash = [](const QString& path) {
+        return path.endsWith(QLatin1Char('/')) ? path : path + QLatin1Char('/');
+    };
+    QString scanRoot = rootCanonical;
     if (!dir.trimmed().isEmpty()) {
-        if (rootCanonical.isEmpty()) {
-            return fail("UNSUPPORTED", QStringLiteral("当前工程没有 csdRoot。"));
-        }
         const QString trimmedDir = dir.trimmed();
         const QString resolved =
             QDir::isAbsolutePath(trimmedDir)
@@ -1405,28 +1406,38 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
         const QString canonical = QFileInfo(resolved).canonicalFilePath();
         const QString target =
             canonical.isEmpty() ? QDir::cleanPath(resolved) : canonical;
-        const QString prefix = rootCanonical.endsWith(QLatin1Char('/'))
-                                   ? rootCanonical
-                                   : rootCanonical + QLatin1Char('/');
-        if (!target.startsWith(prefix)) {
+        if (target != rootCanonical && !target.startsWith(withTrailingSlash(rootCanonical))) {
             return fail("OUT_OF_SCOPE", QStringLiteral("dir 必须位于工程 csdRoot 内。"));
         }
-        dirPrefix = target;
+        const QFileInfo dirInfo(target);
+        if (!dirInfo.exists()) {
+            return fail("NOT_FOUND", QStringLiteral("dir 不存在：%1").arg(dir));
+        }
+        if (!dirInfo.isDir()) {
+            return fail("INVALID_ARGS", QStringLiteral("dir 必须是目录。"));
+        }
+        scanRoot = target;
     }
 
-    const ResourceAuditResult audit = auditWorkspaceResources(paths_);
+    if (docIds.isEmpty()) documentPaths = resourceDocumentsUnder(scanRoot);
+
+    // Check canonical paths before parsing, including file symlink targets.
+    const QString prefix = withTrailingSlash(scanRoot);
+    QSet<QString> seen;
+    QStringList scanDocuments;
+    for (const QString& path : documentPaths) {
+        const QFileInfo info(path);
+        if (!info.isFile() || !(path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) ||
+                               path.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive))) continue;
+        const QString canonical = info.canonicalFilePath();
+        if (!canonical.startsWith(prefix) || seen.contains(canonical)) continue;
+        seen.insert(canonical);
+        scanDocuments.append(info.absoluteFilePath());
+    }
+
+    const ResourceAuditResult audit = auditDocumentFiles(paths_, scanDocuments);
     QJsonArray issues;
-    int total = 0;
     for (const ResourceIssue& issue : audit.issues) {
-        const QString canonical = QFileInfo(issue.sourceFile).canonicalFilePath();
-        const QString source =
-            canonical.isEmpty() ? QDir::cleanPath(issue.sourceFile) : canonical;
-        if (!allowedSources.isEmpty() && !allowedSources.contains(source)) continue;
-        if (!dirPrefix.isEmpty() && source != dirPrefix &&
-            !source.startsWith(dirPrefix + QLatin1Char('/'))) {
-            continue;
-        }
-        ++total;
         if (issues.size() >= limit) continue;
 
         QJsonObject entry;
@@ -1443,7 +1454,7 @@ bool MainWindow::verifyAgentWorkspaceResources(const QStringList& docIds,
     out->issues = issues;
     out->scannedDocuments = audit.scannedDocuments;
     out->checkedReferences = audit.checkedReferences;
-    out->totalIssues = total;
+    out->totalIssues = audit.issues.size();
     return true;
 }
 

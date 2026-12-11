@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
@@ -20,7 +21,11 @@ constexpr int kMaxStderrBytes = 64 * 1024;
 QStringList executableCandidates() {
     QStringList candidates;
 
+#ifdef Q_OS_WIN
+    const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("claude.exe"));
+#else
     const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("claude"));
+#endif
     if (!fromPath.isEmpty()) candidates.append(fromPath);
 
     const QString home = QDir::homePath();
@@ -37,15 +42,41 @@ QStringList executableCandidates() {
     }
 
 #ifdef Q_OS_WIN
-    const QString appData =
-        qEnvironmentVariable("APPDATA") + QStringLiteral("/npm/claude.cmd");
-    candidates.append(appData);
-    const QString npmFromPath =
-        QStandardPaths::findExecutable(QStringLiteral("claude.cmd"));
-    if (!npmFromPath.isEmpty()) candidates.prepend(npmFromPath);
+    const QString npmFromPath = QStandardPaths::findExecutable(QStringLiteral("claude.cmd"));
+    if (!npmFromPath.isEmpty()) candidates.append(npmFromPath);
+    const QString appData = qEnvironmentVariable("APPDATA");
+    if (!appData.isEmpty()) candidates.append(QDir(appData).filePath(QStringLiteral("npm/claude.cmd")));
 #endif
 
     return candidates;
+}
+
+// npm/.cmd shims are batch wrappers around a Node entry point. Going through
+// cmd.exe would make cmd re-parse the prompt (`%` expansion, quotes, newlines),
+// so resolve the wrapped cli.js and let node receive the arguments directly.
+// Returns an empty string when the shim does not match the npm layout.
+QString resolveNpmShimScript(const QString& shimPath) {
+    QFile file(shimPath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
+    const QString content = QString::fromLocal8Bit(file.readAll());
+
+    static const QRegularExpression cliScriptPattern(
+        QStringLiteral("\"([^\"]*node_modules[\\\\/][^\"]*cli\\.js)\""));
+    QRegularExpressionMatchIterator matches = cliScriptPattern.globalMatch(content);
+    QString script;
+    while (matches.hasNext()) script = matches.next().captured(1);
+    if (script.isEmpty()) return {};
+
+    const QString shimDir = QFileInfo(shimPath).absolutePath();
+    // Batch expands `%~dp0` with a trailing separator and `%dp0%` without one.
+    script.replace(QStringLiteral("%~dp0"), QDir::toNativeSeparators(shimDir) + QLatin1Char('\\'),
+                   Qt::CaseInsensitive);
+    script.replace(QStringLiteral("%dp0%"), QDir::toNativeSeparators(shimDir),
+                   Qt::CaseInsensitive);
+    // Shim paths are always Windows-style; QFile accepts '/' on Windows too.
+    script.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    script = QDir::cleanPath(script);
+    return script;
 }
 
 } // namespace
@@ -285,6 +316,31 @@ QStringList AgentLauncher::argumentsFor(const QString& configPath,
     return arguments;
 }
 
+AgentLauncher::LaunchSpec AgentLauncher::launchSpec(const QString& program,
+                                                    const QStringList& arguments) {
+    LaunchSpec spec{program, arguments};
+    const QString suffix = QFileInfo(program).suffix().toLower();
+    if (suffix != QLatin1String("cmd") && suffix != QLatin1String("bat")) return spec;
+
+    // Preferred: bypass the batch shim entirely. This keeps the prompt out of
+    // cmd.exe's parser and avoids `%VAR%` expansion and quote/newline mangling.
+    const QString script = resolveNpmShimScript(program);
+    if (script.isEmpty() || !QFileInfo(script).isFile()) return {};
+
+    const QDir shimDir(QFileInfo(program).absolutePath());
+#ifdef Q_OS_WIN
+    const QFileInfo localNode(shimDir.filePath(QStringLiteral("node.exe")));
+#else
+    const QFileInfo localNode(shimDir.filePath(QStringLiteral("node")));
+#endif
+    spec.program = localNode.isFile() && localNode.isExecutable()
+                       ? localNode.absoluteFilePath()
+                       : QStandardPaths::findExecutable(QStringLiteral("node"));
+    if (spec.program.isEmpty()) return {};
+    spec.arguments.prepend(script);
+    return spec;
+}
+
 QString AgentLauncher::errorName(Error error) {
     switch (error) {
     case Error::NotInstalled:
@@ -329,9 +385,17 @@ bool AgentLauncher::start(const QString& configPath, const QString& prompt,
         return false;
     }
 
-    process_->setProgram(program);
-    process_->setArguments(
-        argumentsFor(configPath, prompt, model_, resumeSessionId_, shell_));
+    const LaunchSpec launch =
+        launchSpec(program, argumentsFor(configPath, prompt, model_, resumeSessionId_, shell_));
+    if (launch.program.isEmpty()) {
+        const QString message = QStringLiteral(
+            "无法解析 Claude Code 的批处理入口或找不到 Node.js。请检查 npm 安装，或使用原生 CLI。");
+        fail(Error::StartFailed, message);
+        if (errorOut) *errorOut = message;
+        return false;
+    }
+    process_->setProgram(launch.program);
+    process_->setArguments(launch.arguments);
     process_->setWorkingDirectory(workingDirectory_.isEmpty()
                                       ? QFileInfo(configPath).absolutePath()
                                       : workingDirectory_);

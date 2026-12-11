@@ -37,6 +37,17 @@ struct ResourceAuditResult {
 // atlas textures. Read-only: never modifies the workspace.
 ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths);
 
+// Scans only the given .csd/.csi files (absolute paths) with the same rules as
+// auditWorkspaceResources. Lets callers scope a scan to a directory or a set of
+// open documents instead of parsing the whole workspace first.
+ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
+                                        const QStringList& documentFiles);
+
+// .csd/.csi files below an absolute file or directory, recursively. CSD files
+// come first, then CSI files, each sorted case-insensitively (the same order as
+// auditWorkspaceResources).
+QStringList resourceDocumentsUnder(const QString& absolutePath);
+
 struct ResourceReference {
     QString sourceFile;
     QString nodeName;

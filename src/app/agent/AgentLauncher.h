@@ -56,6 +56,16 @@ public:
                                     ShellAccess shell = ShellAccess::None);
     static QString errorName(Error error);
 
+    // Program and argv handed to QProcess. npm installs a `.cmd`/`.bat` shim
+    // that Windows cannot CreateProcess directly: the shim's wrapped Node
+    // entry point is used without cmd.exe. An empty program means the shim or
+    // Node.js could not be resolved. Other programs pass through unchanged.
+    struct LaunchSpec {
+        QString program;
+        QStringList arguments;
+    };
+    static LaunchSpec launchSpec(const QString& program, const QStringList& arguments);
+
     // One entry of the CLI's own model picker (settings.json modelPicker.options).
     struct CliModelOption {
         QString label;

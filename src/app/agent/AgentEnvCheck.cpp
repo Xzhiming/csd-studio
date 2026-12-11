@@ -231,8 +231,17 @@ void AgentEnvCheck::startNextStep() {
 }
 
 void AgentEnvCheck::startVersionProbe(const QString& program) {
-    versionProcess_->setProgram(program);
-    versionProcess_->setArguments({QStringLiteral("--version")});
+    // Same launch mapping as a real turn: npm installs `claude.cmd` on Windows,
+    // which CreateProcess cannot start directly.
+    const AgentLauncher::LaunchSpec launch =
+        AgentLauncher::launchSpec(program, {QStringLiteral("--version")});
+    if (launch.program.isEmpty()) {
+        finishStep(Status::Fail, QStringLiteral(
+            "无法解析 Claude Code 的批处理入口或找不到 Node.js。请检查 npm 安装，或使用原生 CLI。"));
+        return;
+    }
+    versionProcess_->setProgram(launch.program);
+    versionProcess_->setArguments(launch.arguments);
     // The CLI is found through the launcher's PATH-augmented environment; give
     // the probe the same one so its shebang resolves node in a Finder-launched app.
     versionProcess_->setProcessEnvironment(AgentLauncher::childEnvironment(program));

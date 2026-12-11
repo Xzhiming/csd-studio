@@ -17,6 +17,7 @@
 
 class QFrame;
 class QLabel;
+class QTimer;
 class QToolButton;
 class QVBoxLayout;
 class QWidget;
@@ -107,8 +108,15 @@ private:
         QString text;
     };
 
-    void insertWidget(QWidget* widget, Qt::Alignment alignment = {});
+    // `forceScroll` pins the view even when the user has scrolled up (used for
+    // the user's own message); otherwise the view only follows while the user
+    // is already at the bottom.
+    void insertWidget(QWidget* widget, Qt::Alignment alignment = {},
+                      bool forceScroll = true);
     void scrollToBottom();
+    // Streamed deltas only accumulate text; Markdown is re-rendered at most once
+    // per timer tick, then the pending text is flushed for real.
+    void flushStreamRender();
     // Adds a gray one-line note under a tool card header (replay: the image
     // exists in the saved transcript but its bytes were never persisted).
     void appendImageNote(const QString& key, const QString& text);
@@ -133,6 +141,11 @@ private:
     QLabel* streamLabel_ = nullptr;
     int streamEntryIndex_ = -1;
     QString streamText_;
+    QTimer* streamRenderTimer_ = nullptr;
+    bool streamRenderPending_ = false;
+    // Only keep the view pinned to the bottom while the user is already there;
+    // scrolling up to read must not be undone by the next delta.
+    bool followStream_ = true;
     bool scrollPending_ = false;
     void finishToolGroup();
     void ensureTurnSection();

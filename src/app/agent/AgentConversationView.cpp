@@ -29,6 +29,11 @@ namespace csdstudio::app::agent {
 namespace {
 
 constexpr int kMaxSummaryChars = 240;
+// Streamed Markdown is expensive (full QTextDocument re-layout), so coalesce
+// deltas into ~20 renders per second.
+constexpr int kStreamRenderIntervalMs = 50;
+// A user this close to the bottom still counts as "following" the stream.
+constexpr int kFollowSlackPx = 24;
 // Raw markdown is kept on the bubble so "复制全文" copies what the model wrote,
 // not the rendered HTML (and not the truncated preview).
 constexpr char kMarkdownTextProperty[] = "markdownText";
@@ -562,11 +567,26 @@ AgentConversationView::AgentConversationView(QWidget* parent)
     // hidden (its stretch factor goes to zero when it is not visible).
     layout_->addStretch(0);
     setWidget(content_);
+
+    streamRenderTimer_ = new QTimer(this);
+    streamRenderTimer_->setSingleShot(true);
+    streamRenderTimer_->setInterval(kStreamRenderIntervalMs);
+    connect(streamRenderTimer_, &QTimer::timeout, this,
+            &AgentConversationView::flushStreamRender);
+
+    // Scrolling up leaves the bottom of the transcript; stop auto-scrolling
+    // until the user returns there. Value changes (not range changes) are the
+    // signal, so a bubble growing out of view does not count as leaving.
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+        auto* bar = verticalScrollBar();
+        followStream_ = value >= bar->maximum() - kFollowSlackPx;
+    });
 }
 
 void AgentConversationView::clearConversation() {
     // Drop the stream linkage before the widgets it points at are destroyed.
     finalizeStream();
+    followStream_ = true;
     finishToolGroup();
     turnGroups_.clear();
     while (QLayoutItem* item = layout_->takeAt(0)) {
@@ -612,6 +632,7 @@ void AgentConversationView::addUserMessage(const QString& text) {
     finishToolGroup();
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
+    followStream_ = true;
     insertWidget(makeBubble(content_, text.trimmed(), QStringLiteral("user"), this),
                  Qt::AlignRight);
     QJsonObject entry;
@@ -626,7 +647,7 @@ void AgentConversationView::addAssistantText(const QString& text) {
     if (text.trimmed().isEmpty()) return;
     finalizeStream();
     insertWidget(
-        makeBubble(content_, text.trimmed(), QStringLiteral("assistant"), this));
+        makeBubble(content_, text.trimmed(), QStringLiteral("assistant"), this), {}, false);
     ++assistantBubbles_;
     QJsonObject entry;
     entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
@@ -645,7 +666,7 @@ void AgentConversationView::appendAssistantDelta(const QString& delta) {
         streamBubble_ = makeBubble(content_, streamText_,
                                    QStringLiteral("assistant"), this,
                                    &streamLabel_);
-        insertWidget(streamBubble_);
+        insertWidget(streamBubble_, {}, false);
         ++assistantBubbles_;
         QJsonObject entry;
         entry.insert(QStringLiteral("kind"), QStringLiteral("assistant"));
@@ -655,16 +676,27 @@ void AgentConversationView::appendAssistantDelta(const QString& delta) {
         return;
     }
 
-    // Re-render the whole bubble each delta: partial Markdown (an unclosed
-    // fence, a half-typed list) still reads correctly, and the final
-    // finishAssistantText pass replaces it with the authoritative text.
-    setAssistantBubbleText(streamLabel_, streamText_);
     if (streamEntryIndex_ >= 0 && streamEntryIndex_ < entries_.size()) {
         QJsonObject entry = entries_.at(streamEntryIndex_).toObject();
         entry.insert(QStringLiteral("text"), streamText_);
         entries_.replace(streamEntryIndex_, entry);
     }
-    scrollToBottom();
+    // Render on a timer instead of per delta: a full Markdown re-layout per
+    // token makes the panel quadratic in message length. The final
+    // finishAssistantText pass still replaces it with the authoritative text.
+    streamRenderPending_ = true;
+    if (streamRenderTimer_ && !streamRenderTimer_->isActive()) {
+        streamRenderTimer_->start();
+    }
+}
+
+void AgentConversationView::flushStreamRender() {
+    if (streamRenderTimer_) streamRenderTimer_->stop();
+    if (!streamRenderPending_) return;
+    streamRenderPending_ = false;
+    if (!streamLabel_) return;
+    setAssistantBubbleText(streamLabel_, streamText_);
+    if (followStream_) scrollToBottom();
 }
 
 void AgentConversationView::finishAssistantText(const QString& text) {
@@ -677,6 +709,9 @@ void AgentConversationView::finishAssistantText(const QString& text) {
         return;
     }
 
+    // Make sure the last pending deltas are on screen before the authoritative
+    // text replaces them.
+    flushStreamRender();
     // The aggregated assistant message is authoritative; replace whatever the
     // deltas accumulated (normally identical, minus whitespace differences).
     const QString shown = finalText.isEmpty() ? streamText_ : finalText;
@@ -697,7 +732,7 @@ void AgentConversationView::finishAssistantText(const QString& text) {
                             this, shown);
     }
     finalizeStream();
-    scrollToBottom();
+    if (followStream_) scrollToBottom();
 }
 
 void AgentConversationView::addSystemLine(const QString& text) {
@@ -709,7 +744,7 @@ void AgentConversationView::addSystemLine(const QString& text) {
     label->setStyleSheet(
         QStringLiteral("QLabel { color: #8b919d; font-size: 11px; "
                        "padding: 1px 4px; }"));
-    insertWidget(label);
+    insertWidget(label, {}, false);
     QJsonObject entry;
     entry.insert(QStringLiteral("kind"), QStringLiteral("system"));
     entry.insert(QStringLiteral("text"), text);
@@ -763,8 +798,8 @@ void AgentConversationView::ensureTurnSection() {
                              (open ? QStringLiteral("▾ ") : QStringLiteral("▸ ")) +
                              sectionToggle->property("turnLabel").toString());
                      });
-    insertWidget(header);
-    insertWidget(body);
+    insertWidget(header, {}, false);
+    insertWidget(body, {}, false);
 }
 
 void AgentConversationView::closeTurnSection() {
@@ -1065,7 +1100,7 @@ void AgentConversationView::finishToolCall(const QString& callId, bool ok,
         if (!images.isEmpty()) entry.insert(QStringLiteral("hasImage"), true);
         entries_.replace(indexIt.value(), entry);
     }
-    scrollToBottom();
+    if (followStream_) scrollToBottom();
 }
 
 int AgentConversationView::failRunningToolCalls(const QString& reason) {
@@ -1157,6 +1192,11 @@ int AgentConversationView::replayEntries(const QJsonArray& entries,
 }
 
 void AgentConversationView::finalizeStream() {
+    // The throttle may still owe a render; show those deltas before dropping
+    // the linkage, or the bubble keeps text from an earlier tick.
+    flushStreamRender();
+    if (streamRenderTimer_) streamRenderTimer_->stop();
+    streamRenderPending_ = false;
     streamLabel_ = nullptr;
     streamBubble_ = nullptr;
     streamEntryIndex_ = -1;
@@ -1176,12 +1216,13 @@ void AgentConversationView::appendImageNote(const QString& key,
     it.value().layout->insertWidget(1, note);
 }
 
-void AgentConversationView::insertWidget(QWidget* widget, Qt::Alignment alignment) {
+void AgentConversationView::insertWidget(QWidget* widget, Qt::Alignment alignment,
+                                         bool forceScroll) {
     // The first real item replaces the empty state; later items simply stack.
     if (emptyState_) emptyState_->hide();
     // Keep the trailing stretch last so new items stack from the top.
     layout_->insertWidget(layout_->count() - 1, widget, alignment);
-    scrollToBottom();
+    if (forceScroll || followStream_) scrollToBottom();
 }
 
 void AgentConversationView::scrollToBottom() {
@@ -1192,7 +1233,7 @@ void AgentConversationView::scrollToBottom() {
     scrollPending_ = true;
     QTimer::singleShot(0, this, [this]() {
         scrollPending_ = false;
-        if (!verticalScrollBar()) return;
+        if (!followStream_ || !verticalScrollBar()) return;
         verticalScrollBar()->setValue(verticalScrollBar()->maximum());
     });
 }

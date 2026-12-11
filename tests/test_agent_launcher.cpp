@@ -579,9 +579,72 @@ void testCancelLifecycle(const QString& dir) {
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
+
+    // Native executables pass through; unrecognized batch shims never invoke a shell.
+    {
+        const QStringList args{QStringLiteral("-p"), QStringLiteral("你好")};
+        const AgentLauncher::LaunchSpec plain =
+            AgentLauncher::launchSpec(QStringLiteral("/usr/bin/claude"), args);
+        assert(plain.program == QStringLiteral("/usr/bin/claude"));
+        assert(plain.arguments == args);
+        QTemporaryDir missingDir;
+        assert(missingDir.isValid());
+        const QStringList shims = {missingDir.filePath(QStringLiteral("claude.cmd")),
+                                   missingDir.filePath(QStringLiteral("claude.BAT"))};
+        for (const QString& shim : shims) {
+            assert(AgentLauncher::launchSpec(shim, args).program.isEmpty());
+        }
+#ifdef Q_OS_WIN
+        const AgentLauncher::LaunchSpec exe =
+            AgentLauncher::launchSpec(QStringLiteral("C:/tools/claude.exe"), args);
+        assert(exe.program == QStringLiteral("C:/tools/claude.exe"));
+        assert(exe.arguments == args);
+#endif
+    }
+
+    // A real npm shim is resolved to its Node entry point: the prompt then
+    // reaches node directly and never passes through cmd.exe's parser.
+    {
+        QTemporaryDir shimDir;
+        assert(shimDir.isValid());
+        const QString cli = shimDir.filePath(
+            QStringLiteral("node_modules/@anthropic-ai/claude-code/cli.js"));
+        assert(QDir().mkpath(QFileInfo(cli).absolutePath()));
+        QFile cliFile(cli);
+        assert(cliFile.open(QIODevice::WriteOnly));
+        cliFile.write("// fake cli\n");
+        cliFile.close();
+
+        const QString shim = shimDir.filePath(QStringLiteral("claude.cmd"));
+        QFile shimFile(shim);
+        assert(shimFile.open(QIODevice::WriteOnly));
+        shimFile.write(
+            "@echo off\r\n"
+            "\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n");
+        shimFile.close();
+
+#ifdef Q_OS_WIN
+        const QString node = shimDir.filePath(QStringLiteral("node.exe"));
+#else
+        const QString node = shimDir.filePath(QStringLiteral("node"));
+#endif
+        const bool copied = QFile::copy(QCoreApplication::applicationFilePath(), node);
+        if (!copied) return 1;
+
+        const QString prompt = QStringLiteral("100% done: \"quoted\"\n第二行");
+        const AgentLauncher::LaunchSpec spec =
+            AgentLauncher::launchSpec(shim, {QStringLiteral("-p"), prompt});
+        assert(QFileInfo(spec.program).canonicalFilePath() == QFileInfo(node).canonicalFilePath());
+        assert(spec.arguments.size() == 3);
+        assert(QFileInfo(spec.arguments.first()).canonicalFilePath() ==
+               QFileInfo(cli).canonicalFilePath());
+        assert(spec.arguments.last() == prompt);
+    }
+
 #ifdef Q_OS_WIN
     Q_UNUSED(app)
-    std::cout << "test_agent_launcher skipped on Windows (fake CLI requires /bin/sh)\n";
+    std::cout << "test_agent_launcher: launch spec checked; process tests skipped on "
+                 "Windows (fake CLI requires /bin/sh)\n";
     return 0;
 #else
     QTemporaryDir dir;

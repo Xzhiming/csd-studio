@@ -1,3 +1,4 @@
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -138,6 +139,32 @@ int main() {
     CHECK(countKind(audit, ResourceIssueKind::MissingTexture) == 1);
     CHECK(audit.issues.size() == 7);
 
+    // Scoped scans only read the requested documents.
+    const ResourceAuditResult badOnly = auditDocumentFiles(paths, {badCsd});
+    CHECK(badOnly.scannedDocuments == 1);
+    CHECK(badOnly.checkedReferences == 5);
+    CHECK(badOnly.issues.size() == 5);
+    CHECK(countKind(badOnly, ResourceIssueKind::MissingFile) == 1);
+    CHECK(countKind(badOnly, ResourceIssueKind::MissingSubCsd) == 1);
+    CHECK(countKind(badOnly, ResourceIssueKind::MissingPlist) == 1);
+    CHECK(countKind(badOnly, ResourceIssueKind::MissingFrame) == 1);
+    CHECK(countKind(badOnly, ResourceIssueKind::MissingTexture) == 1);
+
+    const ResourceAuditResult csiOnly = auditDocumentFiles(paths, {csi});
+    CHECK(csiOnly.scannedDocuments == 1);
+    CHECK(csiOnly.checkedReferences == 2);
+    CHECK(csiOnly.issues.size() == 1);
+    CHECK(countKind(csiOnly, ResourceIssueKind::MissingFile) == 1);
+
+    // Directory scoping enumerates CSD files first, then CSI files.
+    const QStringList rootDocuments = resourceDocumentsUnder(csdRoot);
+    CHECK(rootDocuments.size() == 4);
+    CHECK(rootDocuments.at(0) == QFileInfo(badCsd).absoluteFilePath());
+    CHECK(rootDocuments.at(1) == QFileInfo(goodCsd).absoluteFilePath());
+    CHECK(rootDocuments.at(2) == QFileInfo(noPlistCsd).absoluteFilePath());
+    CHECK(rootDocuments.at(3) == QFileInfo(csi).absoluteFilePath());
+    CHECK(resourceDocumentsUnder(csdRoot + QStringLiteral("/img")).isEmpty());
+
     // The workspace has no clean file with a reference to bad.csd.
     CHECK(findReferencesTo(paths, badCsd).isEmpty());
 
@@ -213,6 +240,40 @@ int main() {
     CHECK(fontCopy.copied == 2); // .fnt + page
     CHECK(QFileInfo::exists(fontOut + QStringLiteral("/fonts/f.fnt")));
     CHECK(QFileInfo::exists(fontOut + QStringLiteral("/fonts/f.png")));
+
+    // Parsed documents are cached: an unchanged file reuses the cached refs, and
+    // an edit with the *same size* is still re-read because mtime changed.
+    const QString cachedCsd = csdRoot + QStringLiteral("/cached.csd");
+    CHECK(writeFile(cachedCsd, QByteArray(
+        "<Root>\n"
+        "  <AbstractNodeData Name=\"a\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"Normal\" Path=\"img/missing-cache.png\" />\n"
+        "  </AbstractNodeData>\n"
+        "</Root>\n")));
+    const qint64 cachedSize = QFileInfo(cachedCsd).size();
+    const ResourceAuditResult firstCached = auditDocumentFiles(paths, {cachedCsd});
+    CHECK(firstCached.checkedReferences == 1);
+    CHECK(firstCached.issues.size() == 1);
+    const ResourceAuditResult secondCached = auditDocumentFiles(paths, {cachedCsd});
+    CHECK(secondCached.checkedReferences == 1);
+    CHECK(secondCached.issues.size() == 1);
+
+    CHECK(writeFile(cachedCsd, QByteArray(
+        "<Root>\n"
+        "  <AbstractNodeData Name=\"b\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"Normal\" Path=\"img/missing-other.png\" />\n"
+        "  </AbstractNodeData>\n"
+        "</Root>\n")));
+    CHECK(QFileInfo(cachedCsd).size() == cachedSize);
+    QFile cachedFile(cachedCsd);
+    CHECK(cachedFile.open(QIODevice::ReadWrite));
+    CHECK(cachedFile.setFileTime(QDateTime::currentDateTime().addSecs(120),
+                                 QFileDevice::FileModificationTime));
+    cachedFile.close();
+    const ResourceAuditResult editedCached = auditDocumentFiles(paths, {cachedCsd});
+    CHECK(editedCached.checkedReferences == 1);
+    CHECK(editedCached.issues.size() == 1);
+    CHECK(editedCached.issues.first().nodeName == QStringLiteral("b"));
 
     std::printf("test_resource_audit passed\n");
     return 0;

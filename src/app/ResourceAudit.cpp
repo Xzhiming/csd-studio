@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QRegularExpression>
 #include <QSet>
 #include <QXmlStreamReader>
@@ -49,9 +51,12 @@ bool isResourceTag(const QString& tag) {
            tag == QLatin1String("BallPressedData") || tag == QLatin1String("BallDisabledData");
 }
 
-void forEachReference(const QString& filePath, const std::function<void(const ReferenceHit&)>& fn) {
+QVector<ReferenceHit> parseDocumentReferences(const QString& filePath, bool* opened) {
+    if (opened) *opened = false;
+    QVector<ReferenceHit> refs;
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return refs;
+    if (opened) *opened = true;
 
     const bool isCsi = filePath.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive);
     QXmlStreamReader xml(&file);
@@ -73,7 +78,7 @@ void forEachReference(const QString& filePath, const std::function<void(const Re
             if (isCsi) {
                 if (tag == QLatin1String("FilePathData")) {
                     const QString path = xml.attributes().value(QLatin1String("Path")).toString();
-                    if (!path.isEmpty()) fn({path, QString(), QString()});
+                    if (!path.isEmpty()) refs.push_back({path, QString(), QString()});
                 }
             } else if (isResourceTag(tag) &&
                        xml.attributes().hasAttribute(QLatin1String("Path"))) {
@@ -86,23 +91,74 @@ void forEachReference(const QString& filePath, const std::function<void(const Re
                 hit.nodeName = currentNode;
                 hit.markedSubImage = xml.attributes().value(QLatin1String("Type")) ==
                                      QLatin1String("MarkedSubImage");
-                if (!hit.path.isEmpty()) fn(hit);
+                if (!hit.path.isEmpty()) refs.push_back(hit);
             }
         } else if (xml.isEndElement()) {
             if (!nodeStack.isEmpty()) nodeStack.pop_back();
             currentNode = nodeStack.isEmpty() ? QString() : nodeStack.last();
         }
     }
+    return refs;
 }
 
-QStringList workspaceDocuments(const core::WorkspacePaths& paths, const QString& suffix) {
-    QStringList result;
-    if (paths.csdRoot().empty()) return result;
-    QDirIterator it(pathToQString(paths.csdRoot()), {suffix}, QDir::Files,
-                    QDirIterator::Subdirectories);
-    while (it.hasNext()) result.append(it.next());
-    result.sort(Qt::CaseInsensitive);
-    return result;
+// Parsed documents and atlas plists are reused across audits, reference
+// searches and asset collection. Keying on (absolute path, mtime, size) means
+// an edited, added or deleted file is re-read exactly once.
+struct DocumentRefCacheEntry {
+    qint64 mtimeMs = 0;
+    qint64 size = 0;
+    QVector<ReferenceHit> refs;
+};
+
+// A workspace has a few thousand documents; these caps only guard against a
+// session that opens many projects, where stale entries would otherwise grow
+// without bound. Evict individual entries rather than flushing the whole cache.
+constexpr int kMaxCachedDocuments = 8192;
+constexpr int kMaxCachedPlistEntries = 4096;
+
+QMutex& resourceCacheMutex() {
+    static QMutex mutex;
+    return mutex;
+}
+
+QHash<QString, DocumentRefCacheEntry>& documentRefCache() {
+    static QHash<QString, DocumentRefCacheEntry> cache;
+    return cache;
+}
+
+void forEachReference(const QString& filePath, const std::function<void(const ReferenceHit&)>& fn) {
+    const QFileInfo info(filePath);
+    if (!info.exists() || !info.isFile()) return;
+    const QString key = info.absoluteFilePath();
+    const qint64 mtimeMs = info.lastModified().toMSecsSinceEpoch();
+    const qint64 size = info.size();
+
+    QVector<ReferenceHit> refs;
+    bool cached = false;
+    {
+        const QMutexLocker locker(&resourceCacheMutex());
+        const auto it = documentRefCache().constFind(key);
+        if (it != documentRefCache().constEnd() && it->mtimeMs == mtimeMs &&
+            it->size == size) {
+            // Copy out so the parse callback runs without holding the lock.
+            refs = it->refs;
+            cached = true;
+        }
+    }
+    if (!cached) {
+        bool opened = false;
+        refs = parseDocumentReferences(filePath, &opened);
+        // A locked/unreadable file may become readable later; do not cache the
+        // empty result as if the document had no references.
+        if (!opened) return;
+        const QMutexLocker locker(&resourceCacheMutex());
+        auto& cache = documentRefCache();
+        // Evict one entry at a time: clearing wholesale would make a workspace
+        // just above the cap reparse everything on every audit.
+        while (cache.size() >= kMaxCachedDocuments) cache.erase(cache.begin());
+        cache.insert(key, {mtimeMs, size, refs});
+    }
+    for (const ReferenceHit& hit : refs) fn(hit);
 }
 
 struct PlistKeyInfo {
@@ -111,10 +167,12 @@ struct PlistKeyInfo {
     QString textureFileName;
 };
 
-PlistKeyInfo parsePlistKeys(const QString& absolutePath) {
+PlistKeyInfo parsePlistKeys(const QString& absolutePath, bool* opened = nullptr) {
+    if (opened) *opened = false;
     PlistKeyInfo info;
     QFile file(absolutePath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return info;
+    if (opened) *opened = true;
 
     QXmlStreamReader xml(&file);
     QString topSection;
@@ -152,6 +210,42 @@ PlistKeyInfo parsePlistKeys(const QString& absolutePath) {
     return info;
 }
 
+struct PlistKeyCacheEntry {
+    qint64 mtimeMs = 0;
+    qint64 size = 0;
+    PlistKeyInfo info;
+};
+
+QHash<QString, PlistKeyCacheEntry>& plistKeyCache() {
+    static QHash<QString, PlistKeyCacheEntry> cache;
+    return cache;
+}
+
+PlistKeyInfo cachedPlistKeys(const QString& absolutePath) {
+    const QFileInfo fileInfo(absolutePath);
+    if (!fileInfo.exists() || !fileInfo.isFile()) return {};
+    const QString key = fileInfo.absoluteFilePath();
+    const qint64 mtimeMs = fileInfo.lastModified().toMSecsSinceEpoch();
+    const qint64 size = fileInfo.size();
+
+    {
+        const QMutexLocker locker(&resourceCacheMutex());
+        const auto it = plistKeyCache().constFind(key);
+        if (it != plistKeyCache().constEnd() && it->mtimeMs == mtimeMs &&
+            it->size == size) {
+            return it->info;
+        }
+    }
+    bool opened = false;
+    const PlistKeyInfo info = parsePlistKeys(key, &opened);
+    if (!opened) return {};
+    const QMutexLocker locker(&resourceCacheMutex());
+    auto& cache = plistKeyCache();
+    while (cache.size() >= kMaxCachedPlistEntries) cache.erase(cache.begin());
+    cache.insert(key, {mtimeMs, size, info});
+    return info;
+}
+
 QString canonicalOrClean(const QString& path) {
     const QString canonical = QFileInfo(path).canonicalFilePath();
     return canonical.isEmpty() ? QDir::cleanPath(path) : canonical;
@@ -170,11 +264,47 @@ QString resourceIssueKindLabel(ResourceIssueKind kind) {
     return QStringLiteral("资源问题");
 }
 
-ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths) {
+QStringList resourceDocumentsUnder(const QString& absolutePath) {
+    QStringList result;
+    const QFileInfo info(absolutePath);
+    if (!info.exists()) return result;
+
+    if (info.isFile()) {
+        const QString suffix = info.suffix().toLower();
+        if (suffix == QLatin1String("csd") || suffix == QLatin1String("csi")) {
+            result.append(info.absoluteFilePath());
+        }
+        return result;
+    }
+    if (!info.isDir()) return result;
+
+    // One walk, then bucket: CSD files first, then CSI files, each sorted
+    // case-insensitively. This matches the order callers have always seen.
+    QStringList csdFiles;
+    QStringList csiFiles;
+    QDirIterator it(absolutePath, {QStringLiteral("*.csd"), QStringLiteral("*.csi")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
+            csdFiles.append(path);
+        } else {
+            csiFiles.append(path);
+        }
+    }
+    csdFiles.sort(Qt::CaseInsensitive);
+    csiFiles.sort(Qt::CaseInsensitive);
+
+    result = csdFiles;
+    result += csiFiles;
+    return result;
+}
+
+ResourceAuditResult auditDocumentFiles(const core::WorkspacePaths& paths,
+                                       const QStringList& documentFiles) {
     ResourceAuditResult result;
     if (paths.csdRoot().empty()) return result;
 
-    QHash<QString, PlistKeyInfo> plistCache;
     QSet<QString> reportedTextures;
     QSet<QString> issueKeys;
 
@@ -197,8 +327,23 @@ ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths) {
         result.issues.push_back(issue);
     };
 
-    for (const QString& doc : workspaceDocuments(paths, QStringLiteral("*.csd"))) {
+    for (const QString& doc : documentFiles) {
+        if (doc.trimmed().isEmpty()) continue;
         ++result.scannedDocuments;
+
+        const bool csi = doc.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive);
+        if (csi) {
+            forEachReference(doc, [&](const ReferenceHit& hit) {
+                ++result.checkedReferences;
+                if (hit.path.isEmpty()) return;
+                if (paths.resolveAsset(hit.path.toStdString()).empty()) {
+                    addIssue(ResourceIssueKind::MissingFile, doc, QString(), hit.path, QString(),
+                             QStringLiteral("图集源图不存在：%1").arg(hit.path));
+                }
+            });
+            continue;
+        }
+
         forEachReference(doc, [&](const ReferenceHit& hit) {
             ++result.checkedReferences;
             if (hit.path.isEmpty()) return;
@@ -224,11 +369,7 @@ ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths) {
             }
 
             const QString plistAbs = pathToQString(plistResolved);
-            auto cacheIt = plistCache.find(plistAbs);
-            if (cacheIt == plistCache.end()) {
-                cacheIt = plistCache.insert(plistAbs, parsePlistKeys(plistAbs));
-            }
-            const PlistKeyInfo& plistInfo = cacheIt.value();
+            const PlistKeyInfo plistInfo = cachedPlistKeys(plistAbs);
             if (!plistInfo.ok) {
                 addIssue(ResourceIssueKind::MissingPlist, doc, hit.nodeName, hit.path, hit.plist,
                          QStringLiteral("图集 plist 无法解析：%1").arg(hit.plist));
@@ -260,19 +401,12 @@ ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths) {
         });
     }
 
-    for (const QString& doc : workspaceDocuments(paths, QStringLiteral("*.csi"))) {
-        ++result.scannedDocuments;
-        forEachReference(doc, [&](const ReferenceHit& hit) {
-            ++result.checkedReferences;
-            if (hit.path.isEmpty()) return;
-            if (paths.resolveAsset(hit.path.toStdString()).empty()) {
-                addIssue(ResourceIssueKind::MissingFile, doc, QString(), hit.path, QString(),
-                         QStringLiteral("图集源图不存在：%1").arg(hit.path));
-            }
-        });
-    }
-
     return result;
+}
+
+ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths) {
+    if (paths.csdRoot().empty()) return {};
+    return auditDocumentFiles(paths, resourceDocumentsUnder(pathToQString(paths.csdRoot())));
 }
 
 QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
@@ -294,8 +428,8 @@ QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
                            : canonical == targetCanonical;
     };
 
-    QStringList docs = workspaceDocuments(paths, QStringLiteral("*.csd"));
-    docs += workspaceDocuments(paths, QStringLiteral("*.csi"));
+    const QStringList docs =
+        resourceDocumentsUnder(pathToQString(paths.csdRoot()));
     for (const QString& doc : docs) {
         if (canonicalOrClean(doc) == targetCanonical) continue;
         QSet<QString> seen;
@@ -349,7 +483,7 @@ QStringList collectAssetsForDocuments(const core::WorkspacePaths& paths,
                 const auto plistResolved = paths.resolveAsset(hit.plist.toStdString());
                 if (plistResolved.empty()) return;
                 const QString plistAbs = pathToQString(plistResolved);
-                const PlistKeyInfo info = parsePlistKeys(plistAbs);
+                const PlistKeyInfo info = cachedPlistKeys(plistAbs);
                 QString textureName = info.textureFileName;
                 if (textureName.isEmpty()) {
                     textureName = QFileInfo(plistAbs).completeBaseName() + QStringLiteral(".png");
@@ -373,9 +507,8 @@ QStringList collectAssetsForDocuments(const core::WorkspacePaths& paths,
 
 QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
     if (paths.csdRoot().empty()) return {};
-    QStringList documents = workspaceDocuments(paths, QStringLiteral("*.csd"));
-    documents += workspaceDocuments(paths, QStringLiteral("*.csi"));
-    return collectAssetsForDocuments(paths, documents);
+    return collectAssetsForDocuments(
+        paths, resourceDocumentsUnder(pathToQString(paths.csdRoot())));
 }
 
 QStringList collectDocumentAssets(const core::WorkspacePaths& paths,
@@ -409,7 +542,8 @@ QStringList collectAtlasPlistsForDocuments(const QStringList& documents) {
 
 QStringList collectReferencedAtlasPlists(const core::WorkspacePaths& paths) {
     if (paths.csdRoot().empty()) return {};
-    return collectAtlasPlistsForDocuments(workspaceDocuments(paths, QStringLiteral("*.csd")));
+    return collectAtlasPlistsForDocuments(
+        resourceDocumentsUnder(pathToQString(paths.csdRoot())));
 }
 
 QStringList collectDocumentAtlasPlists(const core::WorkspacePaths& paths,

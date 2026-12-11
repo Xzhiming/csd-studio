@@ -1321,8 +1321,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
         properties.insert(
             QStringLiteral("dir"),
             stringProp(QStringLiteral("Optional csdRoot-relative directory; only "
-                                      "issues whose source file is under it are "
-                                      "returned.")));
+                                      "documents under it are scanned.")));
         properties.insert(QStringLiteral("limit"),
                           integerProp(1, 2000, 200,
                                       QStringLiteral("Maximum issues to return.")));
@@ -1330,8 +1329,9 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
             makeMeta(
                 QStringLiteral("verify_workspace_resources"),
                 QStringLiteral("扫描资源引用"),
-                QStringLiteral("Scan the workspace for missing files, plists, frames "
-                               "and atlas textures. Read-only."),
+                QStringLiteral("Scan documents for missing files, plists, frames "
+                               "and atlas textures; pass docIds or dir to scope, or "
+                               "omit both for the whole workspace. Read-only."),
                 {ToolEffect::ProjectRead}, QStringLiteral("resource"),
                 objectSchema(properties, QStringList())),
             [&bridge](const QJsonObject& arguments, const ToolContext& context) {
