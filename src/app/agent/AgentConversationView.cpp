@@ -24,6 +24,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace csdstudio::app::agent {
 
 namespace {
@@ -94,14 +96,51 @@ bool insideMarkdownLink(const QString& line, int start, int end) {
     return false;
 }
 
+// A path with spaces or parentheses needs an angle-bracket destination; a
+// plain path keeps the simpler form, which every Markdown dialect accepts.
+QString markdownLinkFor(const QString& path) {
+    const bool needsBrackets =
+        path.contains(QLatin1Char(' ')) || path.contains(QLatin1Char('(')) ||
+        path.contains(QLatin1Char(')'));
+    const QString target = needsBrackets
+                               ? QLatin1Char('<') + path + QLatin1Char('>')
+                               : path;
+    return QStringLiteral("[%1](%2)").arg(path, target);
+}
+
 // Wraps project paths in Markdown links before the document is built, so a path
 // the model mentions (ui/Main.csd, images/bg.png) is clickable in the transcript.
 // Fenced code and existing links are left alone.
+//
+// Paths are commonly written inside inline code (`ui/Main.csd`), and a plain
+// regex pass would insert its brackets *inside* the code span, where Markdown
+// shows them literally. Whole-span paths therefore replace the span (backticks
+// included) with a link; a bare path in prose still gets wrapped in place.
 QString linkifyPaths(const QString& markdown) {
     // Relative ("ui/Main.csd"), bare ("Main.csd") and absolute
-    // ("/Volumes/…/Main.csd") paths all qualify.
-    static const QRegularExpression pattern(QStringLiteral(
-        R"((?<![\w/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:csd|csi|csb|png|jpe?g|webp|bmp|gif|plist))(?!['\w/.\-]))"));
+    // ("/Volumes/…/Main.csd") paths all qualify. Unicode properties let CJK
+    // project paths link too, but a path must start after a delimiter: with no
+    // space, "改一下界面/…" cannot be told apart from a path whose first
+    // directory is Chinese prose, and the match would swallow the prose.
+    static const QRegularExpression pattern(
+        QStringLiteral(
+            R"((?<![\p{L}\p{N}_/.\-])((?:/|[A-Za-z]:/)?(?:[\w.\-]+/)*[\w.\-]+\.(?:csd|csi|csb|png|jpe?g|webp|bmp|gif|plist))(?![A-Za-z0-9_'/.\-]))"),
+        QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression codeSpanPath(
+        QStringLiteral(
+            R"(^(?:/|[A-Za-z]:/)?(?:[\w.\- ]+/)*[\w.\- ]+\.(?:csd|csi|csb|png|jpe?g|webp|bmp|gif|plist)$)"),
+        QRegularExpression::UseUnicodePropertiesOption);
+
+    struct Span {
+        int open = 0;
+        int close = 0;
+    };
+    struct Edit {
+        int start = 0;
+        int end = 0;
+        QString text;
+    };
+
     QStringList lines = markdown.split(QLatin1Char('\n'));
     bool inFence = false;
     for (QString& line : lines) {
@@ -110,22 +149,50 @@ QString linkifyPaths(const QString& markdown) {
             continue;
         }
         if (inFence) continue;
-        QString out;
-        int last = 0;
+
+        QVector<Span> spans;
+        for (int from = 0;;) {
+            const int open = line.indexOf(QLatin1Char('`'), from);
+            if (open < 0) break;
+            const int close = line.indexOf(QLatin1Char('`'), open + 1);
+            if (close < 0) break;
+            spans.append({open, close});
+            from = close + 1;
+        }
+        const auto inCodeSpan = [&spans](int start, int end) {
+            for (const Span& span : spans) {
+                if (start > span.open && end <= span.close) return true;
+            }
+            return false;
+        };
+
+        QVector<Edit> edits;
+        for (const Span& span : spans) {
+            const QString path =
+                line.mid(span.open + 1, span.close - span.open - 1).trimmed();
+            if (!codeSpanPath.match(path).hasMatch()) continue;
+            // A code span that is already the text of a link stays as it is.
+            if (insideMarkdownLink(line, span.open, span.close)) continue;
+            edits.append({span.open, span.close + 1,
+                          markdownLinkFor(path)});
+        }
         auto matches = pattern.globalMatch(line);
         while (matches.hasNext()) {
             const QRegularExpressionMatch match = matches.next();
             const int start = match.capturedStart(1);
             const int end = match.capturedEnd(1);
             if (insideMarkdownLink(line, start, end)) continue;
+            if (inCodeSpan(start, end)) continue;
             const QString path = match.captured(1);
-            out += line.mid(last, start - last);
-            out += QStringLiteral("[%1](%1)").arg(path);
-            last = end;
+            edits.append({start, end, markdownLinkFor(path)});
         }
-        if (last > 0) {
-            out += line.mid(last);
-            line = out;
+        if (edits.isEmpty()) continue;
+
+        std::sort(edits.begin(), edits.end(),
+                  [](const Edit& a, const Edit& b) { return a.start < b.start; });
+        for (int i = edits.size() - 1; i >= 0; --i) {
+            line.replace(edits.at(i).start, edits.at(i).end - edits.at(i).start,
+                         edits.at(i).text);
         }
     }
     return lines.join(QLatin1Char('\n'));

@@ -316,6 +316,54 @@ int main(int argc, char* argv[]) {
     check(pathLabel &&
               pathLabel->text().contains(QStringLiteral("href=\"ui/Main.csd\"")),
           "project paths in a reply become clickable links");
+
+    // Paths the model writes as inline code used to gain brackets *inside* the
+    // code span, which Markdown then showed literally. The span itself becomes
+    // the link, so the click target survives.
+    view.clearConversation();
+    const QString codePath =
+        QStringLiteral("打开 `cocosstudio/ui/LoadingScene.csd` 看看");
+    view.addAssistantText(codePath);
+    QLabel* codePathLabel = visibleAssistantLabel(codePath);
+    check(codePathLabel &&
+              codePathLabel->text().contains(
+                  QStringLiteral("href=\"cocosstudio/ui/LoadingScene.csd\"")),
+          "a path in inline code becomes a clickable link");
+    check(codePathLabel && !codePathLabel->text().contains(QStringLiteral("`")),
+          "the path's code span is replaced, not wrapped inside backticks");
+
+    // CJK project paths link too. The path must start after a delimiter: with
+    // no space, Chinese prose and the first path segment are indistinguishable,
+    // so "改一下界面/…" would otherwise swallow the prose into the link.
+    view.clearConversation();
+    const QString cjkPath = QStringLiteral("改一下 界面/主界面.csd");
+    view.addAssistantText(cjkPath);
+    QLabel* cjkLabel = visibleAssistantLabel(cjkPath);
+    check(cjkLabel &&
+              cjkLabel->text().contains(QStringLiteral("href=\"界面/主界面.csd\"")),
+          "CJK paths become clickable after a delimiter");
+
+    // A path with a space is unambiguous inside inline code, so it links too.
+    view.clearConversation();
+    const QString spacedCodePath =
+        QStringLiteral("打开 `My Project/ui/Main.csd`");
+    view.addAssistantText(spacedCodePath);
+    QLabel* spacedLabel = visibleAssistantLabel(spacedCodePath);
+    check(spacedLabel &&
+              spacedLabel->text().contains(
+                  QStringLiteral("href=\"My Project/ui/Main.csd\"")),
+          "an inline-code path with spaces keeps its full target");
+
+    // Inline code that is not a path must stay literal code.
+    view.clearConversation();
+    const QString codeOnly = QStringLiteral("调用 `get_node` 即可");
+    view.addAssistantText(codeOnly);
+    QLabel* codeOnlyLabel = visibleAssistantLabel(codeOnly);
+    check(codeOnlyLabel && codeOnlyLabel->text().contains(QStringLiteral("get_node")),
+          "non-path inline code stays rendered");
+    check(codeOnlyLabel &&
+              !codeOnlyLabel->text().contains(QStringLiteral("href=\"get_node\"")),
+          "non-path inline code gains no link");
     // A link the model already wrote must keep its own target: wrapping the
     // visible name would put a relative href on top of the absolute one.
     view.clearConversation();
