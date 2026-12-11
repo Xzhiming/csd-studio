@@ -54,7 +54,8 @@ int main(int argc, char* argv[]) {
                          "（或 COCOS_RES_ROOT）后重试。\n");
             return 2;
         }
-        const auto audit = csdstudio::app::auditWorkspaceResources(paths);
+        csdstudio::app::ResourceAuditTimings timings;
+        const auto audit = csdstudio::app::auditWorkspaceResources(paths, &timings);
         for (const auto& issue : audit.issues) {
             const QString source = QString::fromStdString(
                 paths.toRelativeAssetPath(csdstudio::pathFromQString(issue.sourceFile)));
@@ -69,6 +70,15 @@ int main(int argc, char* argv[]) {
         std::printf("扫描 %d 个文档，检查 %d 处引用，发现 %d 个资源问题\n",
                     audit.scannedDocuments, audit.checkedReferences,
                     static_cast<int>(audit.issues.size()));
+        const double totalMs =
+            timings.enumerateMs + timings.parseMs + timings.plistMs + timings.resolveMs;
+        // Diagnostics go to stderr so `--audit-resources` keeps a single
+        // machine-parseable summary line on stdout.
+        std::fprintf(stderr,
+                     "timings: total=%.1fms enumerate=%.1fms parse=%.1fms plist=%.1fms "
+                     "resolve=%.1fms | parsed=%d cache=%d\n",
+                     totalMs, timings.enumerateMs, timings.parseMs, timings.plistMs,
+                     timings.resolveMs, timings.documentsParsed, timings.documentsFromCache);
         return audit.issues.isEmpty() ? 0 : 1;
     }
 

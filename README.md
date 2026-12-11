@@ -118,6 +118,7 @@ ctest --test-dir build --output-on-failure
 ```bash
 # 资源引用检查：有缺失退出码 1，未挂载工程退出码 2
 COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> ./build/CSDStudio --audit-resources
+# stdout 只有一行汇总；缺失明细与分段耗时（enumerate/parse/plist/resolve）在 stderr
 
 # 编译单个文件 / 静态检查（不产生产物）
 ./build/csd2csb/csd2csb input.csd out.csb
