@@ -3,6 +3,7 @@
 // the Review snapshot and the usage line. The exporter is pure text, so this
 // test runs without a panel or a live Agent.
 #include <QCoreApplication>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
@@ -185,6 +186,35 @@ int main(int argc, char* argv[]) {
     contains(unpricedMarkdown,
              QStringLiteral("- 用量：输入 12k / 输出 3.4k · 费用未定价"),
              "unpriced usage line", &failures);
+
+    // An export leaves the machine: the home directory and obvious API tokens
+    // are scrubbed everywhere, while ordinary conversation text is untouched.
+    SessionInfo privateInfo;
+    privateInfo.projectRoot =
+        QDir::homePath() + QStringLiteral("/work/secret.csd");
+    QJsonArray privateEntries;
+    QJsonObject privateEntry;
+    privateEntry.insert(QStringLiteral("kind"), QStringLiteral("user"));
+    privateEntry.insert(
+        QStringLiteral("text"),
+        QStringLiteral("我的密钥是 sk-ant-api03-AbCdEf0123456789，路径 %1/notes.txt")
+            .arg(QDir::homePath()));
+    privateEntries.append(privateEntry);
+    const QString privateMarkdown =
+        toMarkdown(privateInfo, privateEntries, QJsonObject());
+    contains(privateMarkdown, QStringLiteral("~/work/secret.csd"),
+             "home redacted in metadata", &failures);
+    contains(privateMarkdown, QStringLiteral("~/notes.txt"),
+             "home redacted in transcript", &failures);
+    contains(privateMarkdown, QStringLiteral("sk-ant-***"), "api key redacted",
+             &failures);
+    contains(privateMarkdown, QStringLiteral("我的密钥是"), "ordinary text kept",
+             &failures);
+    if (privateMarkdown.contains(QDir::homePath()) ||
+        privateMarkdown.contains(QStringLiteral("AbCdEf0123456789"))) {
+        ++failures;
+        std::fprintf(stderr, "FAIL: export leaked the home directory or key\n");
+    }
 
     if (suggestedFileName(
             QDateTime::fromString(QStringLiteral("2026-12-09T10:38:00"),

@@ -1,7 +1,9 @@
 #include "app/agent/AgentSessionExport.h"
 
+#include <QDir>
 #include <QJsonDocument>
 #include <QMap>
+#include <QRegularExpression>
 #include <QStringList>
 
 #include "app/agent/AgentUsageStats.h"
@@ -59,6 +61,29 @@ QString formatValue(const QJsonValue& value) {
             QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact));
     }
     return QString();
+}
+
+// An export leaves the machine, so strip the two things that are private but
+// not part of the conversation: the user's home directory and obvious API
+// tokens. Applied to the rendered document as a whole, so paths quoted by tool
+// results and system lines are covered too, not just the metadata header.
+QString redactText(const QString& text) {
+    QString out = text;
+    const QString home = QDir::homePath();
+    if (home.size() > 1) {
+        out.replace(home, QStringLiteral("~"));
+        // A session captured on Windows may be exported and read elsewhere.
+        const QString nativeHome = QDir::toNativeSeparators(home);
+        if (nativeHome != home) out.replace(nativeHome, QStringLiteral("~"));
+    }
+    static const QRegularExpression anthropicKey(
+        QStringLiteral("\\bsk-ant-[A-Za-z0-9_-]{8,}\\b"));
+    out.replace(anthropicKey, QStringLiteral("sk-ant-***"));
+    static const QRegularExpression bearerToken(
+        QStringLiteral("\\bBearer\\s+[A-Za-z0-9._~+/-]{20,}=*"),
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(bearerToken, QStringLiteral("Bearer ***"));
+    return out;
 }
 
 QString runModeLabel(const QString& mode) {
@@ -258,7 +283,7 @@ QString toMarkdown(const SessionInfo& info, const QJsonArray& entries,
 
     out += QStringLiteral("---\n\n");
     out += reviewMarkdown(review);
-    return out;
+    return redactText(out);
 }
 
 } // namespace csdstudio::app::agent::AgentSessionExport
