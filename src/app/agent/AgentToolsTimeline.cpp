@@ -138,7 +138,7 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
                                      "RotationSkew/AnchorPoint, a number for Alpha/ZOrder, "
                                      "a boolean for VisibleForFrame, and {r,g,b,a} for "
                                      "CColor. easing is {type, points?} and is only written "
-                                     "when supplied.")));
+                                     "when supplied. An empty array removes the whole track.")));
         properties.insert(QStringLiteral("expectedRevision"),
                           schemaProp(QStringLiteral("integer"),
                                      QStringLiteral("Document revision the caller last saw. "
@@ -146,7 +146,8 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
         ToolMeta meta = makeMeta(
             QStringLiteral("set_timeline_keyframes"), QStringLiteral("写入时间轴关键帧"),
             QStringLiteral("Upsert key frames on one property track of the node's "
-                           "ActionTag. All keys are written as one undo step."),
+                           "ActionTag. All keys are written as one undo step. Pass an "
+                           "empty keys array to remove the whole property track."),
             {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite},
             QStringLiteral("animation"),
             objectSchema(properties,
@@ -180,11 +181,10 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
             const std::string property = propertyName.toStdString();
 
             const QJsonValue keysValue = arguments.value(QStringLiteral("keys"));
-            if (!keysValue.isArray() || keysValue.toArray().isEmpty() ||
-                keysValue.toArray().size() > 500) {
+            if (!keysValue.isArray() || keysValue.toArray().size() > 500) {
                 return ToolResult::failure(
                     QStringLiteral("INVALID_ARGS"),
-                    QStringLiteral("keys 应为 1-500 项的对象数组。"));
+                    QStringLiteral("keys 应为不超过 500 项的对象数组。"));
             }
 
             struct KeyRequest {
@@ -368,6 +368,75 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             const bool assignTag = node->actionTag == 0;
             const long actionTag = assignTag ? allocateActionTag(*treeRoot) : node->actionTag;
+
+            // An empty keys array removes the whole property track (mirrors the
+            // empty-array convention of set_animation_events).
+            if (requests.empty()) {
+                const core::AnimTrack* track =
+                    actionTag == 0 ? nullptr
+                                   : session.animation().findTrack(actionTag, property);
+                if (!track) {
+                    ToolResult result;
+                    result.summary = QStringLiteral("节点 %1 没有 %2 关键帧轨道。")
+                                         .arg(nodeName, propertyName);
+                    result.warnings.append(QStringLiteral("没有需要删除的关键帧。"));
+                    result.data.insert(QStringLiteral("docId"), docId);
+                    result.data.insert(QStringLiteral("nodeId"), nodeId);
+                    result.data.insert(QStringLiteral("actionTag"),
+                                       static_cast<qint64>(node->actionTag));
+                    result.data.insert(QStringLiteral("assignedActionTag"), false);
+                    result.data.insert(QStringLiteral("changed"), false);
+                    result.data.insert(QStringLiteral("revision"),
+                                       static_cast<qint64>(session.revision()));
+                    return result;
+                }
+                QJsonArray changes;
+                for (const core::AnimKeyFrame& frame : track->frames) {
+                    QJsonObject change;
+                    change.insert(QStringLiteral("property"),
+                                  QStringLiteral("%1[%2]")
+                                      .arg(propertyName)
+                                      .arg(frame.frameIndex));
+                    change.insert(QStringLiteral("before"),
+                                  keyValueJson(frame, property));
+                    change.insert(QStringLiteral("after"), QJsonValue());
+                    changes.append(change);
+                }
+                const int removedCount = static_cast<int>(track->frames.size());
+
+                session.setEditContext("agent", context.turnId.toStdString());
+                [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                    session.clearEditContext();
+                });
+                if (!session.removeAnimationTrack(actionTag, property)) {
+                    return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                               QStringLiteral("删除关键帧轨道失败。"));
+                }
+
+                QJsonObject review;
+                review.insert(QStringLiteral("docId"), docId);
+                review.insert(QStringLiteral("nodeId"), nodeId);
+                review.insert(QStringLiteral("nodeName"), nodeName);
+                review.insert(QStringLiteral("action"),
+                              QStringLiteral("set_timeline_keyframes"));
+                review.insert(QStringLiteral("changes"), changes);
+                bridge.recordNodeChange(context.turnId, review);
+
+                ToolResult result;
+                result.summary = QStringLiteral("已清空节点 %1 的 %2 关键帧轨道（%3 个）。")
+                                     .arg(nodeName, propertyName)
+                                     .arg(removedCount);
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("actionTag"),
+                                   static_cast<qint64>(actionTag));
+                result.data.insert(QStringLiteral("assignedActionTag"), false);
+                result.data.insert(QStringLiteral("changed"), true);
+                result.data.insert(QStringLiteral("removedCount"), removedCount);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(session.revision()));
+                return result;
+            }
 
             std::vector<core::AnimKeyFrameEdit> edits;
             QJsonArray changes;

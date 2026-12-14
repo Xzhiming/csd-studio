@@ -5003,6 +5003,60 @@ int main(int argc, char** argv) {
         assert(host.document.session().sceneNodeCount() == baseCount);
     }
 
+    // An empty keys array removes the whole property track.
+    {
+        const AgentBridge::Turn clearTurn = bridge.beginTurn(Profile::Edit);
+        const QString clearSession = initSession(port, clearTurn.token.toLatin1());
+        auto callClear = [&](QJsonObject arguments) {
+            return callTool(port, clearTurn.token.toLatin1(), clearSession,
+                            QStringLiteral("set_timeline_keyframes"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+
+        QJsonObject add;
+        add.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        add.insert(QStringLiteral("property"), QStringLiteral("Alpha"));
+        add.insert(QStringLiteral("keys"),
+                   QJsonArray{QJsonObject{{QStringLiteral("frameIndex"), 3},
+                                          {QStringLiteral("value"), 200}}});
+        add.insert(QStringLiteral("expectedRevision"),
+                   static_cast<qint64>(host.document.session().revision()));
+        assert(callClear(add).value(QStringLiteral("ok")).toBool());
+        assert(host.document.session().animation().findTrack(10, "Alpha") != nullptr);
+
+        QJsonObject clear = add;
+        clear.insert(QStringLiteral("keys"), QJsonArray());
+        clear.insert(QStringLiteral("expectedRevision"),
+                     static_cast<qint64>(host.document.session().revision()));
+        const QJsonObject cleared = callClear(clear);
+        assert(cleared.value(QStringLiteral("ok")).toBool());
+        assert(cleared.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("changed"))
+                   .toBool());
+        assert(cleared.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("removedCount"))
+                   .toInt() == 3);
+        assert(host.document.session().animation().findTrack(10, "Alpha") == nullptr);
+
+        const qint64 beforeRepeat = host.document.session().revision();
+        clear.insert(QStringLiteral("expectedRevision"), beforeRepeat);
+        const QJsonObject repeat = callClear(clear);
+        assert(repeat.value(QStringLiteral("ok")).toBool());
+        assert(!repeat.value(QStringLiteral("data"))
+                    .toObject()
+                    .value(QStringLiteral("changed"))
+                    .toBool());
+        assert(host.document.session().revision() == beforeRepeat);
+
+        assert(bridge.endTurn(clearTurn.turnId));
+        QString clearUndoError;
+        assert(bridge.undoTurn(clearTurn.turnId, &clearUndoError));
+        assert(host.document.session().animation().findTrack(10, "Alpha") != nullptr);
+    }
+
     // save_document writes the document back to disk and no-ops when clean.
     {
         const std::string sourceBeforeSave =

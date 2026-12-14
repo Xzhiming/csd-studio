@@ -336,3 +336,10 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   命中才编译 Secret Service 后端；否则 `isAvailable()` 为 false，面板禁用「记住密钥」，
   无明文回退。macOS / Windows 后端与面板代码零改动，39/39 测试通过。Linux 真机的
   保存 / 读回 / 删除待验证（本机无 Linux 环境）。
+- 2026-12-14：预览设备可发现性。`get_preview_state` 返回可选设备
+  `devices[{id,label,width,height}]`；`set_preview_device` 与 `get_layout_bounds`
+  在未知设备时提示可用 id；`get_layout_bounds` 改为在计算前校验 deviceId，避免把
+  设备提示挂到无关失败上。39/39 测试通过。
+- 2026-12-14：`set_timeline_keyframes` 支持空 `keys` 删除整条属性轨道（与
+  `set_animation_events` 空数组语义一致），一次调用一个 undo step，Review 逐帧记录
+  删除前值。39/39 测试通过。
