@@ -988,6 +988,42 @@ bool CsdEditorSession::setNodeChildAttr(const std::vector<int>& scenePath,
                         mergeKey);
 }
 
+std::vector<CsdEditorSession::ChildPatchSpec> CsdEditorSession::positionOps(
+    const SceneNode& node, float x, float y, bool editingMargin) const {
+    std::vector<ChildPatchSpec> ops = {
+        {"Position", "X", formatFloat4(x)},
+        {"Position", "Y", formatFloat4(y)},
+    };
+    const auto* parent = parentOf(node.scenePath);
+    const auto* el = xmlDoc_.elementAt(node.xmlPath);
+    if (!parent || !el) return ops;
+
+    const float pw = parent->size.x;
+    const float ph = parent->size.y;
+    const bool sizedParent = pw > 0 && ph > 0;
+    // Zero margins are omitted, including all four when a node fills its parent.
+    // Avoid adding layout attributes to unrelated nodes that never had them.
+    const bool matchesParent = sizedParent && std::fabs(pw - node.size.x) < 0.0002f &&
+                               std::fabs(ph - node.size.y) < 0.0002f;
+    if (editingMargin || matchesParent || !node.horizontalEdge.empty() || !node.verticalEdge.empty() ||
+        node.stretchWidthEnabled || node.stretchHeightEnabled ||
+        el->findAttr("LeftMargin") || el->findAttr("RightMargin") ||
+        el->findAttr("TopMargin") || el->findAttr("BottomMargin")) {
+        const float left = x - node.anchorPoint.x * node.size.x;
+        const float bottom = y - node.anchorPoint.y * node.size.y;
+        ops.push_back({"", "LeftMargin", formatFloat4(left)});
+        ops.push_back({"", "RightMargin", formatFloat4(pw - (left + node.size.x))});
+        ops.push_back({"", "TopMargin", formatFloat4(ph - (bottom + node.size.y))});
+        ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
+    }
+    const auto* pre = el->findFirstChild("PrePosition");
+    if (sizedParent && pre && (!pre->attrs.empty() || node.posPercentXEnabled || node.posPercentYEnabled)) {
+        ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
+        ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
+    }
+    return ops;
+}
+
 bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
                                        float x,
                                        float y,
@@ -996,37 +1032,7 @@ bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
     const SceneNode* node = nodeAt(scenePath);
     if (!node) return false;
 
-    std::vector<ChildPatchSpec> ops = {
-        {"Position", "X", formatFloat4(x)},
-        {"Position", "Y", formatFloat4(y)},
-    };
-
-    // Keep LayoutComponent margins & PrePosition synchronized just like Cocos Studio 3.10!
-    if (const SceneNode* parent = parentOf(scenePath)) {
-        const float pw = parent->size.x;
-        const float ph = parent->size.y;
-        const float left = x - node->anchorPoint.x * node->size.x;
-        const float bottom = y - node->anchorPoint.y * node->size.y;
-        const float right = pw - (left + node->size.x);
-        const float top = ph - (bottom + node->size.y);
-
-        const XmlElement* xmlEl = xmlDoc_.elementAt(node->xmlPath);
-        if (xmlEl) {
-            if (xmlEl->findAttr("LeftMargin")) ops.push_back({"", "LeftMargin", formatFloat4(left)});
-            if (xmlEl->findAttr("RightMargin")) ops.push_back({"", "RightMargin", formatFloat4(right)});
-            if (xmlEl->findAttr("TopMargin")) ops.push_back({"", "TopMargin", formatFloat4(top)});
-            if (xmlEl->findAttr("BottomMargin")) ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
-            if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PrePosition")) {
-                const XmlElement* pre = xmlEl->findFirstChild("PrePosition");
-                if (!pre->attrs.empty() || node->posPercentXEnabled || node->posPercentYEnabled) {
-                    ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
-                    ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
-                }
-            }
-        }
-    }
-
-    return applyNodeOps(scenePath, ops, label.empty() ? "Move Node" : label, mergeKey);
+    return applyNodeOps(scenePath, positionOps(*node, x, y), label.empty() ? "Move Node" : label, mergeKey);
 }
 
 bool CsdEditorSession::setNodeMargin(const std::vector<int>& scenePath,
@@ -1061,7 +1067,7 @@ bool CsdEditorSession::setNodeMargin(const std::vector<int>& scenePath,
         return false;
     }
 
-    return setNodePosition(scenePath, x, y, mergeKey, "Adjust Margin");
+    return applyNodeOps(scenePath, positionOps(*node, x, y, true), "Adjust Margin", mergeKey);
 }
 
 bool CsdEditorSession::setNodeSize(const std::vector<int>& scenePath,
@@ -1168,34 +1174,7 @@ bool CsdEditorSession::setNodesPosition(const std::vector<std::vector<int>>& sce
         const SceneNode* node = nodeAt(path);
         if (!node) continue;
 
-        std::vector<ChildPatchSpec> ops = {
-            {"Position", "X", formatFloat4(x)},
-            {"Position", "Y", formatFloat4(y)},
-        };
-        if (const SceneNode* parent = parentOf(path)) {
-            const float pw = parent->size.x;
-            const float ph = parent->size.y;
-            const float left = x - node->anchorPoint.x * node->size.x;
-            const float bottom = y - node->anchorPoint.y * node->size.y;
-            const float right = pw - (left + node->size.x);
-            const float top = ph - (bottom + node->size.y);
-
-            const XmlElement* xmlEl = xmlDoc_.elementAt(node->xmlPath);
-            if (xmlEl) {
-                if (xmlEl->findAttr("LeftMargin")) ops.push_back({"", "LeftMargin", formatFloat4(left)});
-                if (xmlEl->findAttr("RightMargin")) ops.push_back({"", "RightMargin", formatFloat4(right)});
-                if (xmlEl->findAttr("TopMargin")) ops.push_back({"", "TopMargin", formatFloat4(top)});
-                if (xmlEl->findAttr("BottomMargin")) ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
-                if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PrePosition")) {
-                    const XmlElement* pre = xmlEl->findFirstChild("PrePosition");
-                    if (!pre->attrs.empty() || node->posPercentXEnabled || node->posPercentYEnabled) {
-                        ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
-                        ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
-                    }
-                }
-            }
-        }
-        batch.push_back(NodeOpsSpec{path, std::move(ops)});
+        batch.push_back(NodeOpsSpec{path, positionOps(*node, x, y)});
     }
     return applyBatchNodeOps(batch, "Move Node", mergeKey);
 }

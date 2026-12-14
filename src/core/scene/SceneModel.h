@@ -599,6 +599,9 @@ private:
         std::vector<ChildPatchSpec> ops;
     };
 
+    std::vector<ChildPatchSpec> positionOps(const SceneNode& node, float x, float y,
+                                            bool editingMargin = false) const;
+
     bool applyNodeOps(const std::vector<int>& scenePath,
                       const std::vector<ChildPatchSpec>& ops,
                       const std::string& label,

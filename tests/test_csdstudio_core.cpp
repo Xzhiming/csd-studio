@@ -814,6 +814,63 @@ void testContainerScrollProperties() {
     assert(session.nodeAt({0})->scrollDirectionType == "Horizontal");
 }
 
+void testOmittedMarginsReturnAfterMove() {
+    CsdEditorSession session;
+    assert(session.loadFromString(R"(<GameProjectFile><Content ctype="GameProjectContent"><Content>
+      <ObjectData Name="Root" ctype="GameNodeObjectData">
+        <Size X="200" Y="100" />
+        <Children>
+          <AbstractNodeData Name="Img" LeftMargin="10.0000" RightMargin="90.0000" TopMargin="15.0000" BottomMargin="35.0000" ctype="ImageViewObjectData">
+            <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="60" Y="60" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Full" ctype="PanelObjectData">
+            <Size X="200" Y="100" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="100" Y="50" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Plain" ctype="SpriteObjectData">
+            <Size X="20" Y="20" /><Position X="5" Y="10" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content></Content></GameProjectFile>)"));
+    assert(session.setNodePosition({2}, 20, 30));
+    const auto* plain = session.xmlDocument().elementAt(session.nodeAt({2})->xmlPath);
+    assert(!plain->findAttr("LeftMargin") && !plain->findAttr("RightMargin"));
+    assert(session.setNodePosition({0}, 50, 60));
+    const auto atEdge = session.xmlDocument().source();
+    assert(atEdge.find("LeftMargin=") == std::string::npos);
+    assert(session.setNodePosition({0}, 80, 60));
+    assert(session.nodeAt({0})->leftMargin == 30);
+    assert(session.undo() && session.xmlDocument().source() == atEdge);
+    assert(session.setNodeMargin({0}, "LeftMargin", 25));
+    assert(session.nodeAt({0})->leftMargin == 25);
+    assert(session.setNodesPosition({{0}, {1}}, 50, 25));
+    assert(session.nodeAt({1})->leftMargin == -50);
+    assert(session.setNodesPosition({{0}, {1}}, 80, 60));
+    assert(session.nodeAt({0})->leftMargin == 30);
+    assert(session.nodeAt({0})->bottomMargin == 35);
+    assert(session.nodeAt({1})->rightMargin == 20);
+    assert(session.nodeAt({1})->topMargin == -10);
+}
+
+void testUnrankedAttributesStayInPlace() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    std::vector<int> path;
+    assert(session.addNode({}, "TextAtlasObjectData", {}, &path));
+    const auto original = session.xmlDocument().source();
+    assert(session.setNodeAttr(path, "CharWidth", "30"));
+    assert(session.setNodeAttr(path, "StartChar", "1"));
+    assert(session.setNodeAttr(path, "CharWidth", "24"));
+    assert(session.setNodeAttr(path, "StartChar", "0"));
+    assert(session.xmlDocument().source() == original);
+
+    assert(session.addNode({}, "ScrollViewObjectData", {}, &path));
+    const auto withScroll = session.xmlDocument().source();
+    assert(session.setNodeAttr(path, "ScrollDirectionType", "Horizontal"));
+    assert(session.setNodeAttr(path, "ScrollDirectionType", "Vertical"));
+    assert(session.xmlDocument().source() == withScroll);
+}
+
 void testMarginEditsMoveNode() {
     CsdEditorSession session;
     assert(session.loadFromString(kFixtureCsd));
@@ -2345,6 +2402,8 @@ int main() {
     run("testTextAtlasAndCustomClassParsing", testTextAtlasAndCustomClassParsing);
     run("testClipboardPasteAcrossDocuments", testClipboardPasteAcrossDocuments);
     run("testContainerScrollProperties", testContainerScrollProperties);
+    run("testOmittedMarginsReturnAfterMove", testOmittedMarginsReturnAfterMove);
+    run("testUnrankedAttributesStayInPlace", testUnrankedAttributesStayInPlace);
     run("testMarginEditsMoveNode", testMarginEditsMoveNode);
     run("testTouchEnableStorage", testTouchEnableStorage);
     run("testRestoredDefaultsAreOmitted", testRestoredDefaultsAreOmitted);

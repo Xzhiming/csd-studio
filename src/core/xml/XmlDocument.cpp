@@ -354,11 +354,17 @@ bool XmlDocument::isAttrInCanonicalOrder(const XmlElement& el, const std::string
     const XmlAttr* attr = el.findAttr(attrName);
     if (!attr) return true;
     const int rank = studioAttrRank(attrName);
+    // Unlisted attributes share the final rank with ctype. Keep their original
+    // positions and ignore them when comparing the order of ranked attributes.
+    const int lastRank = studioAttrRank("ctype");
+    if (rank == lastRank) return true;
     const XmlAttr* anchor = nullptr;
     const XmlAttr* prev = nullptr;
     for (const XmlAttr& other : el.attrs) {
         if (&other == attr) continue;
-        if (studioAttrRank(other.name) < rank && (!anchor || other.quoteEnd > anchor->quoteEnd)) {
+        const int otherRank = studioAttrRank(other.name);
+        if (otherRank == lastRank && other.name != "ctype") continue;
+        if (otherRank < rank && (!anchor || other.quoteEnd > anchor->quoteEnd)) {
             anchor = &other;
         }
         if (other.quoteEnd <= attr->nameStart && (!prev || other.quoteEnd > prev->quoteEnd)) {

@@ -2218,10 +2218,6 @@ std::optional<QPointF> SceneViewport::rotationZoneOpening(QPointF screenPt,
     return std::nullopt;
 }
 
-bool SceneViewport::hitTestRotationHandle(QPointF screenPt, const RenderedItem& selItem) const {
-    return rotationZoneOpening(screenPt, selItem).has_value();
-}
-
 Qt::CursorShape SceneViewport::resizeCursorForHandle(int handle,
                                                      const RenderedItem& selItem) const {
     const QTransform toScreen = selItem.localToWorld * worldToScreenTransform();
@@ -2340,7 +2336,7 @@ std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt)
             while (!path.empty()) {
                 const auto* node = doc_->session().nodeAt(path);
                 if (node && node->ctype == "ProjectNodeObjectData" &&
-                    hasProjectNodeDescendant(*node)) {
+                    !doc_->isNodeLocked(path) && hasProjectNodeDescendant(*node)) {
                     if (const RenderedItem* item = renderedItemFor(path)) {
                         bool ok = false;
                         const QTransform toLocal = item->localToWorld.inverted(&ok);
@@ -2676,7 +2672,7 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
         const auto* selectedNode = doc_->selectedNode();
         const auto& selected = doc_->selectedPath();
         if (selectedNode && !selectedNode->children.empty() && !selectedNode->isSceneRoot &&
-            pathIsDescendant(*picked, selected)) {
+            !doc_->isNodeLocked(selected) && pathIsDescendant(*picked, selected)) {
             // The parent stays selected. Dragging moves it; a click selects the child.
             pendingChildPick_ = *picked;
             bool invertible = false;
@@ -2976,14 +2972,20 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
         const double rotY = selNode ? selNode->rotationSkew.y : 0.0;
         const double radX = -degToRad(rotX);
         const double radY = -degToRad(rotY);
-        const QPointF axisX(std::cos(radY), std::sin(radY));
-        const QPointF axisY(-std::sin(radX), std::cos(radX));
-        const double alongX = dx * axisX.x() + dy * axisX.y();
-        const double alongY = dx * axisY.x() + dy * axisY.y();
+        // Skewed axes are not orthogonal. Resolve the delta in the same basis as computeNodeToParent.
+        const QTransform basis(std::cos(radY), std::sin(radY), -std::sin(radX), std::cos(radX), 0, 0);
+        bool invertible = false;
+        const QTransform inverse = basis.inverted(&invertible);
+        if (!invertible) return;
+        const QPointF localDelta = inverse.map(QPointF(dx, dy));
+        const double alongX = localDelta.x();
+        const double alongY = localDelta.y();
         // span is the unscaled distance from the anchor to the dragged edge.
         auto scaled = [](double start, double along, double anchorToEdge) {
             if (std::fabs(anchorToEdge) <= 1e-3) return start;
-            return std::max(0.01, start + along / anchorToEdge);
+            const double next = start + along / anchorToEdge;
+            // Keep mirrored nodes mirrored even when dragging through the anchor.
+            return start < 0.0 ? std::min(-0.01, next) : std::max(0.01, next);
         };
 
         double newSx = dragStartNodeScale_.x;

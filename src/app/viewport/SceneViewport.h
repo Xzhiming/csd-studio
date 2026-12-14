@@ -251,7 +251,6 @@ private:
     // Outside a corner handle: drag there rotates around the anchor. No knob is drawn.
     // The returned vector is the direction the C cursor should open (toward the box).
     std::optional<QPointF> rotationZoneOpening(QPointF screenPt, const RenderedItem& selItem) const;
-    bool hitTestRotationHandle(QPointF screenPt, const RenderedItem& selItem) const;
     Qt::CursorShape resizeCursorForHandle(int handle, const RenderedItem& selItem) const;
     bool screenPointInNode(QPointF screenPt, const RenderedItem& item) const;
     QCursor hoverCursorForSelection(QPointF screenPt) const;
