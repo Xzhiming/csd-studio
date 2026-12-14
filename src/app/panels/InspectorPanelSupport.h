@@ -23,6 +23,7 @@
 #include <QSpinBox>
 #include <QToolButton>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <utility>
 
@@ -333,6 +334,46 @@ inline QSlider* makeProgressSlider(int minVal, int maxVal, int value, QWidget* p
 
 inline QSlider* makeOpacitySlider(int value, QWidget* parent) {
     return makeProgressSlider(0, 255, value, parent);
+}
+
+// Anchor preset grid: three rows (top / middle / bottom) by three columns
+// (left / center / right), in CSD's Y-up coordinate space.
+inline constexpr double kAnchorPresets[3][3][2] = {{{0.0, 1.0}, {0.5, 1.0}, {1.0, 1.0}},
+                                                   {{0.0, 0.5}, {0.5, 0.5}, {1.0, 0.5}},
+                                                   {{0.0, 0.0}, {0.5, 0.0}, {1.0, 0.0}}};
+
+inline void applyAnchorPresetStyle(QPushButton* btn, bool isCurrent, bool isCenter) {
+    if (isCurrent) {
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: #3d6cb9; color: #fff; "
+            "border: 1px solid #5f8dd4; border-radius: 3px; font-weight: bold; }"));
+    } else if (isCenter) {
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: #2f323b; color: #8b919d; "
+            "border: 1px solid #4a4d57; border-radius: 3px; }"));
+    } else {
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: #26282e; color: #6b7078; "
+            "border: 1px solid #45484f; border-radius: 3px; }"));
+    }
+}
+
+// The nine preset buttons are built once. A later anchor edit only runs the
+// in-place inspector refresh, so the highlight has to be reapplied here.
+inline void syncAnchorPresetButtons(QWidget* container, double ax, double ay) {
+    if (!container) return;
+    const auto buttons = container->findChildren<QPushButton*>();
+    for (QPushButton* btn : buttons) {
+        const QVariant rowProp = btn->property("anchorRow");
+        const QVariant colProp = btn->property("anchorCol");
+        if (!rowProp.isValid() || !colProp.isValid()) continue;
+        const int row = rowProp.toInt();
+        const int col = colProp.toInt();
+        if (row < 0 || row > 2 || col < 0 || col > 2) continue;
+        const bool isCurrent = std::fabs(ax - kAnchorPresets[row][col][0]) < 1e-4 &&
+                               std::fabs(ay - kAnchorPresets[row][col][1]) < 1e-4;
+        applyAnchorPresetStyle(btn, isCurrent, row == 1 && col == 1);
+    }
 }
 
 } // namespace csdstudio::app::inspector

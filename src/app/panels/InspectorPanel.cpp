@@ -291,6 +291,9 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
         syncDouble(QStringLiteral("spin_skew_y"), node->rotationSkew.y);
         syncDouble(QStringLiteral("spin_scale_x"), node->scale.x);
         syncDouble(QStringLiteral("spin_scale_y"), node->scale.y);
+        syncDouble(QStringLiteral("spin_anchor_x"), node->anchorPoint.x);
+        syncDouble(QStringLiteral("spin_anchor_y"), node->anchorPoint.y);
+        inspector::syncAnchorPresetButtons(formContainer_, node->anchorPoint.x, node->anchorPoint.y);
         return;
     }
 
