@@ -74,9 +74,9 @@
     },
     {
       "name": "csd-timeline",
-      "revision": 1,
-      "sha256": "17a04fe3b9019de3e5214dac7ccee1b12aa28a80ddae0ae425a73dad0c010a64",
-      "description": "Author Cocos Studio animations safely: ActionTag binding, property tracks, key frames, tween/easing, FrameEvent markers and clip ranges.",
+      "revision": 2,
+      "sha256": "6aaf097ed3322a7d5496e29b9d9360bb9fb79354ab1922fc06ff9f30aa145d6f",
+      "description": "Author Cocos Studio animations safely: ActionTag binding, property tracks, key frames, tween/easing, track overview, retiming and removal, FrameEvent markers and clip ranges.",
       "tools": [
         "get_timeline",
         "set_timeline_keyframes",

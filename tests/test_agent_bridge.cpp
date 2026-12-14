@@ -1274,7 +1274,7 @@ int main(int argc, char** argv) {
             if (skill.value(QStringLiteral("name")).toString() ==
                 QStringLiteral("csd-timeline")) {
                 sawTimeline = true;
-                assert(skill.value(QStringLiteral("revision")).toInt() == 1);
+                assert(skill.value(QStringLiteral("revision")).toInt() == 2);
             }
             if (skill.value(QStringLiteral("name")).toString() ==
                 QStringLiteral("csd-design-to-ui")) {
@@ -1342,7 +1342,7 @@ int main(int argc, char** argv) {
         assert(readResult.value(QStringLiteral("ok")).toBool());
         const QJsonObject readData =
             readResult.value(QStringLiteral("data")).toObject();
-        assert(readData.value(QStringLiteral("revision")).toInt() == 1);
+        assert(readData.value(QStringLiteral("revision")).toInt() == 2);
         assert(readData.value(QStringLiteral("content"))
                    .toString()
                    .contains(QStringLiteral("ActionTag")));
