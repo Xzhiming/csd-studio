@@ -82,7 +82,7 @@ def check_manifest() -> list[str]:
         if not skill_md.is_file():
             problems.append(f"{name}：缺少 SKILL.md")
             continue
-        raw = skill_md.read_bytes()
+        raw = skill_md.read_bytes().replace(b"\r\n", b"\n")
         digest = hashlib.sha256(raw).hexdigest()
         if digest != entry.get("sha256"):
             problems.append(

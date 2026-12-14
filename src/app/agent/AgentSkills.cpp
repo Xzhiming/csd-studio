@@ -51,8 +51,12 @@ QStringList candidateSkillDirs() {
 }
 
 QString sha256Hex(const QByteArray& bytes) {
+    // Normalize CRLF -> LF so Windows git checkouts or editors do not invalidate
+    // manifest hashes computed on Unix.
+    QByteArray normalized = bytes;
+    normalized.replace("\r\n", "\n");
     return QString::fromLatin1(
-        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+        QCryptographicHash::hash(normalized, QCryptographicHash::Sha256).toHex());
 }
 
 QStringList stringList(const QJsonValue& value) {
@@ -212,11 +216,6 @@ std::vector<AgentSkill> loadLooseSkills(const QString& dir, const QString& sourc
 
 namespace {
 constexpr auto kSourceOverrideKey = "agent/skills/sourceOverride";
-
-QString sha256HexOf(const QByteArray& bytes) {
-    return QString::fromLatin1(
-        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
-}
 
 // Rewrites one entry of <dir>/manifest.json through `edit`. Every other key is
 // preserved, so a hand-maintained manifest keeps its structure.
@@ -397,7 +396,7 @@ bool updateProjectSkillHash(const AgentSkill& skill, QString* errorOut) {
         if (errorOut) *errorOut = QStringLiteral("无法读取 SKILL.md。");
         return false;
     }
-    const QString hash = sha256HexOf(file.readAll());
+    const QString hash = sha256Hex(file.readAll());
     file.close();
     const QString dir = QFileInfo(QFileInfo(skill.sourcePath).absolutePath()).absolutePath();
     const bool ok = rewriteManifestEntry(

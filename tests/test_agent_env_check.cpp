@@ -126,6 +126,15 @@ void testDeadProxy(const QString& dir) {
     qunsetenv("CSDSTUDIO_CLAUDE_EXECUTABLE");
     assert(!timedOut);
     const auto* proxy = findItem(items, QStringLiteral("代理连通"));
+    if (!proxy || proxy->status != AgentEnvCheck::Status::Fail) {
+        std::cerr << "testDeadProxy unexpected result (deadPort=" << deadPort
+                  << ", items=" << items.size() << "):\n";
+        for (const AgentEnvCheck::Item& item : items) {
+            std::cerr << "  [" << AgentEnvCheck::statusName(item.status).toStdString()
+                      << "] " << item.name.toStdString() << ": "
+                      << item.detail.toStdString() << "\n";
+        }
+    }
     assert(proxy && proxy->status == AgentEnvCheck::Status::Fail);
     assert(proxy->detail.contains(QStringLiteral("代理")));
     // The other steps still ran; a dead proxy does not hide them.

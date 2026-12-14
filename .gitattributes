@@ -1,0 +1,2 @@
+# Keep packaged Agent Skill files LF across platforms so raw hashes and diffs stay consistent.
+packaging/agent/skills/** text eol=lf

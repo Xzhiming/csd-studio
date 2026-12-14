@@ -1,5 +1,6 @@
 #include "app/agent/AgentEnvCheck.h"
 
+#include <QNetworkProxy>
 #include <QProcess>
 #include <QTcpSocket>
 #include <QTimer>
@@ -33,6 +34,7 @@ AgentEnvCheck::AgentEnvCheck(QObject* parent)
       proxyTimer_(new QTimer(this)) {
     versionTimer_->setSingleShot(true);
     versionTimer_->setInterval(kVersionTimeoutMs);
+    proxySocket_->setProxy(QNetworkProxy::NoProxy);
     proxyTimer_->setSingleShot(true);
     proxyTimer_->setInterval(kProxyTimeoutMs);
 
