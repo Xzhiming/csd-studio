@@ -705,9 +705,10 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                     directories.push_back({root.label, path, canonicalRoot});
                 }
                 if (directories.empty()) {
-                    return ToolResult::failure(
-                        QStringLiteral("NOT_FOUND"),
-                        QStringLiteral("找不到资源目录：%1").arg(dir));
+                    QString message =
+                        QStringLiteral("找不到资源目录：%1").arg(dir);
+                    message += resourceDirHint(*context.host);
+                    return ToolResult::failure(QStringLiteral("NOT_FOUND"), message);
                 }
 
                 QJsonArray resources;
@@ -1578,10 +1579,16 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 QString errorCode;
                 if (!context.host->verifyWorkspaceResources(docIds, dir, limit, &scan,
                                                            &hostError, &errorCode)) {
+                    QString message = hostError.isEmpty()
+                                          ? QStringLiteral("资源扫描失败。")
+                                          : hostError;
+                    if (errorCode == QStringLiteral("NOT_FOUND") && docIds.isEmpty() &&
+                        !dir.trimmed().isEmpty()) {
+                        message += resourceDirHint(*context.host);
+                    }
                     return ToolResult::failure(
                         errorCode.isEmpty() ? QStringLiteral("UNSUPPORTED") : errorCode,
-                        hostError.isEmpty() ? QStringLiteral("资源扫描失败。")
-                                            : hostError);
+                        message);
                 }
 
                 QJsonArray issues;

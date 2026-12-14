@@ -176,6 +176,28 @@ QString previewDeviceHint(const AgentHost& host) {
     return QStringLiteral(" 可用设备：%1。").arg(ids.join(QStringLiteral("、")));
 }
 
+QString resourceDirHint(const AgentHost& host) {
+    QStringList names;
+    const auto collect = [&names](const QString& root) {
+        if (root.isEmpty() || names.size() >= 20) return;
+        const QDir dir(root);
+        if (!dir.exists()) return;
+        const QFileInfoList entries =
+            dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QFileInfo& entry : entries) {
+            if (names.size() >= 20) break;
+            const QString name = entry.fileName();
+            if (!names.contains(name)) names.append(name);
+        }
+    };
+    collect(host.csdRoot());
+    collect(host.csbRoot());
+    if (names.isEmpty()) return {};
+    QString hint = QStringLiteral(" 可用目录：%1").arg(names.join(QStringLiteral("、")));
+    if (names.size() >= 20) hint += QStringLiteral("…");
+    return hint + QStringLiteral("。");
+}
+
 QStringList suffixKind(const QString& kind) {
     if (kind == QLatin1String("image")) {
         return {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),

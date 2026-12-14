@@ -297,6 +297,11 @@ public:
             if (errorCodeOut) *errorCodeOut = QStringLiteral("OUT_OF_SCOPE");
             return false;
         }
+        if (dir == QStringLiteral("missing-dir")) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("NOT_FOUND");
+            if (errorOut) *errorOut = QStringLiteral("dir 不存在：missing-dir");
+            return false;
+        }
         QJsonArray all;
         for (int i = 0; i < 3; ++i) {
             QJsonObject issue;
@@ -1195,6 +1200,11 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("code"))
                    .toString() == QStringLiteral("NOT_FOUND"));
+        assert(!missingResult.value(QStringLiteral("error"))
+                    .toObject()
+                    .value(QStringLiteral("message"))
+                    .toString()
+                    .contains(QStringLiteral("可用目录")));
 
         QJsonObject outside;
         outside.insert(QStringLiteral("dir"), QStringLiteral("outside"));
@@ -1204,6 +1214,21 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("code"))
                    .toString() == QStringLiteral("OUT_OF_SCOPE"));
+
+        QJsonObject missingDir;
+        missingDir.insert(QStringLiteral("dir"), QStringLiteral("missing-dir"));
+        const QJsonObject missingDirResult = callVerify(missingDir);
+        assert(!missingDirResult.value(QStringLiteral("ok")).toBool());
+        assert(missingDirResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("NOT_FOUND"));
+        const QString missingDirMessage = missingDirResult.value(QStringLiteral("error"))
+                                              .toObject()
+                                              .value(QStringLiteral("message"))
+                                              .toString();
+        assert(missingDirMessage.contains(QStringLiteral("可用目录")));
+        assert(missingDirMessage.contains(QStringLiteral("ui")));
 
         QJsonObject badDocIds;
         badDocIds.insert(QStringLiteral("docIds"), QStringLiteral("nope"));
@@ -1822,6 +1847,26 @@ int main(int argc, char** argv) {
         assert(resources.size() == 1);
         assert(resources.first().toObject().value(QStringLiteral("path")).toString() ==
                QStringLiteral("ui/Test.csd"));
+
+        QJsonObject missing;
+        missing.insert(QStringLiteral("dir"), QStringLiteral("missing-dir"));
+        const QJsonObject missingResult =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("get_resources"), missing)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(!missingResult.value(QStringLiteral("ok")).toBool());
+        assert(missingResult.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("NOT_FOUND"));
+        const QString missingMessage = missingResult.value(QStringLiteral("error"))
+                                           .toObject()
+                                           .value(QStringLiteral("message"))
+                                           .toString();
+        assert(missingMessage.contains(QStringLiteral("可用目录")));
+        assert(missingMessage.contains(QStringLiteral("ui")));
+        assert(missingMessage.contains(QStringLiteral("images")));
     }
 
     // find_resource_references: reverse lookup by file and by directory, with

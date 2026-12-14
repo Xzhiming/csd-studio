@@ -346,3 +346,6 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 - 2026-12-14：新增 `move_timeline_keyframes`。按 `delta` 平移整条或指定 `frames`
   的关键帧，`overwrite` 控制目标帧覆盖，一次 undo step；Review 用 `属性[旧→新]`
   记录移动。工具面 23/54/55 个，39/39 测试通过。
+- 2026-12-14：资源目录可发现性。`get_resources` 与 `verify_workspace_resources` 在
+  `dir` 不存在时提示 csdRoot/csbRoot 的顶层目录（`docIds` 的 NOT_FOUND 不追加），
+  避免模型继续猜目录名。39/39 测试通过。
