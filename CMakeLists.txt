@@ -293,6 +293,25 @@ if(APPLE)
     )
 endif()
 
+if(UNIX AND NOT APPLE)
+    # Linux key storage is optional: libsecret (Secret Service) is used when
+    # present at configure time, and without it AgentKeyStore::isAvailable()
+    # stays false so the panel keeps "记住密钥" disabled — never a plaintext
+    # fallback. Configure with -DCSDSTUDIO_DISABLE_LIBSECRET=ON to force off.
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND AND NOT CSDSTUDIO_DISABLE_LIBSECRET)
+        pkg_check_modules(LIBSECRET QUIET libsecret-1)
+    endif()
+    if(LIBSECRET_FOUND)
+        target_compile_definitions(CSDStudio PRIVATE CSDSTUDIO_HAVE_LIBSECRET)
+        target_include_directories(CSDStudio SYSTEM PRIVATE ${LIBSECRET_INCLUDE_DIRS})
+        target_link_libraries(CSDStudio PRIVATE ${LIBSECRET_LIBRARIES})
+        message(STATUS "Agent key storage: libsecret-1 found (Secret Service)")
+    else()
+        message(STATUS "Agent key storage: libsecret-1 not found; disabled")
+    endif()
+endif()
+
 csdstudio_enable_warnings(CSDStudio)
 
 target_compile_definitions(CSDStudio PRIVATE

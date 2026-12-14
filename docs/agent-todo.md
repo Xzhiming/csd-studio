@@ -199,7 +199,15 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   target `csdstudio.agent/anthropic-api-key`，`CRED_TYPE_GENERIC` +
   `CRED_PERSIST_LOCAL_MACHINE`。
 - [ ] Windows 真机验证保存 / 读回 / 删除（CI 只验证编译与链接）。
-- [ ] Linux 可选 libsecret；不可用时明确标注，不回退明文。
+- [x] Linux 可选 libsecret；不可用时明确标注，不回退明文。
+  （实现：Linux 上 CMake 用 pkg-config 探测 `libsecret-1`，找到则定义
+  `CSDSTUDIO_HAVE_LIBSECRET` 并编译 `LibsecretBackend`（`secret_password_lookup /
+  store / clear_sync`，schema `org.csdstudio.agent`，attribute `account =
+  anthropic-api-key`，与 macOS/Windows 同一命名）；找不到或
+  `-DCSDSTUDIO_DISABLE_LIBSECRET=ON` 时不编译后端，`isAvailable()` 保持 false，
+  面板沿用「本平台无安全存储」提示。`secret_password_store_sync` 默认写入
+  `SECRET_COLLECTION_DEFAULT`；keyring 锁定时 lookup 返回空、save 返回 false，
+  均不落明文。macOS / Windows 路径零改动；CMake 状态行明示启用与否。）
 - [x] 设置页「记住密钥」在 Windows 可用；`AgentKeyStore::Backend` 可注入，
   `test_agent_key_store` 用内存后端覆盖保存、覆盖、清空、失败路径。
 
@@ -324,3 +332,7 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   slow/version/versionfail/hang 场景，进程测试不再依赖 `/bin/sh`，`test_agent_launcher`
   与 `test_agent_env_check` 去掉 Windows 跳过分支。macOS 本地 39/39 通过；Windows
   CI 真机绿跑待确认（复制的 exe 依赖 CI 里 PATH 中的 Qt DLL）。
+- 2026-12-14：完成 P1-2 Linux libsecret 可选后端。pkg-config 探测 libsecret-1，
+  命中才编译 Secret Service 后端；否则 `isAvailable()` 为 false，面板禁用「记住密钥」，
+  无明文回退。macOS / Windows 后端与面板代码零改动，39/39 测试通过。Linux 真机的
+  保存 / 读回 / 删除待验证（本机无 Linux 环境）。

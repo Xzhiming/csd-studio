@@ -6,9 +6,10 @@ namespace csdstudio::app::agent {
 
 // Persists the built-in agent's API key in the platform credential store.
 // macOS uses a generic-password Keychain item, Windows uses a generic
-// Credential Manager entry; platforms without a wired secure store report
-// isAvailable() == false so the panel disables the option instead of writing
-// the key somewhere insecure.
+// Credential Manager entry, Linux uses libsecret (Secret Service) when the
+// library is present at build time; platforms without a wired secure store
+// report isAvailable() == false so the panel disables the option instead of
+// writing the key somewhere insecure.
 class AgentKeyStore {
 public:
     // Platform store abstraction; primarily a seam for tests, which must never

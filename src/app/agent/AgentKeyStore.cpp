@@ -13,6 +13,8 @@
 #endif
 #include <windows.h>
 #include <wincred.h>
+#elif defined(Q_OS_LINUX) && defined(CSDSTUDIO_HAVE_LIBSECRET)
+#include <libsecret/secret.h>
 #endif
 
 namespace csdstudio::app::agent {
@@ -131,6 +133,70 @@ public:
         return GetLastError() == ERROR_NOT_FOUND;
     }
 };
+#elif defined(Q_OS_LINUX) && defined(CSDSTUDIO_HAVE_LIBSECRET)
+// libsecret talks to the Secret Service (gnome-keyring / KSecretService).
+// Attributes mirror the other platforms so one service/account pair names the
+// item everywhere; no plaintext fallback exists — an unavailable or locked
+// keyring simply reports failure or an empty key.
+constexpr char kSchemaName[] = "org.csdstudio.agent";
+constexpr char kAttributeKey[] = "account";
+
+const SecretSchema* keyStoreSchema() {
+    static const SecretSchema schema = {
+        kSchemaName,
+        SECRET_SCHEMA_DONT_MATCH_NAME,
+        {
+            {kAttributeKey, SECRET_SCHEMA_ATTRIBUTE_STRING},
+            {nullptr, SECRET_SCHEMA_ATTRIBUTE_STRING},
+        },
+    };
+    return &schema;
+}
+
+class LibsecretBackend final : public AgentKeyStore::Backend {
+public:
+    bool isAvailable() const override { return true; }
+
+    QString load() override {
+        GError* error = nullptr;
+        gchar* value = secret_password_lookup_sync(
+            keyStoreSchema(), nullptr, &error, kAttributeKey,
+            "anthropic-api-key", nullptr);
+        if (error != nullptr) {
+            // A locked or missing keyring is a normal "no key", not a crash.
+            g_error_free(error);
+            return QString();
+        }
+        QString key;
+        if (value != nullptr) {
+            key = QString::fromUtf8(value);
+            secret_password_free(value);
+        }
+        return key;
+    }
+
+    bool save(const QString& apiKey) override {
+        GError* error = nullptr;
+        const bool ok = secret_password_store_sync(
+            keyStoreSchema(), SECRET_COLLECTION_DEFAULT,
+            "csdstudio.agent API key", apiKey.toUtf8().constData(), nullptr,
+            &error, kAttributeKey, "anthropic-api-key", nullptr);
+        if (error != nullptr) g_error_free(error);
+        return ok;
+    }
+
+    bool clear() override {
+        GError* error = nullptr;
+        const bool ok = secret_password_clear_sync(
+            keyStoreSchema(), nullptr, &error, kAttributeKey,
+            "anthropic-api-key", nullptr);
+        if (error != nullptr) {
+            g_error_free(error);
+            return false;
+        }
+        return ok;
+    }
+};
 #endif
 
 AgentKeyStore::Backend*& testBackend() {
@@ -144,6 +210,9 @@ AgentKeyStore::Backend* platformBackend() {
     return &backend;
 #elif defined(Q_OS_WIN)
     static WindowsCredentialBackend backend;
+    return &backend;
+#elif defined(Q_OS_LINUX) && defined(CSDSTUDIO_HAVE_LIBSECRET)
+    static LibsecretBackend backend;
     return &backend;
 #else
     return nullptr;
