@@ -18,6 +18,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTreeView>
@@ -759,7 +760,7 @@ int main(int argc, char* argv[]) {
                 QAbstractItemModel* m = scrollView->model();
                 return m && scrollRoot().isValid() && m->rowCount(scrollRoot()) == 60;
             }, 15000), "scroll fixture is fully listed");
-            QAbstractItemModel* before = scrollView->model();
+            QPointer<QAbstractItemModel> before = scrollView->model();
             const QModelIndex rootBefore = scrollRoot();
             QScrollBar* bar = scrollView->verticalScrollBar();
             check(bar && bar->maximum() > 0, "scroll fixture overflows the viewport");
@@ -777,7 +778,7 @@ int main(int argc, char* argv[]) {
                 // the rows arrive (plus a deferred fallback).
                 check(waitFor([&]() {
                     QAbstractItemModel* m = scrollView->model();
-                    if (!m || m == before) return false;
+                    if (!m || m == before.data()) return false;
                     const QModelIndex rootNow = workspaceRootRow(scrollView, scrollRootName);
                     if (!rootNow.isValid() || m->rowCount(rootNow) != 60) return false;
                     QCoreApplication::processEvents();
