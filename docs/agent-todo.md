@@ -199,6 +199,9 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   target `csdstudio.agent/anthropic-api-key`，`CRED_TYPE_GENERIC` +
   `CRED_PERSIST_LOCAL_MACHINE`。
 - [ ] Windows 真机验证保存 / 读回 / 删除（CI 只验证编译与链接）。
+  已接入：Windows CI 的 ctest 步骤设置 `CSDSTUDIO_TEST_REAL_KEYSTORE=1`，
+  `test_agent_key_store` 会走真实 Credential Manager 保存 / 覆盖 / 清空并删除条目；
+  需 Windows CI 实际跑通后勾选。本地默认不启用，避免删除用户已保存的密钥。
 - [x] Linux 可选 libsecret；不可用时明确标注，不回退明文。
   （实现：Linux 上 CMake 用 pkg-config 探测 `libsecret-1`，找到则定义
   `CSDSTUDIO_HAVE_LIBSECRET` 并编译 `LibsecretBackend`（`secret_password_lookup /
@@ -372,3 +375,8 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 - 2026-12-14：动画生成工作流 Skill。新增 `csd-animation`（revision 1），覆盖文字/
   分镜序列帧/参考截帧三类输入、未知帧率按 30fps、先 clip 后关键帧、抽帧截图或
   参考图 diff 验收；补齐 csd-timeline manifest 漏列的 move/remove 工具。39/39 测试通过。
+- 2026-12-14：Windows 验证准备。Windows CI 的 ctest 增加
+  `CSDSTUDIO_TEST_REAL_KEYSTORE=1`，`test_agent_key_store` 在 Windows 上走真实
+  Credential Manager 的保存/覆盖/读回/清空；本地默认跳过以免删除用户密钥。
+  launcher / env-check 假 CLI 测试已在同一作业执行，真实 `claude.cmd` 启动仍需
+  Windows 真机。本机 39/39 通过；Windows 结果待 CI。

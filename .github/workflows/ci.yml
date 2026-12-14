@@ -103,6 +103,10 @@ jobs:
         run: cmake --build build --parallel
 
       - name: Run tests
+        env:
+          # Windows-only test path: save/load/clear through the real Credential
+          # Manager. The runner is ephemeral and the test deletes the entry.
+          CSDSTUDIO_TEST_REAL_KEYSTORE: '1'
         run: ctest --test-dir build --output-on-failure
 
       - name: Package

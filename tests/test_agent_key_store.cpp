@@ -81,6 +81,23 @@ int main() {
     // leave the availability decision to the platform.
     (void)AgentKeyStore::isAvailable();
 
+#if defined(Q_OS_WIN)
+    // Opt-in on the Windows CI runner: exercise the real Credential Manager.
+    // Never enable this locally by default, it replaces the stored key and then
+    // deletes it.
+    if (qEnvironmentVariableIntValue("CSDSTUDIO_TEST_REAL_KEYSTORE") == 1) {
+        struct Cleanup {
+            ~Cleanup() { AgentKeyStore::clear(); }
+        } cleanup;
+        CHECK(AgentKeyStore::save(QStringLiteral("sk-ant-csdstudio-ci-1")));
+        CHECK(AgentKeyStore::load() == QStringLiteral("sk-ant-csdstudio-ci-1"));
+        CHECK(AgentKeyStore::save(QStringLiteral("sk-ant-csdstudio-ci-2")));
+        CHECK(AgentKeyStore::load() == QStringLiteral("sk-ant-csdstudio-ci-2"));
+        CHECK(AgentKeyStore::clear());
+        CHECK(AgentKeyStore::load().isEmpty());
+    }
+#endif
+
     std::printf("test_agent_key_store passed\n");
     return 0;
 }
