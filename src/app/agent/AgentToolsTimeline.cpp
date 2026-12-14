@@ -785,6 +785,178 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
         });
     }
 
+    // Remove selected key frames from one property track. Use an empty keys array
+    // on set_timeline_keyframes to drop the whole track instead.
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001.")));
+        properties.insert(
+            QStringLiteral("property"),
+            enumProp(keyFrameProperties(),
+                     QStringLiteral("Track property whose key frames should be removed.")));
+        properties.insert(
+            QStringLiteral("frames"),
+            arrayProp(QStringLiteral("integer"),
+                      QStringLiteral("Frame indices to remove. Each must exist.")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("remove_timeline_keyframes"), QStringLiteral("删除时间轴关键帧"),
+            QStringLiteral("Remove selected key frames from one property track. One undo "
+                           "step; the track is dropped when its last frame is removed."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite},
+            QStringLiteral("animation"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("property"),
+                          QStringLiteral("frames"), QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            core::CsdEditorSession& session = document->session();
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const QString propertyName = arguments.value(QStringLiteral("property")).toString();
+            if (!keyFrameProperties().contains(propertyName)) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("不支持的属性轨道：%1。").arg(propertyName),
+                    QStringLiteral("支持 Position/Scale/RotationSkew/AnchorPoint/Alpha/"
+                                   "ZOrder/VisibleForFrame/CColor。"));
+            }
+            const std::string property = propertyName.toStdString();
+
+            const QJsonValue framesValue = arguments.value(QStringLiteral("frames"));
+            if (!framesValue.isArray() || framesValue.toArray().isEmpty() ||
+                framesValue.toArray().size() > 500) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("frames 应为 1-500 项的整数数组。"));
+            }
+            std::vector<int> frames;
+            for (const QJsonValue& value : framesValue.toArray()) {
+                if (!value.isDouble() || value.toDouble() < 0 ||
+                    value.toDouble() > 100000 ||
+                    std::floor(value.toDouble()) != value.toDouble()) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("frames 的每一项应为 0-100000 的整数。"));
+                }
+                const int frame = static_cast<int>(value.toDouble());
+                if (std::find(frames.begin(), frames.end(), frame) != frames.end()) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("frames 重复：%1。").arg(frame));
+                }
+                frames.push_back(frame);
+            }
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            if (path.empty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("场景根节点没有时间轴。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            const QString nodeName = QString::fromStdString(node->name);
+            const long actionTag = node->actionTag;
+            if (actionTag == 0 ||
+                !session.animation().findTrack(actionTag, property)) {
+                ToolResult result;
+                result.summary = QStringLiteral("节点 %1 没有 %2 关键帧轨道。")
+                                     .arg(nodeName, propertyName);
+                result.warnings.append(QStringLiteral("没有需要删除的关键帧。"));
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("actionTag"),
+                                   static_cast<qint64>(node->actionTag));
+                result.data.insert(QStringLiteral("changed"), false);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(session.revision()));
+                return result;
+            }
+
+            std::vector<core::AnimKeyRef> refs;
+            QJsonArray changes;
+            for (const int frame : frames) {
+                const core::AnimKeyFrame* existing =
+                    session.animation().findKeyFrame(actionTag, property, frame);
+                if (!existing) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("关键帧不存在：%1[%2]。").arg(propertyName).arg(frame));
+                }
+                refs.push_back(core::AnimKeyRef{actionTag, property, frame});
+                QJsonObject change;
+                change.insert(QStringLiteral("property"),
+                              QStringLiteral("%1[%2]").arg(propertyName).arg(frame));
+                change.insert(QStringLiteral("before"), keyValueJson(*existing, property));
+                change.insert(QStringLiteral("after"), QJsonValue());
+                changes.append(change);
+            }
+
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            if (!session.removeAnimationKeyFrames(refs)) {
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("删除关键帧失败。"));
+            }
+
+            QJsonObject review;
+            review.insert(QStringLiteral("docId"), docId);
+            review.insert(QStringLiteral("nodeId"), nodeId);
+            review.insert(QStringLiteral("nodeName"), nodeName);
+            review.insert(QStringLiteral("action"),
+                          QStringLiteral("remove_timeline_keyframes"));
+            review.insert(QStringLiteral("changes"), changes);
+            bridge.recordNodeChange(context.turnId, review);
+
+            ToolResult result;
+            result.summary = QStringLiteral("已删除节点 %1 的 %2 关键帧（%3 个）。")
+                                 .arg(nodeName, propertyName)
+                                 .arg(static_cast<int>(refs.size()));
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("actionTag"),
+                               static_cast<qint64>(actionTag));
+            result.data.insert(QStringLiteral("removedCount"),
+                               static_cast<int>(refs.size()));
+            result.data.insert(QStringLiteral("changed"), true);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
     // Replace the FrameEvent timeline of the node's ActionTag.
     {
         QJsonObject properties = docIdSchema();

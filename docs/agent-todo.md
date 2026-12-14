@@ -266,7 +266,7 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 
 - [x] 工具定义裁剪：12.8k tokens（Edit/Full），有 prompt caching 兜底；暂不做复杂度。
   已加「工具面字节数」回归断言：`test_agent_bridge` 固化 Read/Edit/Full 的工具数与
-  紧凑 JSON 字节上限（当前 23/54/55 个，17841/53377/54374 字节；上限
+  紧凑 JSON 字节上限（当前 23/55/56 个，17841/54587/55584 字节；上限
   26/58/58 个、20000/56000/57000 字节），继续膨胀会直接失败。
 - MCP `resources` / `prompts`、session `DELETE`、SSE：对当前 CLI 主路径收益低。
 - 逐节点撤销（`undoStepIds` 子集）：依赖检查复杂，等真实需求。
@@ -347,5 +347,8 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   的关键帧，`overwrite` 控制目标帧覆盖，一次 undo step；Review 用 `属性[旧→新]`
   记录移动。工具面 23/54/55 个，39/39 测试通过。
 - 2026-12-14：资源目录可发现性。`get_resources` 与 `verify_workspace_resources` 在
-  `dir` 不存在时提示 csdRoot/csbRoot 的顶层目录（`docIds` 的 NOT_FOUND 不追加），
-  避免模型继续猜目录名。39/39 测试通过。
+  `dir` 不存在时提示 csdRoot/csbRoot 的顶层目录（`docIds` 的 NOT_FOUND 不追加，
+  verify 只列 csdRoot），避免模型继续猜目录名。39/39 测试通过。
+- 2026-12-14：新增 `remove_timeline_keyframes`。按 `frames` 删除指定关键帧，删到空
+  自动移除轨道，一次 undo step；重复删除已不存在的帧不报错（轨道已空时 no-op）。
+  工具面 23/55/56 个，39/39 测试通过。

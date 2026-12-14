@@ -5194,6 +5194,77 @@ int main(int argc, char** argv) {
         assert(host.document.session().animation().findKeyFrame(10, "Alpha", 20) != nullptr);
     }
 
+    // Removing selected key frames deletes only those frames; the track drops
+    // when its last frame is removed, and the whole turn is undoable.
+    {
+        const AgentBridge::Turn removeTurn = bridge.beginTurn(Profile::Edit);
+        const QString removeSession = initSession(port, removeTurn.token.toLatin1());
+        auto callRemove = [&](QJsonObject arguments) {
+            return callTool(port, removeTurn.token.toLatin1(), removeSession,
+                            QStringLiteral("remove_timeline_keyframes"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto revision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        auto codeOf = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        QJsonObject remove;
+        remove.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        remove.insert(QStringLiteral("property"), QStringLiteral("Alpha"));
+        remove.insert(QStringLiteral("frames"), QJsonArray{0});
+        remove.insert(QStringLiteral("expectedRevision"), revision());
+        const QJsonObject removed = callRemove(remove);
+        assert(removed.value(QStringLiteral("ok")).toBool());
+        assert(removed.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("removedCount"))
+                   .toInt() == 1);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 0) == nullptr);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 20) != nullptr);
+
+        QJsonObject last;
+        last.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        last.insert(QStringLiteral("property"), QStringLiteral("Alpha"));
+        last.insert(QStringLiteral("frames"), QJsonArray{20});
+        last.insert(QStringLiteral("expectedRevision"), revision());
+        const QJsonObject removedLast = callRemove(last);
+        assert(removedLast.value(QStringLiteral("ok")).toBool());
+        assert(host.document.session().animation().findTrack(10, "Alpha") == nullptr);
+
+        // The track is gone now, so repeating is a no-op rather than an error.
+        QJsonObject repeat = last;
+        repeat.insert(QStringLiteral("expectedRevision"), revision());
+        const QJsonObject repeatResult = callRemove(repeat);
+        assert(repeatResult.value(QStringLiteral("ok")).toBool());
+        assert(!repeatResult.value(QStringLiteral("data"))
+                    .toObject()
+                    .value(QStringLiteral("changed"))
+                    .toBool());
+
+        QJsonObject empty = remove;
+        empty.insert(QStringLiteral("frames"), QJsonArray());
+        empty.insert(QStringLiteral("expectedRevision"), revision());
+        assert(codeOf(callRemove(empty)) == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject badProperty = remove;
+        badProperty.insert(QStringLiteral("property"), QStringLiteral("FileData"));
+        badProperty.insert(QStringLiteral("expectedRevision"), revision());
+        assert(codeOf(callRemove(badProperty)) == QStringLiteral("INVALID_ARGS"));
+
+        assert(bridge.endTurn(removeTurn.turnId));
+        QString removeUndoError;
+        assert(bridge.undoTurn(removeTurn.turnId, &removeUndoError));
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 0) != nullptr);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 20) != nullptr);
+    }
+
     // save_document writes the document back to disk and no-ops when clean.
     {
         const std::string sourceBeforeSave =
