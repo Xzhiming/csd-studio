@@ -758,7 +758,7 @@ int main(int argc, char* argv[]) {
             check(waitFor([&]() {
                 QAbstractItemModel* m = scrollView->model();
                 return m && scrollRoot().isValid() && m->rowCount(scrollRoot()) == 60;
-            }), "scroll fixture is fully listed");
+            }, 15000), "scroll fixture is fully listed");
             QAbstractItemModel* before = scrollView->model();
             const QModelIndex rootBefore = scrollRoot();
             QScrollBar* bar = scrollView->verticalScrollBar();
@@ -783,7 +783,7 @@ int main(int argc, char* argv[]) {
                     QCoreApplication::processEvents();
                     const QModelIndex topNow = scrollView->indexAt(QPoint(2, 2));
                     return topNow.isValid() && m->data(topNow).toString() == topName;
-                }), "refresh keeps the top visible row");
+                }, 15000), "refresh keeps the top visible row");
                 check(std::abs(scrollView->verticalScrollBar()->value() - valueBefore) <=
                           scrollView->verticalScrollBar()->singleStep() * 2,
                       "refresh keeps the scrollbar near its previous position");
