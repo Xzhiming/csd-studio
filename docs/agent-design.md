@@ -717,6 +717,7 @@ bool undoTurn(const std::vector<std::string>& stepIds, std::string* err);
 | `csd-atlas-and-resources` | `.csi`、plist、`MarkedSubImage`、散图、图集子图选择、资源缺失 |
 | `csd-atlas-packing` | 散图合图：新建/更新 `.csi`、图集边长与格式、生成 png/plist、读回帧并绑定 |
 | `csd-timeline` | ActionTag、属性轨道、关键帧、缓动、FrameEvent、片段管理 |
+| `csd-animation` | 动画生成工作流：文字/分镜/序列帧/参考截帧 → 帧表 → 关键帧与片段 → 抽帧验证 |
 | `csd-export-and-diagnostics` | 保存、Lint、CSB 导出、常见失败与验证（合图见 `csd-atlas-packing`） |
 | `csd-preview-verification` | 适配预览、设备切换、布局 bounds、截图、时间轴播放 |
 
@@ -1858,6 +1859,13 @@ P3 进度（12-14）续四十：Review 逐节点撤销——`dispatchTool` 在�
 节点改动、本轮之后文档又被编辑或撤销、文档已关闭或已整轮撤销时拒绝并给出原因。
 底层复用 `undoRangeTo`，不重放 patch；审计记 `turn.undo_node`。部分撤销后整轮撤销/
 重做不再可用，Review 行保留但按钮禁用。
+
+P3 进度（12-14）续四十一：动画生成工作流——新增第 9 个内置 Skill `csd-animation`
+（manifest revision 1），把输入形态固定为三类：文字描述、分镜/序列帧、参考视频截帧
+（视频须先由用户导出帧，应用不解码）。流程为「前置检查 → 帧表规划（未知帧率按 30fps
+并注明）→ 先建 clip 再按节点/属性写关键帧 → 抽 3～5 帧截图或与参考图 diff →
+读回 `get_timeline` 校验」，并规定修正预算与完成证据；同时补齐 `csd-timeline`
+manifest 中遗漏的 `move_timeline_keyframes` / `remove_timeline_keyframes` 工具项。
 
 ---
 

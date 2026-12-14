@@ -266,12 +266,12 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 
 - [x] 工具定义裁剪：12.8k tokens（Edit/Full），有 prompt caching 兜底；暂不做复杂度。
   已加「工具面字节数」回归断言：`test_agent_bridge` 固化 Read/Edit/Full 的工具数与
-  紧凑 JSON 字节上限（当前 23/55/56 个，17616/53297/54278 字节；上限
+  紧凑 JSON 字节上限（当前 23/56/57 个，17616/54148/55129 字节；上限
   26/58/58 个、20000/56000/57000 字节），并新增单工具 2800 字节上限，
   避免单个 schema 无节制膨胀。
 - [x] MCP `resources` / `prompts`、session `DELETE`：已实现（Skill 资源/Prompt、DELETE 终止会话）；SSE 仍不做，`GET /mcp` 返回 405。
-- 逐节点撤销（`undoStepIds` 子集）：依赖检查复杂，等真实需求。
-- 动画生成工作流：先定义输入形态（参考视频 / 序列帧 / 文字）与验收标准。
+- [x] 逐节点撤销：`undo_node_changes` + Review「撤销此节点」，仅允许末尾连续步骤；共享步骤 / 后续改动 / 已关闭或已整轮撤销的文档拒绝。
+- [x] 动画生成工作流：新增内置 Skill `csd-animation`（revision 1），明确文字 / 分镜序列帧 / 参考截帧三类输入、30fps 缺省、帧表与抽帧验收；同时修复 `csd-timeline` manifest 漏列 move/remove 工具。
 - [x] 全局会话留存、日志轮转 / 导出脱敏：留存与轮转已有实现
   （`AgentSessionRetention` 自动清理仅审计目录 + 历史面板的显式清理；
   `AgentAuditLog` 超阈值轮转为 `.1`）。导出脱敏补齐：Markdown 导出时把 home
@@ -369,3 +369,6 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   `undo_node_changes` 工具与 Review「撤销此节点」按钮；只允许节点步骤构成本轮末尾
   连续区间，共享步骤、后续改动、关闭或已撤销文档均拒绝。工具面 23/56/57 个，
   39/39 测试通过。
+- 2026-12-14：动画生成工作流 Skill。新增 `csd-animation`（revision 1），覆盖文字/
+  分镜序列帧/参考截帧三类输入、未知帧率按 30fps、先 clip 后关键帧、抽帧截图或
+  参考图 diff 验收；补齐 csd-timeline manifest 漏列的 move/remove 工具。39/39 测试通过。

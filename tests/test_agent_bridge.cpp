@@ -1342,7 +1342,7 @@ int main(int argc, char** argv) {
                                       .toObject()
                                       .value(QStringLiteral("skills"))
                                       .toArray();
-        assert(skills.size() == 8);
+        assert(skills.size() == 9);
         assert(!listed.value(QStringLiteral("data"))
                     .toObject()
                     .value(QStringLiteral("sourceDir"))
@@ -1351,6 +1351,7 @@ int main(int argc, char** argv) {
         bool sawTimeline = false;
         bool sawDesignToUi = false;
         bool sawAtlasPacking = false;
+        bool sawAnimation = false;
         for (const QJsonValue& value : skills) {
             const QJsonObject skill = value.toObject();
             assert(skill.value(QStringLiteral("available")).toBool());
@@ -1372,10 +1373,19 @@ int main(int argc, char** argv) {
                            .toArray()
                            .contains(QJsonValue(QStringLiteral("pack_atlas"))));
             }
+            if (skill.value(QStringLiteral("name")).toString() ==
+                QStringLiteral("csd-animation")) {
+                sawAnimation = true;
+                const QJsonArray tools =
+                    skill.value(QStringLiteral("tools")).toArray();
+                assert(tools.contains(QJsonValue(QStringLiteral("set_timeline_keyframes"))));
+                assert(tools.contains(QJsonValue(QStringLiteral("capture_viewport"))));
+            }
         }
         assert(sawTimeline);
         assert(sawDesignToUi);
         assert(sawAtlasPacking);
+        assert(sawAnimation);
 
         // The design-image template points at the Skill, the target document
         // and the verification loop; an empty doc id falls back to "当前活动文档".

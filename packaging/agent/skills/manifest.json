@@ -1,5 +1,5 @@
 {
-  "revision": 8,
+  "revision": 9,
   "skills": [
     {
       "name": "csd-ui-composition",
@@ -80,6 +80,8 @@
       "tools": [
         "get_timeline",
         "set_timeline_keyframes",
+        "move_timeline_keyframes",
+        "remove_timeline_keyframes",
         "set_animation_events",
         "set_animation_clip",
         "get_node"
@@ -152,6 +154,38 @@
         "rename_node",
         "select_nodes",
         "get_layout_bounds",
+        "capture_viewport",
+        "compare_viewport_to_image",
+        "run_lint",
+        "get_lint_issues"
+      ],
+      "requires": ["ProjectRead", "DocumentRead", "SceneWrite", "NodePropertyWrite", "ViewCapture"]
+    },
+    {
+      "name": "csd-animation",
+      "revision": 1,
+      "sha256": "0d08d6456413b436ccc5f3aceb044f7702b7aa0f189f09ce27172f6770f87287",
+      "description": "Build or revise a Cocos Studio timeline animation from a text brief, storyboard/sequence frames, or reference-video frames: plan a frame table, write keyframes and clip ranges, then verify sampled frames visually.",
+      "tools": [
+        "read_skill",
+        "get_documents",
+        "get_editor_state",
+        "get_hierarchy",
+        "get_node",
+        "get_nodes",
+        "find_nodes",
+        "get_timeline",
+        "get_preview_state",
+        "get_resources",
+        "read_asset_image",
+        "set_animation_clip",
+        "set_timeline_keyframes",
+        "move_timeline_keyframes",
+        "remove_timeline_keyframes",
+        "set_animation_events",
+        "set_timeline_frame",
+        "play_timeline",
+        "set_node_visible",
         "capture_viewport",
         "compare_viewport_to_image",
         "run_lint",
