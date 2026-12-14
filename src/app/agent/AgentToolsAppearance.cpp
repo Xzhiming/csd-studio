@@ -60,10 +60,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
         properties.insert(QStringLiteral("alpha"),
                           integerProp(0, 255, 255,
                                       QStringLiteral("Node opacity 0-255 (attr Alpha).")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_node_alpha"), QStringLiteral("设置节点透明度"),
             QStringLiteral("Set the node's Alpha attribute. Undoable; same value is a no-op."),
@@ -167,10 +164,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                           stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
         properties.insert(QStringLiteral("visible"),
                           boolProp(true, QStringLiteral("true shows the node, false hides it.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_node_visible"), QStringLiteral("设置节点可见性"),
             QStringLiteral("Set the node's VisibleForFrame attribute. Undoable; same value "
@@ -291,10 +285,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
         properties.insert(QStringLiteral("nodeId"),
                           stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
         properties.insert(QStringLiteral("color"), colorSchema);
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_node_color"), QStringLiteral("设置节点颜色"),
             QStringLiteral("Set the node's CColor (partial RGBA). The a channel is "
@@ -406,10 +397,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                                           "rejected with UNSUPPORTED."));
         propsSchema.insert(QStringLiteral("additionalProperties"), true);
         properties.insert(QStringLiteral("props"), propsSchema);
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_node_props"), QStringLiteral("设置节点属性"),
             QStringLiteral("Write whitelisted node attributes. Unknown properties are "
@@ -626,10 +614,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                                    QStringLiteral("Horizontal alignment.")));
         properties.insert(QStringLiteral("outline"), outlineSchema);
         properties.insert(QStringLiteral("shadow"), shadowSchema);
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_node_text"), QStringLiteral("设置文本节点"),
             QStringLiteral("Update text, font size, alignment, outline or shadow of a text "

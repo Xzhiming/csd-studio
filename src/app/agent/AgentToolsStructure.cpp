@@ -53,10 +53,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                           vec2Schema(QStringLiteral("x"), QStringLiteral("y")));
         properties.insert(QStringLiteral("size"),
                           vec2Schema(QStringLiteral("width"), QStringLiteral("height")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("create_node"), QStringLiteral("新建节点"),
             QStringLiteral("Create one node under a parent. Undoable as one step."),
@@ -210,10 +207,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                           arrayProp(QStringLiteral("string"),
                                     QStringLiteral("Node IDs to delete. The scene root is "
                                                    "not deletable.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("delete_nodes"), QStringLiteral("删除节点"),
             QStringLiteral("Delete nodes and their subtrees. Undoable as one turn step."),
@@ -370,10 +364,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                           schemaProp(QStringLiteral("integer"),
                                      QStringLiteral("Insert index in the target parent. "
                                                     "Defaults to append.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("move_nodes"), QStringLiteral("移动节点"),
             QStringLiteral("Move/reparent nodes. Undoable as one turn step."),
@@ -545,10 +536,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                                      QStringLiteral("Insert index under parentNodeId; "
                                                     "requires parentNodeId. Defaults to "
                                                     "append.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("duplicate_nodes"), QStringLiteral("复制节点"),
             QStringLiteral("Deep-copy nodes (and their subtrees) as the next sibling, or "

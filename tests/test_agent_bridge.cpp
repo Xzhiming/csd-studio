@@ -6066,8 +6066,22 @@ int main(int argc, char** argv) {
                 QJsonDocument(tools).toJson(QJsonDocument::Compact).size();
             std::cout << "tool surface " << budget.label << ": " << tools.size()
                       << " tools, " << bytes << " bytes\n";
+
             assert(tools.size() <= budget.maxTools);
             assert(bytes <= budget.maxBytes);
+            // No single tool may balloon: a tool over this size is usually a
+            // sign that its schema should be split or its prose trimmed.
+            for (const QJsonValue& value : tools) {
+                const QJsonObject tool = value.toObject();
+                const int toolBytes =
+                    QJsonDocument(tool).toJson(QJsonDocument::Compact).size();
+                if (toolBytes > 2800) {
+                    std::cerr << "tool too large: "
+                              << tool.value("name").toString().toStdString() << " "
+                              << toolBytes << " bytes\n";
+                }
+                assert(toolBytes <= 2800);
+            }
         }
     }
 

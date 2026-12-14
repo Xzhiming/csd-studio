@@ -155,8 +155,13 @@ QJsonObject docRefJson(AgentBridge& bridge, EditorDocument* document) {
 QJsonObject docIdSchema() {
     QJsonObject properties;
     properties.insert(QStringLiteral("docId"),
-                      stringProp(QStringLiteral("Document ID. Defaults to the active document.")));
+                      stringProp(QStringLiteral("Omit for the active document.")));
     return properties;
+}
+
+QJsonObject expectedRevisionProp() {
+    return schemaProp(QStringLiteral("integer"),
+                      QStringLiteral("Last seen revision; mismatch returns STALE_REVISION."));
 }
 
 QStringList previewDeviceIds(const AgentHost& host) {

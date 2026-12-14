@@ -139,10 +139,7 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
                                      "a boolean for VisibleForFrame, and {r,g,b,a} for "
                                      "CColor. easing is {type, points?} and is only written "
                                      "when supplied. An empty array removes the whole track.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_timeline_keyframes"), QStringLiteral("写入时间轴关键帧"),
             QStringLiteral("Upsert key frames on one property track of the node's "
@@ -548,10 +545,7 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
             QStringLiteral("overwrite"),
             boolProp(true, QStringLiteral("Replace a key already at the destination frame. "
                                           "Default true.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("move_timeline_keyframes"), QStringLiteral("平移时间轴关键帧"),
             QStringLiteral("Shift key frames on one property track by a frame delta, "
@@ -799,10 +793,7 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
             QStringLiteral("frames"),
             arrayProp(QStringLiteral("integer"),
                       QStringLiteral("Frame indices to remove. Each must exist.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("remove_timeline_keyframes"), QStringLiteral("删除时间轴关键帧"),
             QStringLiteral("Remove selected key frames from one property track. One undo "
@@ -967,10 +958,7 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
             arrayProp(QStringLiteral("object"),
                       QStringLiteral("Event markers: {frame, value}. An empty array "
                                      "removes the FrameEvent track.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_animation_events"), QStringLiteral("写入动画事件"),
             QStringLiteral("Replace the node's FrameEvent track with the given markers. "
@@ -1175,10 +1163,7 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
             QStringLiteral("speed"),
             schemaProp(QStringLiteral("number"),
                        QStringLiteral("Animation speed, greater than 0.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_animation_clip"), QStringLiteral("编辑动画片段"),
             QStringLiteral("Create/rename/remove a clip range, or update the animation "

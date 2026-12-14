@@ -33,10 +33,10 @@ Agent 功能本身已经比较完整，当前真正值得先做的不是「补�
 
 | 测量项 | 方法 | 结果 |
 | --- | --- | --- |
-| 全量测试 | `ctest --test-dir build-debug` | **37/37 通过**，约 33s |
-| 工具面（Read） | `toolsJson(Profile::Read)` | 23 个工具，17.4 KB，约 **4.4k tokens** |
-| 工具面（Edit） | `toolsJson(Profile::Edit)` | 53 个工具，50.6 KB，约 **12.9k tokens** |
-| 工具面（Export/Full） | `toolsJson(Profile::Export/Full)` | 54 个工具，51.5 KB，约 **13.2k tokens** |
+| 全量测试 | `ctest --test-dir build-debug` | **39/39 通过**，约 33s |
+| 工具面（Read） | `toolsJson(Profile::Read)` | 23 个工具，17.5 KB，约 **4.4k tokens** |
+| 工具面（Edit） | `toolsJson(Profile::Edit)` | 55 个工具，53.2 KB，约 **13.3k tokens** |
+| 工具面（Export/Full） | `toolsJson(Profile::Export/Full)` | 56 个工具，54.1 KB，约 **13.5k tokens** |
 | transcript 写入/读取 | 临时基准（已还原） | 1000 条 1ms/2ms；5000 条 **8ms/10ms** |
 | 长会话视图构建 | 临时基准（已还原） | 100 轮 15ms；500 轮 82ms；1000 轮 **178ms** |
 | 流式增量渲染 | 临时基准（已还原） | 节流前 100 delta **86ms**；300 delta **774ms**；500 delta **2176ms**；节流后 500 delta **约 850ms** |
@@ -266,8 +266,9 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 
 - [x] 工具定义裁剪：12.8k tokens（Edit/Full），有 prompt caching 兜底；暂不做复杂度。
   已加「工具面字节数」回归断言：`test_agent_bridge` 固化 Read/Edit/Full 的工具数与
-  紧凑 JSON 字节上限（当前 23/55/56 个，17841/54587/55584 字节；上限
-  26/58/58 个、20000/56000/57000 字节），继续膨胀会直接失败。
+  紧凑 JSON 字节上限（当前 23/55/56 个，17517/53198/54179 字节；上限
+  26/58/58 个、20000/56000/57000 字节），并新增单工具 2800 字节上限，
+  避免单个 schema 无节制膨胀。
 - MCP `resources` / `prompts`、session `DELETE`、SSE：对当前 CLI 主路径收益低。
 - 逐节点撤销（`undoStepIds` 子集）：依赖检查复杂，等真实需求。
 - 动画生成工作流：先定义输入形态（参考视频 / 序列帧 / 文字）与验收标准。
@@ -352,3 +353,7 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 - 2026-12-14：新增 `remove_timeline_keyframes`。按 `frames` 删除指定关键帧，删到空
   自动移除轨道，一次 undo step；重复删除已不存在的帧不报错（轨道已空时 no-op）。
   工具面 23/55/56 个，39/39 测试通过。
+- 2026-12-14：工具面预算治理。expectedRevision / docId 的重复描述收敛为共享
+  `expectedRevisionProp()` 与短文案，裁剪 `suggest_atlas_groups`、`pack_atlas`、
+  `compare_viewport_to_image` 的长描述；Edit 54587→53198 字节、Full 55584→54179
+  字节，并加单工具 2800 字节回归上限。39/39 测试通过。

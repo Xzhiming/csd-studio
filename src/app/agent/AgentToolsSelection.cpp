@@ -154,10 +154,7 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
             enumProp({QStringLiteral("selection"), QStringLiteral("parent"),
                       QStringLiteral("canvas")},
                      QStringLiteral("Reference box. Defaults to selection.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("align_nodes"), QStringLiteral("对齐节点"),
             QStringLiteral("Align nodes to the selection bounding box using the editor's "
@@ -354,10 +351,7 @@ void registerSelectionTools(ToolRegistry& registry, AgentBridge& bridge) {
             enumProp({QStringLiteral("selection"), QStringLiteral("parent"),
                       QStringLiteral("canvas")},
                      QStringLiteral("Span to distribute across. Defaults to selection.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("distribute_nodes"), QStringLiteral("等距分布节点"),
             QStringLiteral("Evenly distribute nodes between the outermost two using the "

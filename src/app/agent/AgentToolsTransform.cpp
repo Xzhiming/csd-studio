@@ -42,10 +42,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
         QJsonObject properties = docIdSchema();
         properties.insert(QStringLiteral("nodeId"),
                           stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         properties.insert(QStringLiteral("position"),
                           vec2Schema(QStringLiteral("x"), QStringLiteral("y")));
         properties.insert(QStringLiteral("size"),
@@ -276,10 +273,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
         properties.insert(
             QStringLiteral("name"),
             stringProp(QStringLiteral("New Name attribute. 1-200 characters.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("rename_node"), QStringLiteral("重命名节点"),
             QStringLiteral("Rename a node by writing its Name attribute. Undoable as one step."),
@@ -440,10 +434,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
         properties.insert(QStringLiteral("edge"), objectSchema(edgeProps, QStringList()));
         properties.insert(QStringLiteral("stretch"),
                           objectSchema(stretchProps, QStringList()));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_layout"), QStringLiteral("设置节点布局"),
             QStringLiteral("Update LayoutComponent margins, percent position/size "

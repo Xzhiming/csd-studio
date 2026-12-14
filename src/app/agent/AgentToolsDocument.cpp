@@ -107,10 +107,7 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
     // tab; the host updates the tab title and lint cache without showing dialogs.
     {
         QJsonObject properties = docIdSchema();
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("save_document"), QStringLiteral("保存文档"),
             QStringLiteral("Write the document back to its .csd path. No-op when clean; "

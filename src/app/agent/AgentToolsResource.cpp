@@ -54,10 +54,7 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
                           stringProp(QStringLiteral("Atlas plist path; requires frame.")));
         properties.insert(QStringLiteral("frame"),
                           stringProp(QStringLiteral("Frame key inside plist; requires plist.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_node_resource"), QStringLiteral("绑定节点资源"),
             QStringLiteral("Bind an image, font or sub-scene reference. Paths must exist inside "
@@ -300,10 +297,7 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
         properties.insert(QStringLiteral("bottom"),
                           integerProp(0, 100000, 0,
                                       QStringLiteral("Bottom inset in source pixels.")));
-        properties.insert(QStringLiteral("expectedRevision"),
-                          schemaProp(QStringLiteral("integer"),
-                                     QStringLiteral("Document revision the caller last saw. "
-                                                    "Mismatch is rejected with STALE_REVISION.")));
+        properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("set_scale9"), QStringLiteral("设置九宫格"),
             QStringLiteral("Set the nine-slice insets of a node's image. Insets are validated "

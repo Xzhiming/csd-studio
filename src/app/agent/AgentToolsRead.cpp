@@ -1197,10 +1197,10 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
             makeMeta(
                 QStringLiteral("compare_viewport_to_image"),
                 QStringLiteral("对比画布与设计稿"),
-                QStringLiteral("Capture the viewport and compare it with a project image "
-                               "(design mock-up). The design is scaled onto the viewport's "
-                               "pixel grid; returns a composite image, the diff ratio and "
-                               "the largest differing regions. Read-only."),
+                QStringLiteral("Capture the viewport and compare it with a project "
+                               "image (design mock-up). Returns a composite image, "
+                               "the diff ratio and the largest differing regions. "
+                               "Read-only."),
                 {ToolEffect::ViewCapture, ToolEffect::ProjectRead},
                 QStringLiteral("preview"),
                 objectSchema(properties, {QStringLiteral("path")}), false),

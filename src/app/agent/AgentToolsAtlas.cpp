@@ -110,12 +110,9 @@ void registerAtlasTools(ToolRegistry& registry, AgentBridge& bridge) {
             makeMeta(
                 QStringLiteral("suggest_atlas_groups"), QStringLiteral("建议图集分组"),
                 QStringLiteral("Scan loose project images and propose .csi atlas "
-                               "groups grouped by directory and filename prefix, "
-                               "with an estimated square power-of-two side and "
-                               "pack_atlas arguments (combine with this group's "
-                               "images). Existing .csi "
-                               "paths are avoided with a suffix; override csiPath "
-                               "when intentionally rebuilding one. Read-only."),
+                               "groups by directory and filename prefix, with "
+                               "estimated side and pack_atlas arguments. Existing "
+                               "atlases get a suffixed path. Read-only."),
                 {ToolEffect::ProjectRead}, QStringLiteral("asset"),
                 objectSchema(properties, QStringList())),
             [](const QJsonObject& arguments, const ToolContext& context) {
@@ -566,11 +563,10 @@ void registerAtlasTools(ToolRegistry& registry, AgentBridge& bridge) {
         boolProp(true, QStringLiteral("Overwrite existing plist and texture outputs.")));
     ToolMeta meta = makeMeta(
         QStringLiteral("pack_atlas"), QStringLiteral("生成图集"),
-        QStringLiteral("Create or update a Cocos Studio .csi SpriteSheet project and "
-                       "pack it into a PNG/JPG + plist under the res root. Pass images "
-                       "to replace the sub-image list (required for a new .csi); omit "
-                       "it to repack the existing project, optionally with a new "
-                       "side/exportType/padding."),
+        QStringLiteral("Create or update a Cocos Studio .csi SpriteSheet and pack "
+                       "it into PNG/JPG + plist under the res root. Pass images for "
+                       "a new or replaced sub-image list; omit to repack the existing "
+                       "atlas."),
         {ToolEffect::AtlasWrite}, QStringLiteral("asset"),
         objectSchema(properties, {QStringLiteral("csiPath")}));
     meta.minProfile = Profile::Edit;
