@@ -1,5 +1,6 @@
 #include "app/agent/AgentEnvCheck.h"
 
+#include <QHostAddress>
 #include <QNetworkProxy>
 #include <QProcess>
 #include <QTcpSocket>
@@ -77,6 +78,19 @@ AgentEnvCheck::AgentEnvCheck(QObject* parent)
     connect(proxySocket_, &QTcpSocket::connected, this, [this]() {
         if (!running_ || step_ != 5) return;
         proxyTimer_->stop();
+        // On macOS 15 with Qt 6.8, a refused non-blocking loopback connect can
+        // emit connected() even though getpeername() failed (peerPort == 0).
+        if (proxySocket_->peerPort() == 0 || proxySocket_->peerAddress().isNull()) {
+            const QString message = proxySocket_->errorString();
+            proxySocket_->abort();
+            const QString reason =
+                (message.isEmpty() || message == QLatin1String("Unknown error"))
+                    ? QStringLiteral("连接被拒绝")
+                    : message;
+            finishStep(Status::Fail,
+                       QStringLiteral("无法连接：%1。请确认代理已启动。").arg(reason));
+            return;
+        }
         const QString target = QStringLiteral("%1:%2")
                                    .arg(proxySocket_->peerName())
                                    .arg(proxySocket_->peerPort());
