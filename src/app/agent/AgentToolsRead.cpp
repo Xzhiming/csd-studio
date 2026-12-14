@@ -898,20 +898,120 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
 
     {
         QJsonObject properties = docIdSchema();
-        properties.insert(QStringLiteral("nodeId"),
-                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2.")));
+        properties.insert(
+            QStringLiteral("nodeId"),
+            stringProp(QStringLiteral("Stable node ID, e.g. tag:1001 or path:0/2. "
+                                      "Omit to list every animated node with a "
+                                      "per-track summary.")));
         registry.add(
             makeMeta(
                 QStringLiteral("get_timeline"), QStringLiteral("读取时间轴"),
                 QStringLiteral("Read the document animation clips and the tracks that "
-                               "belong to this node's ActionTag."),
+                               "belong to one node's ActionTag. Omit nodeId to list "
+                               "every animated node and its track summary."),
                 {ToolEffect::DocumentRead}, QStringLiteral("animation"),
-                objectSchema(properties, {QStringLiteral("nodeId")})),
+                objectSchema(properties, QStringList())),
             [&bridge](const QJsonObject& arguments, const ToolContext&) {
                 EditorDocument* document = nullptr;
                 QString docId;
                 ToolResult error;
                 if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+                const QString requestedNodeId =
+                    arguments.value(QStringLiteral("nodeId")).toString().trimmed();
+                if (requestedNodeId.isEmpty()) {
+                    const core::SceneNode* treeRoot = document->session().sceneRoot();
+                    if (!treeRoot) {
+                        return ToolResult::failure(
+                            QStringLiteral("NOT_FOUND"),
+                            QStringLiteral("文档没有场景根节点。"));
+                    }
+                    const AgentBridge::NodeIndex index =
+                        bridge.buildNodeIndex(*treeRoot);
+                    QHash<long, QString> idByTag;
+                    QHash<long, QString> nameByTag;
+                    for (auto it = index.byId.constBegin();
+                         it != index.byId.constEnd(); ++it) {
+                        const core::SceneNode* candidate =
+                            document->session().nodeAt(it.value());
+                        if (!candidate || candidate->actionTag == 0) continue;
+                        if (idByTag.contains(candidate->actionTag)) continue;
+                        idByTag.insert(candidate->actionTag, it.key());
+                        nameByTag.insert(candidate->actionTag,
+                                         QString::fromStdString(candidate->name));
+                    }
+
+                    const core::AnimationData& anim = document->session().animation();
+                    QHash<long, QJsonArray> tracksByTag;
+                    std::vector<long> tagOrder;
+                    for (const core::AnimTrack& track : anim.tracks) {
+                        if (!tracksByTag.contains(track.actionTag)) {
+                            tagOrder.push_back(track.actionTag);
+                            tracksByTag.insert(track.actionTag, QJsonArray());
+                        }
+                        QJsonObject entry;
+                        entry.insert(QStringLiteral("property"),
+                                     QString::fromStdString(track.property));
+                        entry.insert(QStringLiteral("keyCount"),
+                                     static_cast<int>(track.frames.size()));
+                        if (!track.frames.empty()) {
+                            entry.insert(QStringLiteral("firstFrame"),
+                                         track.frames.front().frameIndex);
+                            entry.insert(QStringLiteral("lastFrame"),
+                                         track.frames.back().frameIndex);
+                        }
+                        QJsonArray tracks = tracksByTag.value(track.actionTag);
+                        tracks.append(entry);
+                        tracksByTag.insert(track.actionTag, tracks);
+                    }
+
+                    QJsonArray nodes;
+                    for (const long tag : tagOrder) {
+                        QJsonObject entry;
+                        const QString nodeId = idByTag.value(tag);
+                        entry.insert(QStringLiteral("nodeId"), nodeId);
+                        entry.insert(
+                            QStringLiteral("nodeName"),
+                            nodeId.isEmpty()
+                                ? QStringLiteral("(未绑定节点)")
+                                : nameByTag.value(tag));
+                        entry.insert(QStringLiteral("actionTag"),
+                                     static_cast<qint64>(tag));
+                        const QJsonArray tracks = tracksByTag.value(tag);
+                        entry.insert(QStringLiteral("trackCount"), tracks.size());
+                        entry.insert(QStringLiteral("tracks"), tracks);
+                        nodes.append(entry);
+                    }
+
+                    QJsonArray clips;
+                    for (const core::AnimClipRange& clip : anim.clips) {
+                        QJsonObject entry;
+                        entry.insert(QStringLiteral("name"),
+                                     QString::fromStdString(clip.name));
+                        entry.insert(QStringLiteral("startIndex"), clip.startIndex);
+                        entry.insert(QStringLiteral("endIndex"), clip.endIndex);
+                        clips.append(entry);
+                    }
+
+                    ToolResult result;
+                    result.summary =
+                        QStringLiteral("文档有 %1 个带动画的节点，共 %2 条轨道。")
+                            .arg(nodes.size())
+                            .arg(anim.tracks.size());
+                    result.data.insert(QStringLiteral("docId"), docId);
+                    result.data.insert(QStringLiteral("present"), anim.present);
+                    result.data.insert(QStringLiteral("duration"), anim.duration);
+                    result.data.insert(QStringLiteral("speed"),
+                                       static_cast<double>(anim.speed));
+                    result.data.insert(QStringLiteral("activeClip"),
+                                       QString::fromStdString(anim.activeName));
+                    result.data.insert(QStringLiteral("clips"), clips);
+                    result.data.insert(QStringLiteral("nodes"), nodes);
+                    result.data.insert(QStringLiteral("revision"),
+                                       static_cast<qint64>(
+                                           document->session().revision()));
+                    return result;
+                }
 
                 QString nodeId;
                 if (!requireNodeId(arguments, &nodeId, &error)) return error;

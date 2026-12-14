@@ -5863,6 +5863,32 @@ int main(int argc, char** argv) {
         }
 
         {
+            // Omitting nodeId returns the document-wide animated-node summary.
+            const QJsonObject structured =
+                callRead(QStringLiteral("get_timeline"), QJsonObject());
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data =
+                structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("present")).toBool());
+            const QJsonArray nodes = data.value(QStringLiteral("nodes")).toArray();
+            assert(!nodes.isEmpty());
+            bool sawTarget = false;
+            for (const QJsonValue& value : nodes) {
+                const QJsonObject node = value.toObject();
+                if (node.value(QStringLiteral("actionTag")).toInt() != 10) continue;
+                sawTarget = true;
+                assert(node.value(QStringLiteral("nodeId")).toString() ==
+                       QStringLiteral("tag:1001"));
+                const QJsonArray tracks =
+                    node.value(QStringLiteral("tracks")).toArray();
+                assert(node.value(QStringLiteral("trackCount")).toInt() ==
+                       tracks.size());
+                assert(tracks.size() == 2);
+            }
+            assert(sawTarget);
+        }
+
+        {
             const QJsonObject structured =
                 callRead(QStringLiteral("run_lint"), QJsonObject());
             assert(structured.value(QStringLiteral("ok")).toBool());

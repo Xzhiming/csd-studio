@@ -492,7 +492,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `read_asset_image` | 读取工程内图片，或本轮暂存的设计图附件（PNG/JPEG，按 `maxEdge` 缩放） | `path`, `maxEdge?` |
 | `get_atlas_frames` | 读取 `.plist` 图集帧信息 | `plistPath` |
 | `suggest_atlas_groups` | 分析散图，按目录 + 文件名前缀建议 `.csi` 图集分组、边长与 `pack_atlas` 参数 | `dir?`, `query?`, `maxImages?`, `maxGroups?`, `minImages?`, `padding?`, `maxSide?`, `exportType?`, `allowRotation?`, `allowTrim?`, `includePacked?` |
-| `get_timeline` | 动画片段、轨道、关键帧 | `docId`, `nodeId` |
+| `get_timeline` | 动画片段、轨道、关键帧；省略 `nodeId` 时返回全文档动画概览 | `docId`, `nodeId`（可选） |
 | `get_lint_issues` | 当前文档静态检查结果（缓存） | `docId` |
 | `run_lint` | 重新执行静态检查并刷新缓存 | `docId` |
 | `get_layout_bounds` | 适配预览后的节点最终 bounds | `docId`, `deviceId`, `nodeIds?` |
@@ -550,7 +550,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `set_layout` 的 `margins` / `percent` / `edge` / `stretch` 均已开放（P2 补齐 percent / edge / stretch）：`percent` 分别写 `PositionPercentXEnabled` / `PositionPercentYEnabled` 与 `PrePosition`，`size` 写 `PercentWidth` / `PercentHeight` 与 `PreSize`；`edge` 写 `HorizontalEdge` / `VerticalEdge`；`stretch` 写 `StretchWidthEnable` / `StretchHeightEnable`。先校验参数再写入，失败回退本轮已应用的改动；不支持的组合返回 `UNSUPPORTED`，不要用直接改属性的方式绕开联动规则。
 >
-> 时间轴写入已开放：`set_timeline_keyframes` 按 `property` 的取值类型 upsert 关键帧（`{x,y}` / 数字 / 布尔 / `{r,g,b,a}`，可选 `tween` 与 `easing`），一次调用写成一个 undo step，`keys` 传空数组表示删除整条属性轨道；`move_timeline_keyframes` 按 `delta` 平移整条或 `frames` 指定的关键帧（`overwrite` 控制目标帧覆盖），`remove_timeline_keyframes` 删除 `frames` 指定的关键帧（删到空时整条轨道移除），同样一次 undo step；`set_animation_events` 整体替换 FrameEvent 轨道（空数组表示删除）；`set_animation_clip` 处理片段的 create/rename/remove 以及文档级 `duration` / `speed`。节点没有 `ActionTag` 时由前两个工具分配唯一正值并返回 `assignedActionTag=true`，Review 记录该属性变化。支持的属性轨道为 Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor；重复写入相同值不产生修改。
+> 时间轴写入已开放：`set_timeline_keyframes` 按 `property` 的取值类型 upsert 关键帧（`{x,y}` / 数字 / 布尔 / `{r,g,b,a}`，可选 `tween` 与 `easing`），一次调用写成一个 undo step，`keys` 传空数组表示删除整条属性轨道；`move_timeline_keyframes` 按 `delta` 平移整条或 `frames` 指定的关键帧（`overwrite` 控制目标帧覆盖），`remove_timeline_keyframes` 删除 `frames` 指定的关键帧（删到空时整条轨道移除），同样一次 undo step；`get_timeline` 省略 `nodeId` 时按 ActionTag 聚合返回全文档动画概览（节点、轨道数、每轨关键帧数与首末帧）；`set_animation_events` 整体替换 FrameEvent 轨道（空数组表示删除）；`set_animation_clip` 处理片段的 create/rename/remove 以及文档级 `duration` / `speed`。节点没有 `ActionTag` 时由前两个工具分配唯一正值并返回 `assignedActionTag=true`，Review 记录该属性变化。支持的属性轨道为 Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor；重复写入相同值不产生修改。
 >
 > `open_document` 只允许打开项目内的 `.csd`（P1）；`create_document` 用与「文件 → 新建」
 > 相同的模板写入 csdRoot 内（已存在则 `CONFLICT`，不覆盖），默认打开并返回 docId，供
