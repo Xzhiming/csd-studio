@@ -289,13 +289,16 @@ bool ResourcePanel::applyPendingScroll(bool force) {
     }
     if (!idx.isValid()) {
         if (!force) return false;
-        // The anchored row is gone (deleted/renamed); fall back to the raw offset so
-        // the list still lands near where the user left it.
+        // The anchored row is simply not loaded yet on a slow filesystem. Applying
+        // the remembered raw value now would clamp it to the current, still-growing
+        // range and lose the position for good. Use it only as a provisional fallback
+        // and keep the anchor so a later range growth can still land on the row.
         if (QScrollBar* bar = treeView_->verticalScrollBar()) {
+            applyingScroll_ = true;
             bar->setValue(pendingScroll_.value);
+            applyingScroll_ = false;
         }
-        pendingScroll_ = ScrollAnchor{};
-        return true;
+        return false;
     }
     applyingScroll_ = true;
     treeView_->scrollTo(idx, QAbstractItemView::PositionAtTop);

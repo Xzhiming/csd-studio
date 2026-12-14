@@ -295,11 +295,15 @@ void SmokeRunner::schedule(QApplication& app, const core::WorkspacePaths& paths,
             mime.setData(kResourcePathMimeType, path.toUtf8());
             // A synthetic drop must arrive after its enter/move events: QWidget
             // only treats a Drop as a drop-site event once a drag entered.
-            QDragEnterEvent enter(QPointF(20, 20), Qt::CopyAction, &mime,
-                                  Qt::LeftButton, Qt::NoModifier);
+            // QPoint keeps this compiling against Qt < 6.16, whose drag events
+            // only take QPoint; the QPointF overload was added in 6.16.
+            QT_IGNORE_DEPRECATIONS(
+                QDragEnterEvent enter(QPoint(20, 20), Qt::CopyAction, &mime,
+                                      Qt::LeftButton, Qt::NoModifier);)
             QApplication::sendEvent(panel, &enter);
-            QDragMoveEvent move(QPointF(20, 20), Qt::CopyAction, &mime,
-                                Qt::LeftButton, Qt::NoModifier);
+            QT_IGNORE_DEPRECATIONS(
+                QDragMoveEvent move(QPoint(20, 20), Qt::CopyAction, &mime,
+                                    Qt::LeftButton, Qt::NoModifier);)
             QApplication::sendEvent(panel, &move);
             QDropEvent drop(QPointF(20, 20), Qt::CopyAction, &mime,
                             Qt::LeftButton, Qt::NoModifier);

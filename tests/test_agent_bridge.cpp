@@ -635,16 +635,13 @@ int main(int argc, char** argv) {
     writeFile(outsideDir + QStringLiteral("/evil.plist"),
               QByteArray(R"(<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>frames</key><dict/></dict></plist>)"));
+#ifndef Q_OS_WIN
     const bool escapeDirLinked =
         QFile::link(outsideDir, csdRoot + QStringLiteral("/escape"));
     const bool escapeFileLinked =
         QFile::link(outsideDir + QStringLiteral("/secret.csd"),
                     csdRoot + QStringLiteral("/images/secret-link.csd"));
-#ifndef Q_OS_WIN
     assert(escapeDirLinked && escapeFileLinked);
-#else
-    Q_UNUSED(escapeDirLinked);
-    Q_UNUSED(escapeFileLinked);
 #endif
 
     FakeHost host(root, csdRoot, csbRoot);
@@ -1822,6 +1819,8 @@ int main(int argc, char** argv) {
   <FilePathData Path="refs/fixture2.png" />
 </SpriteSheet>)js"));
         // A .csd symlinked from outside the workspace must not contribute refs.
+        // Windows link creation is not a symlink, so only Unix gets the fixture.
+#ifndef Q_OS_WIN
         const QString outsideRef = outsideDir + QStringLiteral("/refs-outside.csd");
         writeFile(outsideRef,
                   QByteArray(R"js(<GameProjectFile>
@@ -1837,10 +1836,7 @@ int main(int argc, char** argv) {
 </GameProjectFile>)js"));
         const bool refLinked =
             QFile::link(outsideRef, csdRoot + QStringLiteral("/refs-link.csd"));
-#ifndef Q_OS_WIN
         assert(refLinked);
-#else
-        Q_UNUSED(refLinked);
 #endif
 
         auto callRefs = [&](QJsonObject arguments) {
