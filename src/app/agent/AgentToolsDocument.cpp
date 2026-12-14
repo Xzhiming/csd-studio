@@ -67,8 +67,8 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
         QJsonObject properties;
         properties.insert(
             QStringLiteral("deviceId"),
-            stringProp(QStringLiteral("Adaptive preview device name from the editor's "
-                                      "preview list, e.g. iPhone, iPad.")));
+            stringProp(QStringLiteral("Adaptive preview device id from "
+                                      "get_preview_state devices[].id, e.g. iPhone, iPad.")));
         ToolMeta meta = makeMeta(
             QStringLiteral("set_preview_device"), QStringLiteral("切换适配预览设备"),
             QStringLiteral("Switch the adaptive preview device. Not undoable and does "
@@ -87,10 +87,11 @@ void registerDocumentTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
             QString hostError;
             if (!context.host->setPreviewDevice(deviceId, &hostError)) {
-                return ToolResult::failure(
-                    QStringLiteral("INVALID_ARGS"),
-                    hostError.isEmpty() ? QStringLiteral("切换预览设备失败。")
-                                        : hostError);
+                QString message = hostError.isEmpty()
+                                      ? QStringLiteral("切换预览设备失败。")
+                                      : hostError;
+                message += previewDeviceHint(*context.host);
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"), message);
             }
 
             ToolResult result;

@@ -23,6 +23,7 @@ struct Vec2f;
 
 namespace csdstudio::app::agent {
 class AgentBridge;
+class AgentHost;
 }
 
 namespace csdstudio::app {
@@ -50,6 +51,9 @@ bool resolveDoc(AgentBridge& bridge, const QJsonObject& arguments,
 bool requireNodeId(const QJsonObject& arguments, QString* nodeId, ToolResult* error);
 QJsonObject docRefJson(AgentBridge& bridge, EditorDocument* document);
 QJsonObject docIdSchema();
+// Appends the host's selectable preview device ids to an error message so the
+// caller can correct an unknown deviceId without guessing.
+QString previewDeviceHint(const AgentHost& host);
 
 QStringList suffixKind(const QString& kind);
 QString kindForSuffix(const QString& suffix);

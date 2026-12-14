@@ -127,6 +127,20 @@ public:
         state.insert(QStringLiteral("zoom"), 1.0);
         state.insert(QStringLiteral("timelineFrame"), lastTimelineFrame);
         state.insert(QStringLiteral("timelinePlaying"), lastTimelinePlaying);
+        QJsonArray devices;
+        QJsonObject iphone;
+        iphone.insert(QStringLiteral("id"), QStringLiteral("iPhone"));
+        iphone.insert(QStringLiteral("label"), QStringLiteral("iPhone 6/7/8 1334×750"));
+        iphone.insert(QStringLiteral("width"), 1334);
+        iphone.insert(QStringLiteral("height"), 750);
+        devices.append(iphone);
+        QJsonObject ipad;
+        ipad.insert(QStringLiteral("id"), QStringLiteral("iPad"));
+        ipad.insert(QStringLiteral("label"), QStringLiteral("iPad 2048×1536"));
+        ipad.insert(QStringLiteral("width"), 2048);
+        ipad.insert(QStringLiteral("height"), 1536);
+        devices.append(ipad);
+        state.insert(QStringLiteral("devices"), devices);
         return state;
     }
     QImage captureViewport(bool includeOverlay, QString*) override {
@@ -1657,6 +1671,23 @@ int main(int argc, char** argv) {
                    .toArray()
                    .size() >= 1);
 
+        // get_preview_state exposes the selectable device ids so a caller can
+        // discover valid values instead of guessing.
+        const QJsonObject preview =
+            callRead(QStringLiteral("get_preview_state"), QJsonObject());
+        assert(preview.value(QStringLiteral("ok")).toBool());
+        const QJsonArray devices = preview.value(QStringLiteral("data"))
+                                       .toObject()
+                                       .value(QStringLiteral("preview"))
+                                       .toObject()
+                                       .value(QStringLiteral("devices"))
+                                       .toArray();
+        assert(devices.size() == 2);
+        assert(devices.at(0).toObject().value(QStringLiteral("id")).toString() ==
+               QStringLiteral("iPhone"));
+        assert(devices.at(1).toObject().value(QStringLiteral("id")).toString() ==
+               QStringLiteral("iPad"));
+
         QJsonObject missingDevice;
         const QJsonObject missing =
             callRead(QStringLiteral("get_layout_bounds"), missingDevice);
@@ -1675,6 +1706,12 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("code"))
                    .toString() == QStringLiteral("INVALID_ARGS"));
+        const QString unknownMessage = unknown.value(QStringLiteral("error"))
+                                           .toObject()
+                                           .value(QStringLiteral("message"))
+                                           .toString();
+        assert(unknownMessage.contains(QStringLiteral("可用设备")));
+        assert(unknownMessage.contains(QStringLiteral("iPhone")));
     }
 
     // get_documents / get_editor_state.
@@ -2999,6 +3036,12 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("code"))
                    .toString() == QStringLiteral("INVALID_ARGS"));
+        const QString unknownMessage = unknownResult.value(QStringLiteral("error"))
+                                           .toObject()
+                                           .value(QStringLiteral("message"))
+                                           .toString();
+        assert(unknownMessage.contains(QStringLiteral("可用设备")));
+        assert(unknownMessage.contains(QStringLiteral("iPad")));
 
         QJsonObject valid;
         valid.insert(QStringLiteral("deviceId"), QStringLiteral("iPhone"));

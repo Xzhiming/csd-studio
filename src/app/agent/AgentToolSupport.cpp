@@ -159,6 +159,18 @@ QJsonObject docIdSchema() {
     return properties;
 }
 
+QString previewDeviceHint(const AgentHost& host) {
+    const QJsonArray devices =
+        host.previewState().value(QStringLiteral("devices")).toArray();
+    QStringList ids;
+    for (const QJsonValue& value : devices) {
+        const QString id = value.toObject().value(QStringLiteral("id")).toString();
+        if (!id.isEmpty() && !ids.contains(id)) ids.append(id);
+    }
+    if (ids.isEmpty()) return {};
+    return QStringLiteral(" 可用设备：%1。").arg(ids.join(QStringLiteral("、")));
+}
+
 QStringList suffixKind(const QString& kind) {
     if (kind == QLatin1String("image")) {
         return {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),

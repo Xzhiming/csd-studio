@@ -1104,7 +1104,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
     registry.add(
         makeMeta(
             QStringLiteral("get_preview_state"), QStringLiteral("读取预览状态"),
-            QStringLiteral("Read the active preview device and viewport state."),
+            QStringLiteral("Read the active preview device and viewport state, "
+                           "including the selectable device list."),
             {ToolEffect::DocumentRead}, QStringLiteral("preview"),
             objectSchema(QJsonObject(), QStringList())),
         [&bridge](const QJsonObject&, const ToolContext& context) {
@@ -1395,8 +1396,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
         QJsonObject properties = docIdSchema();
         properties.insert(
             QStringLiteral("deviceId"),
-            stringProp(QStringLiteral("Preview device id, e.g. iPhone, iPad, "
-                                      "iPhone Plus. Required.")));
+            stringProp(QStringLiteral("Preview device id from get_preview_state "
+                                      "devices[].id, e.g. iPhone, iPad. Required.")));
         properties.insert(
             QStringLiteral("nodeIds"),
             arrayProp(QStringLiteral("string"),
@@ -1477,11 +1478,14 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 QString hostError;
                 if (!context.host->layoutBounds(docId, deviceId, paths, &bounds,
                                                 &hostError)) {
+                    QString message = hostError.isEmpty()
+                                          ? QStringLiteral("无法计算布局 bounds。")
+                                          : hostError;
+                    message += previewDeviceHint(*context.host);
                     return ToolResult::failure(
                         hostError.isEmpty() ? QStringLiteral("UNSUPPORTED")
                                             : QStringLiteral("INVALID_ARGS"),
-                        hostError.isEmpty() ? QStringLiteral("无法计算布局 bounds。")
-                                            : hostError);
+                        message);
                 }
                 if (bounds.size() != paths.size()) {
                     return ToolResult::failure(QStringLiteral("INTERNAL"),

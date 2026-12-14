@@ -810,6 +810,23 @@ QJsonObject MainWindow::previewState() const {
         state.insert(QStringLiteral("timelinePlaying"),
                      timelinePanel_->previewPlaying());
     }
+    // Expose the selectable device ids so the agent can discover valid values for
+    // set_preview_device / get_layout_bounds instead of guessing names.
+    if (auto* combo = findChild<QComboBox*>(QStringLiteral("comboPreviewResolution"))) {
+        QJsonArray devices;
+        for (int i = 0; i < combo->count(); ++i) {
+            const QString id = combo->itemData(i, Qt::UserRole + 1).toString();
+            if (id.isEmpty()) continue; // "关闭" has no device
+            const QSize size = combo->itemData(i).toSize();
+            QJsonObject device;
+            device.insert(QStringLiteral("id"), id);
+            device.insert(QStringLiteral("label"), combo->itemText(i));
+            device.insert(QStringLiteral("width"), size.width());
+            device.insert(QStringLiteral("height"), size.height());
+            devices.append(device);
+        }
+        state.insert(QStringLiteral("devices"), devices);
+    }
     return state;
 }
 
