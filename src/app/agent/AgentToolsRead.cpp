@@ -1424,6 +1424,15 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                         QStringLiteral("缺少 deviceId。"),
                         QStringLiteral("使用 iPhone / iPad 等适配预览设备名。"));
                 }
+                // Reject an unknown device up front so later host failures (not
+                // active tab, no viewport) are reported without a device hint.
+                const QStringList previewDevices = previewDeviceIds(*context.host);
+                if (!previewDevices.isEmpty() && !previewDevices.contains(deviceId)) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("未知适配预览设备：%1。 可用设备：%2。")
+                            .arg(deviceId, previewDevices.join(QStringLiteral("、"))));
+                }
 
                 const core::SceneNode* treeRoot = document->session().sceneRoot();
                 if (!treeRoot) {
@@ -1478,14 +1487,11 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 QString hostError;
                 if (!context.host->layoutBounds(docId, deviceId, paths, &bounds,
                                                 &hostError)) {
-                    QString message = hostError.isEmpty()
-                                          ? QStringLiteral("无法计算布局 bounds。")
-                                          : hostError;
-                    message += previewDeviceHint(*context.host);
                     return ToolResult::failure(
                         hostError.isEmpty() ? QStringLiteral("UNSUPPORTED")
                                             : QStringLiteral("INVALID_ARGS"),
-                        message);
+                        hostError.isEmpty() ? QStringLiteral("无法计算布局 bounds。")
+                                            : hostError);
                 }
                 if (bounds.size() != paths.size()) {
                     return ToolResult::failure(QStringLiteral("INTERNAL"),

@@ -51,6 +51,8 @@ bool resolveDoc(AgentBridge& bridge, const QJsonObject& arguments,
 bool requireNodeId(const QJsonObject& arguments, QString* nodeId, ToolResult* error);
 QJsonObject docRefJson(AgentBridge& bridge, EditorDocument* document);
 QJsonObject docIdSchema();
+// Selectable preview device ids reported by the host, de-duplicated.
+QStringList previewDeviceIds(const AgentHost& host);
 // Appends the host's selectable preview device ids to an error message so the
 // caller can correct an unknown deviceId without guessing.
 QString previewDeviceHint(const AgentHost& host);
