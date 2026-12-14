@@ -174,10 +174,46 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
     if (request.path != QLatin1String("/mcp")) {
         return sendRpc(404, rpcError(QJsonValue::Null, -32000, QStringLiteral("未知路径。")));
     }
+
+    auto turnForRequest = [&](const HttpRequest& req) -> Turn* {
+        const QString token = bearerToken(req);
+        if (token.isEmpty()) return nullptr;
+        const QByteArray provided = token.toLatin1();
+        for (auto it = turnsByToken_.begin(); it != turnsByToken_.end(); ++it) {
+            if (constantTimeEquals(it.key().toLatin1(), provided)) return &it.value();
+        }
+        return nullptr;
+    };
+
+    // Streamable HTTP session termination: the client deletes the session it
+    // initialized. The turn token is kept so the same process can initialize
+    // again without asking the user for a new token.
+    if (request.method == QLatin1String("DELETE")) {
+        Turn* turn = turnForRequest(request);
+        if (!turn) {
+            return sendRpc(401,
+                           rpcError(QJsonValue::Null, -32001,
+                                    QStringLiteral("无效或已过期的 token。")),
+                           {{QStringLiteral("WWW-Authenticate"), QStringLiteral("Bearer")}});
+        }
+        const QString sessionHeader =
+            request.headers.value(QStringLiteral("mcp-session-id"));
+        if (sessionHeader.isEmpty() || turn->sessionId.isEmpty() ||
+            sessionHeader != turn->sessionId) {
+            return sendRpc(404, rpcError(QJsonValue::Null, -32002,
+                                         QStringLiteral("未知的 MCP 会话。")));
+        }
+        turn->initialized = false;
+        turn->sessionId.clear();
+        response.status = 204;
+        return response;
+    }
+
     if (request.method != QLatin1String("POST")) {
         return sendRpc(405,
-                       rpcError(QJsonValue::Null, -32000, QStringLiteral("仅支持 POST。")),
-                       {{QStringLiteral("Allow"), QStringLiteral("POST")}});
+                       rpcError(QJsonValue::Null, -32000,
+                                QStringLiteral("仅支持 POST 与 DELETE。")),
+                       {{QStringLiteral("Allow"), QStringLiteral("POST, DELETE")}});
     }
 
     const QString contentType =
@@ -203,17 +239,7 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
         return sendRpc(400, rpcError(id, -32600, QStringLiteral("非法 JSON-RPC 请求。")));
     }
 
-    const QString token = bearerToken(request);
-    Turn* turn = nullptr;
-    if (!token.isEmpty()) {
-        const QByteArray provided = token.toLatin1();
-        for (auto it = turnsByToken_.begin(); it != turnsByToken_.end(); ++it) {
-            if (constantTimeEquals(it.key().toLatin1(), provided)) {
-                turn = &it.value();
-                break;
-            }
-        }
-    }
+    Turn* turn = turnForRequest(request);
     if (!turn) {
         return sendRpc(401,
                        rpcError(id, -32001, QStringLiteral("无效或已过期的 token。")),
@@ -285,8 +311,15 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
 
         QJsonObject toolsCapability;
         toolsCapability.insert(QStringLiteral("listChanged"), false);
+        QJsonObject resourcesCapability;
+        resourcesCapability.insert(QStringLiteral("subscribe"), false);
+        resourcesCapability.insert(QStringLiteral("listChanged"), false);
+        QJsonObject promptsCapability;
+        promptsCapability.insert(QStringLiteral("listChanged"), false);
         QJsonObject capabilities;
         capabilities.insert(QStringLiteral("tools"), toolsCapability);
+        capabilities.insert(QStringLiteral("resources"), resourcesCapability);
+        capabilities.insert(QStringLiteral("prompts"), promptsCapability);
 
         QJsonObject serverInfo;
         serverInfo.insert(QStringLiteral("name"), QStringLiteral("csdstudio"));
@@ -315,6 +348,113 @@ HttpResponse AgentBridge::handleHttp(const HttpRequest& request) {
     if (method == QLatin1String("tools/list")) {
         QJsonObject result;
         result.insert(QStringLiteral("tools"), tools_.toolsJson(turn->profile));
+        return sendRpc(200, rpcResult(id, result));
+    }
+
+    // Skills are exposed both as MCP resources (context a client can attach) and
+    // as prompts (user-initiated templates). Only manifest-verified, readable
+    // skills are listed; unavailable entries stay visible through list_skills so
+    // the model can report the hash mismatch instead.
+    const auto availableSkill = [](const QString& name) -> const AgentSkill* {
+        AgentSkillLibrary& library = AgentSkillLibrary::instance();
+        if (!library.loaded()) library.refresh();
+        const AgentSkill* skill = library.find(name);
+        if (!skill || skill->shadowed || !skill->available) return nullptr;
+        return skill;
+    };
+
+    if (method == QLatin1String("resources/list")) {
+        AgentSkillLibrary& library = AgentSkillLibrary::instance();
+        if (!library.loaded()) library.refresh();
+        QJsonArray resources;
+        for (const AgentSkill& skill : library.skills()) {
+            if (skill.shadowed || !skill.available) continue;
+            QJsonObject entry;
+            entry.insert(QStringLiteral("uri"),
+                         QStringLiteral("csdstudio://skills/") + skill.name);
+            entry.insert(QStringLiteral("name"), skill.name);
+            entry.insert(QStringLiteral("description"), skill.description);
+            entry.insert(QStringLiteral("mimeType"), QStringLiteral("text/markdown"));
+            resources.append(entry);
+        }
+        QJsonObject result;
+        result.insert(QStringLiteral("resources"), resources);
+        return sendRpc(200, rpcResult(id, result));
+    }
+
+    if (method == QLatin1String("resources/read")) {
+        const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
+        const QString uri = params.value(QStringLiteral("uri")).toString();
+        const QString prefix = QStringLiteral("csdstudio://skills/");
+        if (!uri.startsWith(prefix) || uri.size() == prefix.size()) {
+            return sendRpc(400, rpcError(id, -32602,
+                                         QStringLiteral("未知资源 URI。")));
+        }
+        const AgentSkill* skill = availableSkill(uri.mid(prefix.size()));
+        if (!skill) {
+            return sendRpc(404, rpcError(id, -32002,
+                                         QStringLiteral("资源不存在或不可用。")));
+        }
+        QJsonObject content;
+        content.insert(QStringLiteral("uri"), uri);
+        content.insert(QStringLiteral("mimeType"), QStringLiteral("text/markdown"));
+        content.insert(QStringLiteral("text"), QString::fromUtf8(skill->content));
+        QJsonObject result;
+        result.insert(QStringLiteral("contents"), QJsonArray{content});
+        return sendRpc(200, rpcResult(id, result));
+    }
+
+    if (method == QLatin1String("prompts/list")) {
+        AgentSkillLibrary& library = AgentSkillLibrary::instance();
+        if (!library.loaded()) library.refresh();
+        QJsonArray prompts;
+        for (const AgentSkill& skill : library.skills()) {
+            if (skill.shadowed || !skill.available) continue;
+            QJsonObject argument;
+            argument.insert(QStringLiteral("name"), QStringLiteral("task"));
+            argument.insert(QStringLiteral("description"),
+                            QStringLiteral("Optional task to append to the skill."));
+            argument.insert(QStringLiteral("required"), false);
+            QJsonObject entry;
+            entry.insert(QStringLiteral("name"), skill.name);
+            entry.insert(QStringLiteral("description"), skill.description);
+            entry.insert(QStringLiteral("arguments"), QJsonArray{argument});
+            prompts.append(entry);
+        }
+        QJsonObject result;
+        result.insert(QStringLiteral("prompts"), prompts);
+        return sendRpc(200, rpcResult(id, result));
+    }
+
+    if (method == QLatin1String("prompts/get")) {
+        const QJsonObject params = rpc.value(QStringLiteral("params")).toObject();
+        const QString name = params.value(QStringLiteral("name")).toString().trimmed();
+        if (name.isEmpty()) {
+            return sendRpc(400, rpcError(id, -32602,
+                                         QStringLiteral("缺少 prompt 名称。")));
+        }
+        const AgentSkill* skill = availableSkill(name);
+        if (!skill) {
+            return sendRpc(404, rpcError(id, -32602,
+                                         QStringLiteral("prompt 不存在或不可用。")));
+        }
+        QString text = QString::fromUtf8(skill->content);
+        const QString task = params.value(QStringLiteral("arguments"))
+                                 .toObject()
+                                 .value(QStringLiteral("task"))
+                                 .toString()
+                                 .trimmed();
+        if (!task.isEmpty()) {
+            text += QStringLiteral("\n\n# 本次任务\n\n") + task;
+        }
+        QJsonObject message;
+        message.insert(QStringLiteral("role"), QStringLiteral("user"));
+        message.insert(QStringLiteral("content"),
+                       QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                   {QStringLiteral("text"), text}});
+        QJsonObject result;
+        result.insert(QStringLiteral("description"), skill->description);
+        result.insert(QStringLiteral("messages"), QJsonArray{message});
         return sendRpc(200, rpcResult(id, result));
     }
 

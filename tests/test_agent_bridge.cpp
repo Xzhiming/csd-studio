@@ -983,6 +983,18 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("name"))
                    .toString() == QStringLiteral("csdstudio"));
+        const QJsonObject capabilities =
+            result.value(QStringLiteral("capabilities")).toObject();
+        assert(capabilities.value(QStringLiteral("tools"))
+                   .toObject()
+                   .contains(QStringLiteral("listChanged")));
+        assert(capabilities.value(QStringLiteral("resources"))
+                   .toObject()
+                   .value(QStringLiteral("subscribe"))
+                   .toBool() == false);
+        assert(capabilities.value(QStringLiteral("prompts"))
+                   .toObject()
+                   .contains(QStringLiteral("listChanged")));
         // The skill index is injected into initialize instructions so the client
         // knows which skills it can read without tools/list.
         const QString instructions =
@@ -1059,6 +1071,79 @@ int main(int argc, char** argv) {
             QStringLiteral("find_resource_references"),
             QStringLiteral("list_skills"),      QStringLiteral("read_skill")};
         assert(names == expected);
+    }
+
+    // Skills are exposed as MCP resources and prompts. Only verified skills are
+    // listed, and reading a resource returns the same text as read_skill.
+    {
+        auto callRpc = [&](const QString& method, int id, const QJsonObject& params) {
+            RequestOptions options;
+            options.token = turn.token.toLatin1();
+            options.sessionId = sessionId;
+            options.body = rpcBody(method, id, params);
+            const RawResponse response = sendRaw(port, buildRequest(port, options));
+            assert(response.status == 200);
+            return jsonResult(response);
+        };
+
+        const QJsonObject listed = callRpc(QStringLiteral("resources/list"), 3,
+                                           QJsonObject());
+        const QJsonArray resources = listed.value(QStringLiteral("resources")).toArray();
+        assert(!resources.isEmpty());
+        QString timelineUri;
+        for (const QJsonValue& value : resources) {
+            const QJsonObject resource = value.toObject();
+            assert(resource.value(QStringLiteral("mimeType")).toString() ==
+                   QStringLiteral("text/markdown"));
+            if (resource.value(QStringLiteral("name")).toString() ==
+                QStringLiteral("csd-timeline")) {
+                timelineUri = resource.value(QStringLiteral("uri")).toString();
+            }
+        }
+        assert(timelineUri == QStringLiteral("csdstudio://skills/csd-timeline"));
+
+        const QJsonObject read = callRpc(
+            QStringLiteral("resources/read"), 4,
+            QJsonObject{{QStringLiteral("uri"), timelineUri}});
+        const QJsonArray contents = read.value(QStringLiteral("contents")).toArray();
+        assert(contents.size() == 1);
+        assert(contents.at(0)
+                   .toObject()
+                   .value(QStringLiteral("text"))
+                   .toString()
+                   .contains(QStringLiteral("ActionTag")));
+
+        const QJsonObject promptsList =
+            callRpc(QStringLiteral("prompts/list"), 5, QJsonObject());
+        bool sawPrompt = false;
+        for (const QJsonValue& value :
+             promptsList.value(QStringLiteral("prompts")).toArray()) {
+            const QJsonObject prompt = value.toObject();
+            if (prompt.value(QStringLiteral("name")).toString() !=
+                QStringLiteral("csd-timeline")) {
+                continue;
+            }
+            sawPrompt = true;
+            assert(prompt.value(QStringLiteral("arguments")).toArray().size() == 1);
+        }
+        assert(sawPrompt);
+
+        const QJsonObject prompt = callRpc(
+            QStringLiteral("prompts/get"), 6,
+            QJsonObject{{QStringLiteral("name"), QStringLiteral("csd-timeline")},
+                        {QStringLiteral("arguments"),
+                         QJsonObject{{QStringLiteral("task"),
+                                      QStringLiteral("把第 0 帧移到第 5 帧")}}}});
+        const QJsonArray messages = prompt.value(QStringLiteral("messages")).toArray();
+        assert(messages.size() == 1);
+        const QString text = messages.at(0)
+                                 .toObject()
+                                 .value(QStringLiteral("content"))
+                                 .toObject()
+                                 .value(QStringLiteral("text"))
+                                 .toString();
+        assert(text.contains(QStringLiteral("ActionTag")));
+        assert(text.contains(QStringLiteral("把第 0 帧移到第 5 帧")));
     }
 
     // get_hierarchy pagination: offset/limit page a wide level without changing
@@ -2761,6 +2846,39 @@ int main(int argc, char** argv) {
         assert(QFileInfo(sessionDir).isDir());
         assert(bridge.auditFilePath() ==
                sessionDir + QStringLiteral("/events.jsonl"));
+    }
+
+    // DELETE terminates the MCP session; the token stays valid so the same
+    // process can initialize again.
+    {
+        RequestOptions options;
+        options.token = turn.token.toLatin1();
+        options.sessionId = sessionId;
+
+        // GET (SSE) is not offered; advertise the methods we do support.
+        options.method = QStringLiteral("GET");
+        options.body.clear();
+        const RawResponse get = sendRaw(port, buildRequest(port, options));
+        assert(get.status == 405);
+        assert(get.headers.value(QStringLiteral("allow")).contains(
+            QStringLiteral("DELETE")));
+
+        options.method = QStringLiteral("DELETE");
+        options.sessionId = QStringLiteral("wrong-session");
+        assert(sendRaw(port, buildRequest(port, options)).status == 404);
+        options.sessionId = sessionId;
+        options.token = QByteArray("bad-token");
+        assert(sendRaw(port, buildRequest(port, options)).status == 401);
+        options.token = turn.token.toLatin1();
+
+        const RawResponse response = sendRaw(port, buildRequest(port, options));
+        assert(response.status == 204);
+        assert(response.body.isEmpty());
+
+        options.method = QStringLiteral("POST");
+        options.body = rpcBody(QStringLiteral("ping"), 1, QJsonObject());
+        assert(sendRaw(port, buildRequest(port, options)).status == 404);
+        assert(!initSession(port, turn.token.toLatin1()).isEmpty());
     }
 
     // Ending the turn invalidates the token and deletes the temp config.

@@ -269,7 +269,7 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   紧凑 JSON 字节上限（当前 23/55/56 个，17616/53297/54278 字节；上限
   26/58/58 个、20000/56000/57000 字节），并新增单工具 2800 字节上限，
   避免单个 schema 无节制膨胀。
-- MCP `resources` / `prompts`、session `DELETE`、SSE：对当前 CLI 主路径收益低。
+- [x] MCP `resources` / `prompts`、session `DELETE`：已实现（Skill 资源/Prompt、DELETE 终止会话）；SSE 仍不做，`GET /mcp` 返回 405。
 - 逐节点撤销（`undoStepIds` 子集）：依赖检查复杂，等真实需求。
 - 动画生成工作流：先定义输入形态（参考视频 / 序列帧 / 文字）与验收标准。
 - [x] 全局会话留存、日志轮转 / 导出脱敏：留存与轮转已有实现
@@ -360,3 +360,8 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 - 2026-12-14：`get_timeline` 支持省略 `nodeId` 返回文档级动画概览：按 ActionTag
   聚合所有轨道，返回 nodeId/nodeName/trackCount 及每轨 property/keyCount/首末帧，
   clips/duration/speed 一并返回；带 nodeId 时保持原有完整帧输出。39/39 测试通过。
+- 2026-12-14：MCP 协议补全。新增 `resources/list` / `resources/read`（manifest
+  校验通过的 Skill 以 `csdstudio://skills/<name>` 只读资源暴露）与 `prompts/list` /
+  `prompts/get`（Skill 作为 Prompt，可选 `task` 参数），initialize 增加 resources /
+  prompts 能力声明；新增 `DELETE /mcp` 终止会话（保留 token，可重新 initialize），
+  `GET /mcp` 返回 405 + `Allow: POST, DELETE`。39/39 测试通过。

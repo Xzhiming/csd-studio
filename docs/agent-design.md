@@ -365,7 +365,7 @@ Session {
 - 监听：`127.0.0.1`，端口 `0`（系统分配），仅本机。
 - 鉴权：**每个 Turn 一个专用 token**（32 字节随机，本轮内可重复使用，`endTurn` 后作废），绑定 `{sessionId, turnId, profile}`；所有请求要求 `Authorization: Bearer <token>`，使用常量时间比较。
 - Turn 关联：`AgentLauncher.beginTurn()` 后生成该轮 token，Agent 进程用该 token 连接；服务端据此把每次 `tools/call` 归入对应 Turn，`endTurn()` 后 token 失效。这样多会话/多文档并存时也不会把工具调用记到错误的轮次。
-- MCP 会话：`initialize` 时创建 `Mcp-Session-Id` 并绑定到该 Turn；后续请求若携带未知或已失效的 session ID，按 Streamable HTTP 规范返回 `404`，并提示重新 `initialize`。
+- MCP 会话：`initialize` 时创建 `Mcp-Session-Id` 并绑定到该 Turn；后续请求若携带未知或已失效的 session ID，按 Streamable HTTP 规范返回 `404`，并提示重新 `initialize`。客户端可用 `DELETE /mcp` + `Mcp-Session-Id` 终止会话；token 保留，同一进程可再次 `initialize`。
 - 配置传递：token 写入应用临时目录下的配置文件（POSIX 权限 `0600`；Windows 依赖用户目录 ACL），通过 `--mcp-config` 传给 Agent；**不要把 token 放进命令行参数**（`ps` 可见）。
 - 生命周期：随主进程启动/退出；退出时删除临时配置和所有未使用 token。
 - 请求校验：仅接受 `Host` 为 `127.0.0.1:<port>` / `localhost:<port>`、无 `Origin` 或 `Origin` 为本机 `http://127.0.0.1:<port>` / `http://localhost:<port>` 的请求；拒绝 `Origin: null`、其他站点与 DNS rebinding。
@@ -388,15 +388,12 @@ Session {
 - `tools/call` → 执行工具
 - `notifications/cancelled` → 客户端取消进行中的调用；服务端设置取消标志并尽快返回 `CANCELLED`
 - `ping`
-
-后续可选：
-
-- `resources/list` / `resources/read`：把打开的文档、Skill 作为只读资源暴露。
-- `prompts/list` / `prompts/get`：Skill 作为 MCP Prompt。
+- `resources/list` / `resources/read` → 已通过 manifest 校验的 Skill 作为只读资源暴露，URI 为 `csdstudio://skills/<name>`，返回 `text/markdown`。
+- `prompts/list` / `prompts/get` → 同一批 Skill 作为 MCP Prompt；可选 `task` 参数追加到 Skill 正文之后。
 
 协议版本：至少兼容 `2025-06-18`、`2025-03-26`、`2024-11-05`；以当前客户端实际支持为准，服务端做版本协商。请求头带 `MCP-Protocol-Version`，响应回显协商版本；若客户端提供 `Mcp-Session-Id`，服务端校验其与当前 Turn 的绑定。
 
-传输：P0 先支持普通 JSON 响应；SSE 流式响应作为可选增强（仅工具型服务端不依赖 SSE）。工具执行失败返回 `isError: true` + `structuredContent.error`；鉴权/协议错误使用 HTTP `401`/`400` + JSON-RPC error，两者不要混用。
+传输：普通 JSON 响应；未实现 SSE，`GET /mcp` 返回 `405` 并声明 `Allow: POST, DELETE`（仅工具型服务端不依赖 SSE）。工具执行失败返回 `isError: true` + `structuredContent.error`；鉴权/协议错误使用 HTTP `401`/`400` + JSON-RPC error，两者不要混用。
 
 ### 6.3 请求与响应
 
