@@ -72,6 +72,44 @@ QDoubleSpinBox* makeFloatSpin(double minVal, double maxVal, double step, int dec
     return sb;
 }
 
+constexpr double kAnchorPresets[3][3][2] = {{{0.0, 1.0}, {0.5, 1.0}, {1.0, 1.0}},
+                                           {{0.0, 0.5}, {0.5, 0.5}, {1.0, 0.5}},
+                                           {{0.0, 0.0}, {0.5, 0.0}, {1.0, 0.0}}};
+
+void applyAnchorPresetStyle(QPushButton* btn, bool isCurrent, bool isCenter) {
+    if (isCurrent) {
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: #3d6cb9; color: #fff; "
+            "border: 1px solid #5f8dd4; border-radius: 3px; font-weight: bold; }"));
+    } else if (isCenter) {
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: #2f323b; color: #8b919d; "
+            "border: 1px solid #4a4d57; border-radius: 3px; }"));
+    } else {
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton { background-color: #26282e; color: #6b7078; "
+            "border: 1px solid #45484f; border-radius: 3px; }"));
+    }
+}
+
+// The nine preset buttons are built once. A later anchor edit only runs the
+// in-place inspector refresh, so the highlight has to be reapplied here.
+void syncAnchorPresetButtons(QWidget* container, double ax, double ay) {
+    if (!container) return;
+    const auto buttons = container->findChildren<QPushButton*>();
+    for (QPushButton* btn : buttons) {
+        const QVariant rowProp = btn->property("anchorRow");
+        const QVariant colProp = btn->property("anchorCol");
+        if (!rowProp.isValid() || !colProp.isValid()) continue;
+        const int row = rowProp.toInt();
+        const int col = colProp.toInt();
+        if (row < 0 || row > 2 || col < 0 || col > 2) continue;
+        const bool isCurrent = std::fabs(ax - kAnchorPresets[row][col][0]) < 1e-4 &&
+                               std::fabs(ay - kAnchorPresets[row][col][1]) < 1e-4;
+        applyAnchorPresetStyle(btn, isCurrent, row == 1 && col == 1);
+    }
+}
+
 QString formatSizeNumber(double value) {
     QString text = QString::number(value, 'f', 2);
     if (text.contains(QLatin1Char('.'))) {
@@ -597,6 +635,9 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
         syncDouble(QStringLiteral("spin_skew_y"), node->rotationSkew.y);
         syncDouble(QStringLiteral("spin_scale_x"), node->scale.x);
         syncDouble(QStringLiteral("spin_scale_y"), node->scale.y);
+        syncDouble(QStringLiteral("spin_anchor_x"), node->anchorPoint.x);
+        syncDouble(QStringLiteral("spin_anchor_y"), node->anchorPoint.y);
+        syncAnchorPresetButtons(formContainer_, node->anchorPoint.x, node->anchorPoint.y);
         return;
     }
 
@@ -1244,7 +1285,9 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         ancLayout->setContentsMargins(0, 0, 0, 0);
         ancLayout->setSpacing(4);
         auto* spAx = makeFloatSpin(-5.0, 5.0, 0.05, 4, node.anchorPoint.x, ancRow);
+        spAx->setObjectName(QStringLiteral("spin_anchor_x"));
         auto* spAy = makeFloatSpin(-5.0, 5.0, 0.05, 4, node.anchorPoint.y, ancRow);
+        spAy->setObjectName(QStringLiteral("spin_anchor_y"));
         auto applyAnc = [this, path, spAx, spAy]() {
             if (doc_ && doc_->session().setNodeAnchor(path,
                                                       static_cast<float>(spAx->value()),
@@ -1278,39 +1321,24 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* ancGrid = new QGridLayout;
         ancGrid->setContentsMargins(0, 0, 0, 0);
         ancGrid->setSpacing(2);
-        const double kPresets[3][3][2] = {{{0.0, 1.0}, {0.5, 1.0}, {1.0, 1.0}},
-                                           {{0.0, 0.5}, {0.5, 0.5}, {1.0, 0.5}},
-                                           {{0.0, 0.0}, {0.5, 0.0}, {1.0, 0.0}}};
         for (int row = 0; row < 3; ++row) {
             for (int col = 0; col < 3; ++col) {
-                const double ax = kPresets[row][col][0];
-                const double ay = kPresets[row][col][1];
+                const double ax = kAnchorPresets[row][col][0];
+                const double ay = kAnchorPresets[row][col][1];
                 const QString tip = QString::fromUtf8(
                     row == 0 ? "上" : (row == 1 ? "中" : "下"));
                 const QString side = QString::fromUtf8(
                     col == 0 ? "左" : (col == 1 ? "中" : "右"));
                 auto* btn = new QPushButton(QStringLiteral("·"), ancGridRow);
+                btn->setObjectName(QStringLiteral("btn_anchor_preset_%1_%2").arg(row).arg(col));
                 btn->setFixedSize(22, 20);
                 btn->setToolTip(QStringLiteral("锚点 %1%2").arg(side, tip));
                 btn->setProperty("anchorRow", row);
                 btn->setProperty("anchorCol", col);
-                const bool isCenter = (row == 1 && col == 1);
                 const bool isCurrent =
                     std::fabs(node.anchorPoint.x - ax) < 1e-4 &&
                     std::fabs(node.anchorPoint.y - ay) < 1e-4;
-                if (isCurrent) {
-                    btn->setStyleSheet(QStringLiteral(
-                        "QPushButton { background-color: #3d6cb9; color: #fff; "
-                        "border: 1px solid #5f8dd4; border-radius: 3px; font-weight: bold; }"));
-                } else if (isCenter) {
-                    btn->setStyleSheet(QStringLiteral(
-                        "QPushButton { background-color: #2f323b; color: #8b919d; "
-                        "border: 1px solid #4a4d57; border-radius: 3px; }"));
-                } else {
-                    btn->setStyleSheet(QStringLiteral(
-                        "QPushButton { background-color: #26282e; color: #6b7078; "
-                        "border: 1px solid #45484f; border-radius: 3px; }"));
-                }
+                applyAnchorPresetStyle(btn, isCurrent, row == 1 && col == 1);
                 connect(btn, &QPushButton::clicked, this,
                         [spAx, spAy, applyAnc, ax, ay]() {
                             {

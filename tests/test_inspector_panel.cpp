@@ -141,6 +141,42 @@ static void testImageViewResetAndScaleAndOpacity(const core::WorkspacePaths& pat
     assert(doc.selectedNode()->alpha == 64);
 }
 
+static bool presetSelected(const QPushButton* btn) {
+    return btn && btn->styleSheet().contains(QStringLiteral("#3d6cb9"));
+}
+
+static void testAnchorPresetSelectionRefreshes(const core::WorkspacePaths& paths) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Img" ActionTag="2" ctype="ImageViewObjectData">
+        <Size X="80" Y="30" />
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+    doc.setSelection({0});
+    renderer::AssetCache cache(paths);
+    app::InspectorPanel panel(paths, &cache);
+    panel.setDocument(&doc);
+
+    auto* bottomLeft = panel.findChild<QPushButton*>(QStringLiteral("btn_anchor_preset_2_0"));
+    auto* topRight = panel.findChild<QPushButton*>(QStringLiteral("btn_anchor_preset_0_2"));
+    assert(bottomLeft && topRight);
+    assert(presetSelected(bottomLeft));
+    assert(!presetSelected(topRight));
+
+    topRight->click();
+    // Property edits refresh the inspector in place. The preset highlight has
+    // to follow that path, not only a full rebuild when the file is reopened.
+    panel.refreshInspector(false);
+    assert(std::fabs(doc.selectedNode()->anchorPoint.x - 1.0f) < 1e-4f);
+    assert(std::fabs(doc.selectedNode()->anchorPoint.y - 1.0f) < 1e-4f);
+    assert(!presetSelected(bottomLeft));
+    assert(presetSelected(topRight));
+}
+
 static void testExtendedWidgetInspectors(const core::WorkspacePaths& paths) {
     app::EditorDocument doc;
     assert(doc.session().loadFromString(R"(<GameProjectFile>
@@ -564,6 +600,7 @@ int main(int argc, char** argv) {
     replaceImage(paths, QStringLiteral("new.png"), 0, 0);
     replaceImage(paths, outside.filePath("external.png"), 100, 100);
     testImageViewResetAndScaleAndOpacity(paths);
+    testAnchorPresetSelectionRefreshes(paths);
     testExtendedWidgetInspectors(paths);
     testWheelDoesNotEditUntilFocused(paths);
     testAtlasSourceAutoDetection();
