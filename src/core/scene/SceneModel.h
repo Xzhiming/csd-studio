@@ -44,6 +44,10 @@ struct SceneNode {
     int tag = 0;
     long actionTag = 0;
     int zOrder = 0;
+    // Editor eye toggle. Cocos Studio writes Visible="False" and omits the
+    // attribute when the control is shown. This is not exported.
+    bool visible = true;
+    // Runtime visibility. Missing means shown; animation tracks override it.
     bool visibleForFrame = true;
     bool iconVisible = true;
     bool touchEnabled = false;
@@ -289,7 +293,13 @@ struct AnimationData {
     std::vector<AnimClipRange> clips;
 
     // Linear interpolation for key frames with Tween="True", otherwise step.
+    // A frame before the first key holds that key, matching Cocos Studio's
+    // opening pose (an alpha that first keys to 0 stays invisible at frame 0).
     std::unordered_map<long, NodeAnimSample> sample(int frame) const;
+
+    // Frame shown when a file is opened or nested and left paused: the active
+    // animation's StartIndex, or 0 when no animation is active.
+    int defaultStartFrame() const;
 
     // Union of key-frame indices across all tracks (used for keyframe navigation).
     std::vector<int> keyFrames() const;
@@ -349,6 +359,25 @@ public:
                      const std::string& decodedValue,
                      const std::string& label = "",
                      const std::string& mergeKey = "");
+
+    // TouchEnable is stored differently per control.
+    // ImageView defaults off and omits the attribute; checking writes TouchEnable="True".
+    // Text, TextAtlas, TextBMFont and LoadingBar default off:
+    // off writes TouchEnable="False", on removes the attribute.
+    // Panel, CheckBox, Button, Slider, TextField, ListView, PageView and
+    // ScrollView default on: on writes TouchEnable="True", off removes it.
+    bool setNodeTouchEnabled(const std::vector<int>& scenePath, bool enabled);
+
+    // Hierarchy eye. A closed eye is Visible="False"; the open eye omits Visible.
+    // This does not touch VisibleForFrame, which is the property-panel checkbox.
+    bool setNodeShown(const std::vector<int>& scenePath,
+                      bool shown,
+                      const std::string& label = "",
+                      const std::string& mergeKey = "");
+    bool setNodesShown(const std::vector<std::vector<int>>& scenePaths,
+                       bool shown,
+                       const std::string& label = "",
+                       const std::string& mergeKey = "");
 
     bool removeNodeAttr(const std::vector<int>& scenePath,
                         const std::string& attrName,
@@ -562,12 +591,16 @@ private:
         std::string childTag; // Empty => attribute directly on the SceneNode's XmlElement
         std::string attrName;
         std::string value;
+        bool remove = false;
     };
 
     struct NodeOpsSpec {
         std::vector<int> scenePath;
         std::vector<ChildPatchSpec> ops;
     };
+
+    std::vector<ChildPatchSpec> positionOps(const SceneNode& node, float x, float y,
+                                            bool editingMargin = false) const;
 
     bool applyNodeOps(const std::vector<int>& scenePath,
                       const std::vector<ChildPatchSpec>& ops,

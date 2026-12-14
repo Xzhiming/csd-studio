@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QCursor>
 #include <QElapsedTimer>
 #include <QPointF>
 #include <QPixmap>
+#include <QRectF>
 #include <QSize>
 #include <QSizeF>
 #include <QString>
@@ -134,6 +136,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
@@ -149,6 +152,10 @@ private:
         std::vector<int> scenePath;
         QSizeF effectiveSize;
         QTransform localToWorld; // Maps Cocos local [0..W, 0..H] (Y-up) -> Cocos world (Y-up)
+        // Nested-CSD bounds in this node's local space. Empty for ordinary nodes.
+        // The ProjectNode's own scale and rotation live in localToWorld, so this
+        // rect stays the unscaled content box.
+        QRectF contentRect;
     };
 
     enum class DragMode {
@@ -166,6 +173,22 @@ private:
     QPointF worldToScreen(QPointF worldPt) const;
 
     QSizeF computeEffectiveNodeSize(const csdstudio::core::SceneNode& node);
+    // Axis-aligned bounds of a ProjectNode's nested CSD, in that node's local
+    // space (before the ProjectNode's own scale and rotation).
+    QRectF projectNodeLocalBounds(const csdstudio::core::SceneNode& node);
+    void accumulateSceneBounds(const csdstudio::core::SceneNode& node,
+                               const QTransform& parentWorld,
+                               QSizeF parentLayoutSize,
+                               int projectDepth,
+                               QRectF* bounds,
+                               bool* any);
+    // Selection box used by the gizmo and the resize / rotate hit tests.
+    // Node and ProjectNode use the 52×52 icon centered on the anchor.
+    // Other nodes use contentRect when set, otherwise (0,0)-(W,H).
+    QRectF manipulatorLocalRect(const RenderedItem& item) const;
+    // Union this node's own box with every descendant, in the node's local space,
+    // so a selected parent can move, scale, and rotate together with its children.
+    void includeDescendantBounds(const csdstudio::core::SceneNode& node, QSizeF sz);
     // Engine design-resolution space for the selected device: fixed design height
     // (750 for wider-than-16:10 screens, 1000 otherwise) with the width following
     // the device aspect. This is the parent size the runtime lays the root out in.
@@ -182,6 +205,21 @@ private:
                                    const csdstudio::core::NodeAnimSample* anim,
                                    const QPointF* layoutPosition = nullptr) const;
     const csdstudio::core::NodeAnimSample* animSampleFor(long actionTag) const;
+
+    // Draws `body` with the nested file paused on its own default start frame.
+    // The samples stay alive for the scope so nested nodes do not follow the
+    // parent document's playhead.
+    class NestedRestPose {
+    public:
+        NestedRestPose(SceneViewport& view, const csdstudio::core::CsdEditorSession& session);
+        ~NestedRestPose();
+        NestedRestPose(const NestedRestPose&) = delete;
+        NestedRestPose& operator=(const NestedRestPose&) = delete;
+
+    private:
+        SceneViewport& view_;
+        std::unordered_map<long, csdstudio::core::NodeAnimSample> samples_;
+    };
 
     void drawStageBackdrop(QPainter& p);
     void drawPreviewOverlay(QPainter& p);
@@ -210,8 +248,12 @@ private:
     void drawGuides(QPainter& p) const;
 
     int hitTestResizeHandle(QPointF screenPt, const RenderedItem& selItem) const;
-    QPointF rotationHandleScreenPos(const RenderedItem& selItem) const;
-    bool hitTestRotationHandle(QPointF screenPt, const RenderedItem& selItem) const;
+    // Outside a corner handle: drag there rotates around the anchor. No knob is drawn.
+    // The returned vector is the direction the C cursor should open (toward the box).
+    std::optional<QPointF> rotationZoneOpening(QPointF screenPt, const RenderedItem& selItem) const;
+    Qt::CursorShape resizeCursorForHandle(int handle, const RenderedItem& selItem) const;
+    bool screenPointInNode(QPointF screenPt, const RenderedItem& item) const;
+    QCursor hoverCursorForSelection(QPointF screenPt) const;
     std::optional<std::vector<int>> pickTopmostNode(QPointF screenPt) const;
     const RenderedItem* renderedItemFor(const std::vector<int>& scenePath) const;
     QTransform parentWorldFor(const std::vector<int>& scenePath) const;
@@ -260,6 +302,8 @@ private:
     // Timeline preview state (sampled values keyed by node ActionTag).
     std::unordered_map<long, csdstudio::core::NodeAnimSample> animSamples_;
     bool animPreviewActive_ = false;
+    // Innermost nested ProjectNode's rest-pose samples, when one is being drawn.
+    std::vector<const std::unordered_map<long, csdstudio::core::NodeAnimSample>*> nestedAnimSamples_;
 
     std::vector<RenderedItem> pickItems_;
     QPointF lastCursorScreen_{0.0, 0.0};
@@ -272,6 +316,12 @@ private:
     QPointF dragStartPan_;
     csdstudio::core::Vec2f dragStartNodePos_;
     csdstudio::core::Vec2f dragStartNodeSize_;
+    // Corner and edge drags write Scale. Position and Size stay put.
+    csdstudio::core::Vec2f dragStartNodeScale_{1.f, 1.f};
+    QRectF dragContentRect_;
+    // Click on a child of the selected parent moves the parent. A press that
+    // does not drag selects that child instead.
+    std::vector<int> pendingChildPick_;
     QTransform dragParentWorldInv_;
     bool hasSnapGuideX_ = false;
     bool hasSnapGuideY_ = false;

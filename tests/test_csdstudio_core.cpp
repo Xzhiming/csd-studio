@@ -485,6 +485,191 @@ void testBatchExportAndCheck() {
     std::filesystem::remove_all(dir);
 }
 
+void testEditorVisibleAttribute() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="vis" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Sprite" ActionTag="1" Tag="2" ctype="SpriteObjectData">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    std::string err;
+    assert(session.loadFromString(fixture, "", &err) && err.empty());
+    const std::string original = session.xmlDocument().source();
+    assert(session.nodeAt({0})->visible);
+    assert(session.nodeAt({0})->visibleForFrame);
+
+    // The hierarchy eye hides a control with Visible="False" and does not
+    // touch VisibleForFrame.
+    assert(session.setNodeAttr({0}, "Visible", "False", "Toggle Visibility"));
+    assert(!session.nodeAt({0})->visible);
+    assert(session.nodeAt({0})->visibleForFrame);
+    const std::string& hidden = session.xmlDocument().source();
+    assert(hidden.find("Visible=\"False\"") != std::string::npos);
+    assert(hidden.find("VisibleForFrame") == std::string::npos);
+
+    assert(session.setNodeAttr({0}, "Visible", "True", "Toggle Visibility"));
+    assert(session.nodeAt({0})->visible);
+    assert(session.xmlDocument().source().find("Visible=") == std::string::npos);
+    assert(session.xmlDocument().source() == original);
+
+    assert(session.undo());
+    assert(session.xmlDocument().source().find("Visible=\"False\"") != std::string::npos);
+    assert(session.redo());
+    assert(session.xmlDocument().source() == original);
+
+    // The hierarchy eye only writes Visible. Closing it does not touch
+    // VisibleForFrame, and the attribute sits before ActionTag.
+    assert(session.setNodeShown({0}, false));
+    assert(!session.nodeAt({0})->visible);
+    assert(session.nodeAt({0})->visibleForFrame);
+    {
+        const std::string& src = session.xmlDocument().source();
+        const auto name = src.find("Name=\"Sprite\"");
+        const auto visible = src.find("Visible=\"False\"");
+        const auto action = src.find("ActionTag=\"1\"");
+        const auto tag = src.find("Tag=\"2\"");
+        assert(name != std::string::npos && visible != std::string::npos);
+        assert(name < visible && visible < action && action < tag);
+        assert(src.find("VisibleForFrame") == std::string::npos);
+    }
+    assert(session.setNodeShown({0}, true));
+    assert(session.nodeAt({0})->visible);
+    assert(session.xmlDocument().source() == original);
+}
+
+void testVisibleForFrameOmitsDefaultTrue() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="vis" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Sprite" ActionTag="1" Tag="2" ctype="SpriteObjectData">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    std::string err;
+    assert(session.loadFromString(fixture, "", &err) && err.empty());
+    const std::string original = session.xmlDocument().source();
+    assert(original.find("VisibleForFrame") == std::string::npos);
+    assert(session.nodeAt({0})->visibleForFrame);
+
+    assert(session.setNodeAttr({0}, "VisibleForFrame", "False", "Toggle Visibility"));
+    assert(!session.nodeAt({0})->visibleForFrame);
+    assert(session.nodeAt({0})->visible);
+    {
+        // VisibleForFrame is inserted after ActionTag and before Tag.
+        const std::string& src = session.xmlDocument().source();
+        const auto action = src.find("ActionTag=\"1\"");
+        const auto frame = src.find("VisibleForFrame=\"False\"");
+        const auto tag = src.find("Tag=\"2\"");
+        assert(action != std::string::npos && frame != std::string::npos && tag != std::string::npos);
+        assert(action < frame && frame < tag);
+        assert(src.find("Visible=") == std::string::npos);
+    }
+
+    // Showing the node again matches Cocos Studio: the attribute is removed,
+    // not rewritten as VisibleForFrame="True".
+    assert(session.setNodeAttr({0}, "VisibleForFrame", "True", "Toggle Visibility"));
+    assert(session.nodeAt({0})->visibleForFrame);
+    assert(session.xmlDocument().source().find("VisibleForFrame") == std::string::npos);
+    assert(session.xmlDocument().source() == original);
+
+    assert(session.undo());
+    assert(!session.nodeAt({0})->visibleForFrame);
+    assert(session.xmlDocument().source().find("VisibleForFrame=\"False\"") != std::string::npos);
+    assert(session.redo());
+    assert(session.xmlDocument().source() == original);
+
+    // Setting the default on a node that is already shown does not touch the file.
+    assert(!session.setNodeAttr({0}, "VisibleForFrame", "True", "Toggle Visibility"));
+    assert(session.xmlDocument().source() == original);
+}
+
+void testVisibilityAttributeOrder() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="vis" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Sprite" CanEdit="False" ActionTag="1" Alpha="128" Tag="2" ctype="SpriteObjectData">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+    assert(session.setNodeShown({0}, false));
+    assert(session.setNodeAttr({0}, "VisibleForFrame", "False", "Toggle Visibility"));
+    const std::string src = session.xmlDocument().source();
+    const auto name = src.find("Name=\"Sprite\"");
+    const auto canEdit = src.find("CanEdit=\"False\"");
+    const auto visible = src.find("Visible=\"False\"");
+    const auto action = src.find("ActionTag=\"1\"");
+    const auto frame = src.find("VisibleForFrame=\"False\"");
+    const auto alpha = src.find("Alpha=\"128\"");
+    const auto tag = src.find("Tag=\"2\"");
+    assert(name < canEdit && canEdit < visible && visible < action);
+    assert(action < frame && frame < alpha && alpha < tag);
+
+    // An attribute already sitting after ctype is moved back when rewritten.
+    const char* misplaced = R"(<GameFile>
+  <PropertyGroup Name="vis" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Sprite" CanEdit="False" ActionTag="1" Alpha="128" Tag="2" VisibleForFrame="False" ctype="SpriteObjectData" Visible="False">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+    CsdEditorSession moved;
+    assert(moved.loadFromString(misplaced));
+    assert(moved.setNodeAttr({0}, "Visible", "False", "Toggle Visibility"));
+    assert(moved.setNodeAttr({0}, "VisibleForFrame", "False", "Toggle Visibility"));
+    const std::string fixed = moved.xmlDocument().source();
+    const auto fixedName = fixed.find("Name=\"Sprite\"");
+    const auto fixedCanEdit = fixed.find("CanEdit=\"False\"");
+    const auto fixedVisible = fixed.find("Visible=\"False\"");
+    const auto fixedAction = fixed.find("ActionTag=\"1\"");
+    const auto fixedFrame = fixed.find("VisibleForFrame=\"False\"");
+    const auto fixedAlpha = fixed.find("Alpha=\"128\"");
+    const auto fixedTag = fixed.find("Tag=\"2\"");
+    const auto fixedCtype = fixed.find("ctype=\"SpriteObjectData\"");
+    assert(fixedName < fixedCanEdit && fixedCanEdit < fixedVisible && fixedVisible < fixedAction);
+    assert(fixedAction < fixedFrame && fixedFrame < fixedAlpha && fixedAlpha < fixedTag);
+    assert(fixedTag < fixedCtype);
+}
+
 void testTextAtlasAndCustomClassParsing() {
     const char* fixture = R"(<GameFile>
   <PropertyGroup Name="extras" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
@@ -629,6 +814,63 @@ void testContainerScrollProperties() {
     assert(session.nodeAt({0})->scrollDirectionType == "Horizontal");
 }
 
+void testOmittedMarginsReturnAfterMove() {
+    CsdEditorSession session;
+    assert(session.loadFromString(R"(<GameProjectFile><Content ctype="GameProjectContent"><Content>
+      <ObjectData Name="Root" ctype="GameNodeObjectData">
+        <Size X="200" Y="100" />
+        <Children>
+          <AbstractNodeData Name="Img" LeftMargin="10.0000" RightMargin="90.0000" TopMargin="15.0000" BottomMargin="35.0000" ctype="ImageViewObjectData">
+            <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="60" Y="60" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Full" ctype="PanelObjectData">
+            <Size X="200" Y="100" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="100" Y="50" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Plain" ctype="SpriteObjectData">
+            <Size X="20" Y="20" /><Position X="5" Y="10" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content></Content></GameProjectFile>)"));
+    assert(session.setNodePosition({2}, 20, 30));
+    const auto* plain = session.xmlDocument().elementAt(session.nodeAt({2})->xmlPath);
+    assert(!plain->findAttr("LeftMargin") && !plain->findAttr("RightMargin"));
+    assert(session.setNodePosition({0}, 50, 60));
+    const auto atEdge = session.xmlDocument().source();
+    assert(atEdge.find("LeftMargin=") == std::string::npos);
+    assert(session.setNodePosition({0}, 80, 60));
+    assert(session.nodeAt({0})->leftMargin == 30);
+    assert(session.undo() && session.xmlDocument().source() == atEdge);
+    assert(session.setNodeMargin({0}, "LeftMargin", 25));
+    assert(session.nodeAt({0})->leftMargin == 25);
+    assert(session.setNodesPosition({{0}, {1}}, 50, 25));
+    assert(session.nodeAt({1})->leftMargin == -50);
+    assert(session.setNodesPosition({{0}, {1}}, 80, 60));
+    assert(session.nodeAt({0})->leftMargin == 30);
+    assert(session.nodeAt({0})->bottomMargin == 35);
+    assert(session.nodeAt({1})->rightMargin == 20);
+    assert(session.nodeAt({1})->topMargin == -10);
+}
+
+void testUnrankedAttributesStayInPlace() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    std::vector<int> path;
+    assert(session.addNode({}, "TextAtlasObjectData", {}, &path));
+    const auto original = session.xmlDocument().source();
+    assert(session.setNodeAttr(path, "CharWidth", "30"));
+    assert(session.setNodeAttr(path, "StartChar", "1"));
+    assert(session.setNodeAttr(path, "CharWidth", "24"));
+    assert(session.setNodeAttr(path, "StartChar", "0"));
+    assert(session.xmlDocument().source() == original);
+
+    assert(session.addNode({}, "ScrollViewObjectData", {}, &path));
+    const auto withScroll = session.xmlDocument().source();
+    assert(session.setNodeAttr(path, "ScrollDirectionType", "Horizontal"));
+    assert(session.setNodeAttr(path, "ScrollDirectionType", "Vertical"));
+    assert(session.xmlDocument().source() == withScroll);
+}
+
 void testMarginEditsMoveNode() {
     CsdEditorSession session;
     assert(session.loadFromString(kFixtureCsd));
@@ -687,6 +929,262 @@ void testMarginEditsMoveNode() {
     assert(session.undo());
     assert(session.undo());
     assert(session.xmlDocument().source() == originalBytes);
+}
+
+const XmlAttr* touchEnableAttr(const CsdEditorSession& session, const std::vector<int>& path) {
+    const SceneNode* node = session.nodeAt(path);
+    const XmlElement* el = session.xmlDocument().elementAt(node->xmlPath);
+    return el->findAttr("TouchEnable");
+}
+
+void testTouchEnableStorage() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    // Text with no TouchEnable attribute is interactive.
+    assert(session.nodeAt({0})->touchEnabled);
+    assert(touchEnableAttr(session, {0}) == nullptr);
+
+    const char* offByDefault[] = {"TextObjectData", "TextAtlasObjectData",
+                                  "TextBMFontObjectData", "LoadingBarObjectData"};
+    const char* onByDefault[] = {"PanelObjectData", "CheckBoxObjectData", "ButtonObjectData",
+                                 "SliderObjectData", "TextFieldObjectData", "ListViewObjectData",
+                                 "PageViewObjectData", "ScrollViewObjectData"};
+
+    for (const char* ctype : offByDefault) {
+        std::vector<int> path;
+        assert(session.addNode({}, ctype, {}, &path));
+        const SceneNode* node = session.nodeAt(path);
+        assert(!node->touchEnabled);
+        const XmlAttr* attr = touchEnableAttr(session, path);
+        assert(attr && attr->rawValue == "False");
+        assert(session.setNodeTouchEnabled(path, true));
+        node = session.nodeAt(path);
+        assert(node->touchEnabled);
+        assert(touchEnableAttr(session, path) == nullptr);
+        assert(session.setNodeTouchEnabled(path, false));
+        assert(!session.nodeAt(path)->touchEnabled);
+        assert(touchEnableAttr(session, path)->rawValue == "False");
+    }
+
+    for (const char* ctype : onByDefault) {
+        std::vector<int> path;
+        assert(session.addNode({}, ctype, {}, &path));
+        const SceneNode* node = session.nodeAt(path);
+        assert(node->touchEnabled);
+        const XmlAttr* attr = touchEnableAttr(session, path);
+        assert(attr && attr->rawValue == "True");
+        assert(session.setNodeTouchEnabled(path, false));
+        node = session.nodeAt(path);
+        assert(!node->touchEnabled);
+        assert(touchEnableAttr(session, path) == nullptr);
+        assert(session.setNodeTouchEnabled(path, true));
+        assert(session.nodeAt(path)->touchEnabled);
+        assert(touchEnableAttr(session, path)->rawValue == "True");
+    }
+
+    // A button or panel that simply omits TouchEnable is not interactive.
+    const char* bare = R"(<GameFile>
+  <PropertyGroup Name="bare" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Btn" ActionTag="1" Tag="2" ctype="ButtonObjectData">
+            <Size X="200.0000" Y="50.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+    CsdEditorSession bareSession;
+    assert(bareSession.loadFromString(bare));
+    assert(!bareSession.nodeAt({0})->touchEnabled);
+    assert(touchEnableAttr(bareSession, {0}) == nullptr);
+
+    // ImageView TouchEnable is inserted after the margins and before scale-9.
+    const char* image = R"(<GameFile>
+  <PropertyGroup Name="img" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Img" ActionTag="1" Tag="2" IconVisible="False" LeftMargin="1.0000" RightMargin="2.0000" TopMargin="3.0000" BottomMargin="4.0000" Scale9Width="10" Scale9Height="20" ctype="ImageViewObjectData">
+            <Size X="10.0000" Y="20.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+    CsdEditorSession imageSession;
+    assert(imageSession.loadFromString(image));
+    assert(!imageSession.nodeAt({0})->touchEnabled);
+    assert(touchEnableAttr(imageSession, {0}) == nullptr);
+    assert(imageSession.setNodeTouchEnabled({0}, true));
+    const std::string written = imageSession.xmlDocument().source();
+    const auto bottom = written.find("BottomMargin=\"4.0000\"");
+    const auto touch = written.find("TouchEnable=\"True\"");
+    const auto scale = written.find("Scale9Width=\"10\"");
+    const auto ctype = written.find("ctype=\"ImageViewObjectData\"");
+    assert(bottom != std::string::npos && touch != std::string::npos);
+    assert(bottom < touch && touch < scale && scale < ctype);
+    assert(imageSession.setNodeTouchEnabled({0}, false));
+    assert(!imageSession.nodeAt({0})->touchEnabled);
+    assert(touchEnableAttr(imageSession, {0}) == nullptr);
+
+    std::vector<int> createdImage;
+    assert(session.addNode({}, "ImageViewObjectData", {}, &createdImage));
+    assert(!session.nodeAt(createdImage)->touchEnabled);
+    assert(touchEnableAttr(session, createdImage) == nullptr);
+    assert(session.setNodeTouchEnabled(createdImage, true));
+    assert(session.nodeAt(createdImage)->touchEnabled);
+    assert(touchEnableAttr(session, createdImage)->rawValue == "True");
+}
+
+void testRestoredDefaultsAreOmitted() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    std::vector<int> path;
+    assert(session.addNode({}, "SpriteObjectData", {}, &path));
+
+    assert(session.setNodeAttr(path, "BottomMargin", "8.0000", "Margin"));
+    assert(session.setNodeAttr(path, "FlipX", "True", "Flip"));
+    {
+        const std::string src = session.xmlDocument().source();
+        const auto bottom = src.find("BottomMargin=\"8.0000\"");
+        const auto flip = src.find("FlipX=\"True\"");
+        const auto ctype = src.find("ctype=\"SpriteObjectData\"");
+        assert(bottom != std::string::npos && flip != std::string::npos && ctype != std::string::npos);
+        assert(bottom < flip && flip < ctype);
+    }
+    assert(session.setNodeAttr(path, "FlipX", "False", "Flip"));
+    assert(session.xmlDocument().source().find("FlipX=") == std::string::npos);
+    assert(!session.nodeAt(path)->flipX);
+
+    assert(session.setNodeRotationSkew(path, 15.0f, 15.0f));
+    {
+        const std::string src = session.xmlDocument().source();
+        const auto ctype = src.find("ctype=\"SpriteObjectData\"");
+        const auto open = src.rfind("<AbstractNodeData", ctype);
+        assert(open != std::string::npos && ctype != std::string::npos);
+        const std::string line = src.substr(open, ctype - open);
+        const auto tag = line.find(" Tag=\"");
+        const auto skew = line.find("RotationSkewX=\"15.0000\"");
+        const auto icon = line.find("IconVisible=");
+        assert(tag != std::string::npos && skew != std::string::npos && icon != std::string::npos);
+        assert(tag < skew && skew < icon);
+        assert(src.find("RotationSkewY=\"15.0000\"") != std::string::npos);
+    }
+    assert(session.setNodeRotationSkew(path, 0.0f, 0.0f));
+    assert(session.xmlDocument().source().find("RotationSkew") == std::string::npos);
+
+    assert(session.setNodeAttr(path, "Alpha", "128", "Alpha"));
+    assert(session.nodeAt(path)->alpha == 128);
+    assert(session.setNodeAttr(path, "Alpha", "255", "Alpha"));
+    assert(session.xmlDocument().source().find("Alpha=") == std::string::npos);
+
+    assert(session.setNodeAttr(path, "Scale9Enable", "True", "Scale9"));
+    assert(session.setNodeAttr(path, "Scale9Enable", "False", "Scale9"));
+    assert(session.xmlDocument().source().find("Scale9Enable=") == std::string::npos);
+
+    assert(session.setNodeAttr({0}, "HorizontalAlignmentType", "HT_Right", "Align"));
+    assert(session.xmlDocument().source().find("HorizontalAlignmentType=\"HT_Right\"") != std::string::npos);
+    assert(session.setNodeAttr({0}, "HorizontalAlignmentType", "HT_Left", "Align"));
+    assert(session.xmlDocument().source().find("HorizontalAlignmentType=") == std::string::npos);
+    assert(session.nodeAt({0})->hAlign == "HT_Left");
+
+    assert(session.setNodeAttr(path, "LeftMargin", "12.0000", "Margin"));
+    assert(session.setNodeAttr(path, "LeftMargin", "0.0000", "Margin"));
+    assert(session.xmlDocument().source().find("LeftMargin=") == std::string::npos);
+
+    assert(session.setNodePosition({0}, 0.0f, 0.0f));
+    const XmlElement* moved = session.xmlDocument().elementAt(session.nodeAt({0})->xmlPath);
+    const XmlElement* movedPos = moved->findFirstChild("Position");
+    assert(movedPos != nullptr);
+    assert(movedPos->findAttr("X") == nullptr);
+    assert(movedPos->findAttr("Y") == nullptr);
+}
+
+void testHorizontalEdgeInsertsBeforeMargins() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="demo" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <Animation Duration="0" Speed="1.0000" />
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="1280.0000" Y="720.0000" />
+        <Children>
+          <AbstractNodeData Name="Image_120" ActionTag="-2033827774" Tag="1665" IconVisible="False" LeftMargin="-640.0000" RightMargin="-640.0000" TopMargin="60.0000" BottomMargin="-560.0000" Scale9Width="1280" Scale9Height="500" ctype="ImageViewObjectData">
+            <Size X="1280.0000" Y="500.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+    assert(session.setNodeAttr({0}, "HorizontalEdge", "BothEdge", "Edge"));
+    const std::string src = session.xmlDocument().source();
+    const auto icon = src.find("IconVisible=\"False\"");
+    const auto horizontal = src.find("HorizontalEdge=\"BothEdge\"");
+    const auto left = src.find("LeftMargin=");
+    const auto ctype = src.find("ctype=\"ImageViewObjectData\"");
+    assert(icon != std::string::npos && horizontal != std::string::npos);
+    assert(left != std::string::npos && ctype != std::string::npos);
+    assert(icon < horizontal && horizontal < left && left < ctype);
+
+    const std::string misplaced = session.xmlDocument().source();
+    const auto ctypeAt = misplaced.find("ctype=\"ImageViewObjectData\"");
+    assert(ctypeAt != std::string::npos);
+    std::string appended = misplaced;
+    appended.insert(ctypeAt + std::string("ctype=\"ImageViewObjectData\"").size(),
+                    " HorizontalEdge=\"LeftEdge\"");
+    appended.erase(appended.find(" HorizontalEdge=\"BothEdge\""),
+                   std::string(" HorizontalEdge=\"BothEdge\"").size());
+    CsdEditorSession moved;
+    assert(moved.loadFromString(appended));
+    const std::string before = moved.xmlDocument().source();
+    assert(moved.setNodeAttr({0}, "HorizontalEdge", "BothEdge", "Edge"));
+    const std::string after = moved.xmlDocument().source();
+    const auto movedIcon = after.find("IconVisible=\"False\"");
+    const auto movedEdge = after.find("HorizontalEdge=\"BothEdge\"");
+    const auto movedLeft = after.find("LeftMargin=");
+    const auto movedCtype = after.find("ctype=\"ImageViewObjectData\"");
+    assert(movedIcon < movedEdge && movedEdge < movedLeft && movedLeft < movedCtype);
+    assert(moved.undo());
+    assert(moved.xmlDocument().source() == before);
+}
+
+void testLayoutEdgeAttributeOrder() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    std::vector<int> path;
+    assert(session.addNode({}, "ImageViewObjectData", {}, &path));
+    assert(session.setNodeAttr(path, "LeftMargin", "-320.0000", "Margin"));
+    assert(session.setNodeAttr(path, "BottomMargin", "-363.0000", "Margin"));
+    assert(session.setNodeAttr(path, "FlipX", "True", "Flip"));
+    assert(session.setNodeAttr(path, "VerticalEdge", "TopEdge", "Edge"));
+    assert(session.setNodeAttr(path, "HorizontalEdge", "BothEdge", "Edge"));
+
+    const std::string src = session.xmlDocument().source();
+    const auto ctype = src.find("ctype=\"ImageViewObjectData\"");
+    const auto open = src.rfind("<AbstractNodeData", ctype);
+    assert(open != std::string::npos && ctype != std::string::npos);
+    const std::string line = src.substr(open, ctype - open);
+    const auto icon = line.find("IconVisible=");
+    const auto horizontal = line.find("HorizontalEdge=\"BothEdge\"");
+    const auto vertical = line.find("VerticalEdge=\"TopEdge\"");
+    const auto left = line.find("LeftMargin=");
+    const auto bottom = line.find("BottomMargin=");
+    const auto flip = line.find("FlipX=\"True\"");
+    assert(icon != std::string::npos && horizontal != std::string::npos &&
+           vertical != std::string::npos && left != std::string::npos);
+    assert(icon < horizontal && horizontal < vertical && vertical < left);
+    assert(left < bottom && bottom < flip && flip < line.size());
 }
 
 void testAnimationParsingAndSampling() {
@@ -775,9 +1273,63 @@ void testAnimationParsingAndSampling() {
     // Past the end clamps to the last key; a document without <Animation> is empty.
     auto at99 = anim.sample(99);
     assert(std::fabs(at99[-118872834].position.x - 100.0f) < 1e-3f);
-    assert(!anim.sample(0).empty());
+    const auto at0 = anim.sample(0);
+    assert(!at0.empty());
+    // Frame 0 is before the scale key at frame 7; Cocos Studio holds that key.
+    const NodeAnimSample& s0 = at0.at(-118872834);
+    assert(s0.hasScale && s0.scale.x == 1.0f && s0.scale.y == 1.0f);
+    assert(anim.defaultStartFrame() == 0);
     assert(!AnimationData{}.present);
     assert(AnimationData{}.sample(0).empty());
+    assert(AnimationData{}.defaultStartFrame() == 0);
+}
+
+void testAnimationOpensOnFirstKey() {
+    // jiangchi_shuaxin-style effect: the node's stored alpha is visible, but the
+    // first timeline key (after frame 0) is 0. Opening and nesting pause on that
+    // start pose, so the image is not shown.
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="fx" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <Animation Duration="22" Speed="0.5000" ActivedAnimationName="loop">
+        <Timeline ActionTag="-97420782" Property="Alpha">
+          <IntFrame FrameIndex="3" Value="0" />
+          <IntFrame FrameIndex="8" Value="255" />
+        </Timeline>
+        <Timeline ActionTag="-97420782" Property="Scale">
+          <ScaleFrame FrameIndex="3" X="0.0100" Y="3.5000" />
+          <ScaleFrame FrameIndex="18" X="4.5000" Y="3.5000" />
+        </Timeline>
+      </Animation>
+      <AnimationList>
+        <AnimationInfo Name="intro" StartIndex="0" EndIndex="10" />
+        <AnimationInfo Name="loop" StartIndex="10" EndIndex="22" />
+      </AnimationList>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="sx1" ActionTag="-97420782" Alpha="204" Tag="2" ctype="SingleNodeObjectData">
+            <Size X="0.0000" Y="0.0000" />
+            <Scale ScaleX="1.2073" ScaleY="3.5000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+    CsdEditorSession session;
+    std::string err;
+    assert(session.loadFromString(fixture, "", &err) && err.empty());
+    const AnimationData& anim = session.animation();
+    assert(anim.defaultStartFrame() == 10);
+    // Before the first key, and at frame 0, the opening pose holds alpha 0
+    // and the tiny start scale, not the node's stored Alpha="204".
+    const auto at0 = anim.sample(0);
+    const NodeAnimSample& pose = at0.at(-97420782);
+    assert(pose.hasAlpha && pose.alpha == 0);
+    assert(pose.hasScale);
+    assert(std::fabs(pose.scale.x - 0.01f) < 1e-4f);
 }
 
 void testAnimationEditingAndEasing() {
@@ -1348,6 +1900,54 @@ void testCsdJsonSerializerAndBatchJson() {
     const std::string colorVector = outJson.substr(colorVectorPos, colorVectorEnd - colorVectorPos);
     assert(colorVector.find("\"ScaleX\": 1.0") != std::string::npos);
     assert(colorVector.find("ScaleY") == std::string::npos);
+
+    // Old Cocos Studio omits VisibleForFrame true, OutlineEnabled false, a zero
+    // RotationSkew component, a zero AnchorPoint component, and a zero margin.
+    const std::string defaultsXml = R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="Defaults" ID="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Defaults" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Shown" ActionTag="1" Tag="2" VisibleForFrame="True" RotationSkewX="0.0000" RotationSkewY="0.0000" ctype="SpriteObjectData">
+            <Size X="10.0000" Y="10.0000" />
+            <AnchorPoint ScaleX="0.5000" ScaleY="0.0000" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Hidden" ActionTag="2" Tag="3" VisibleForFrame="False" RotationSkewX="1.0000" RotationSkewY="0.0000" ctype="SpriteObjectData">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Plain" ActionTag="3" Tag="4" OutlineEnabled="False" ctype="TextObjectData">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Outlined" ActionTag="4" Tag="5" OutlineEnabled="True" ctype="TextObjectData">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Inset" ActionTag="5" Tag="6" LeftMargin="0.0000" RightMargin="12.0000" TopMargin="0.0000" BottomMargin="-4.0000" ctype="SpriteObjectData">
+            <Size X="10.0000" Y="10.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>)";
+    std::string defaultsJson;
+    assert(jsonSer.serializeXmlString(defaultsXml, &defaultsJson, "ui/Defaults.csd").empty());
+    assert(defaultsJson.find("\"Name\": \"Shown\"") != std::string::npos);
+    assert(defaultsJson.find("\"Name\": \"Hidden\"") != std::string::npos);
+    assert(defaultsJson.find("\"VisibleForFrame\": true") == std::string::npos);
+    assert(defaultsJson.find("\"VisibleForFrame\": false") != std::string::npos);
+    assert(defaultsJson.find("\"RotationSkewX\": 0.0") == std::string::npos);
+    assert(defaultsJson.find("\"RotationSkewX\": 1.0") != std::string::npos);
+    assert(defaultsJson.find("RotationSkewY") == std::string::npos);
+    assert(defaultsJson.find("\"ScaleX\": 0.5") != std::string::npos);
+    assert(defaultsJson.find("ScaleY") == std::string::npos);
+    assert(defaultsJson.find("\"OutlineEnabled\": false") == std::string::npos);
+    assert(defaultsJson.find("\"OutlineEnabled\": true") != std::string::npos);
+    assert(defaultsJson.find("LeftMargin") == std::string::npos);
+    assert(defaultsJson.find("TopMargin") == std::string::npos);
+    assert(defaultsJson.find("\"RightMargin\": 12.0") != std::string::npos);
+    assert(defaultsJson.find("\"BottomMargin\": -4.0") != std::string::npos);
     assert(outJson.find("\"ButtonText\": \"\"") != std::string::npos);
     // Properties are emitted in Cocos Studio's canonical order (IconVisible comes
     // before Tag), so re-exporting an untouched CSD does not reorder git diffs.
@@ -1546,6 +2146,45 @@ void testCsdJsonSerializerAndBatchJson() {
     }
     assert(lfJson.find('\r') == std::string::npos);
 
+    // An empty Default texture is listed as the project directory, relative to
+    // the published JSON. A real plist on the same timeline stays listed.
+    const auto emptyDir = tempRoot / "cocosstudio" / "ui" / "unit" / "walk";
+    const auto emptyJsonDir = tempRoot / "res" / "ui" / "unit" / "walk";
+    std::filesystem::create_directories(emptyDir);
+    std::filesystem::create_directories(emptyJsonDir);
+    const auto emptyCsd = emptyDir / "walk.csd";
+    {
+        std::ofstream ofs(emptyCsd);
+        ofs << R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="walk" ID="99999999-aaaa-bbbb-cccc-dddddddddddd" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <Animation Duration="4" Speed="1.0000">
+        <Timeline ActionTag="1" Property="FileData">
+          <TextureFrame FrameIndex="0" Tween="False">
+            <TextureFile Type="PlistSubImage" Path="a.png" Plist="images/Battle/Atlas.plist" />
+          </TextureFrame>
+          <TextureFrame FrameIndex="2" Tween="False">
+            <TextureFile Type="Default" Path="" Plist="" />
+          </TextureFrame>
+        </Timeline>
+      </Animation>
+      <ObjectData Name="walk" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>)";
+    }
+    const auto emptyJson = emptyJsonDir / "walk.json";
+    assert(jsonSer.serializeFile(emptyCsd.u8string(), emptyJson.u8string(),
+                                 (tempRoot / "cocosstudio").u8string(),
+                                 (tempRoot / "res").u8string())
+               .empty());
+    const std::string emptyOut = readAll(emptyJson);
+    assert(emptyOut.find("\"../../../../cocosstudio\"") != std::string::npos);
+    assert(emptyOut.find("\"../../../images/Battle/Atlas.plist\"") != std::string::npos);
+
     std::filesystem::remove_all(tempRoot, ec);
 }
 
@@ -1667,6 +2306,60 @@ void testRealRepositoryCsdRoundtrip() {
               << " animation edits) with 0 errors.\n";
 }
 
+void testChildrenInsertedAfterSize() {
+    // A leaf Panel written by Cocos Studio 2.3 has no <Children>. The original
+    // deserializer requires a newly added <Children> to follow <Size> immediately;
+    // placing it after ColorVector is reported as a parse failure.
+    const char* fixture = R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="Leaf" ID="id" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="m_wTouch" ActionTag="1" Tag="2" ctype="PanelObjectData">
+            <Size X="105.0000" Y="100.0000" />
+            <AnchorPoint ScaleX="0.5000" ScaleY="0.5000" />
+            <Position Y="10.0000" />
+            <Scale ScaleX="1.0000" ScaleY="1.0000" />
+            <CColor A="255" R="255" G="255" B="255" />
+            <PrePosition />
+            <PreSize X="0.0000" Y="0.0000" />
+            <SingleColor A="255" R="150" G="200" B="255" />
+            <ColorVector ScaleY="1.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+    const std::string original = session.xmlDocument().source();
+
+    std::vector<int> childPath;
+    CsdEditorSession::AddNodeOptions opts;
+    opts.name = "Inner";
+    assert(session.addNode({0}, "SpriteObjectData", opts, &childPath));
+    assert(childPath == std::vector<int>({0, 0}));
+
+    const std::string& src = session.xmlDocument().source();
+    const auto sizePos = src.find("<Size X=\"105.0000\" Y=\"100.0000\" />");
+    const auto childrenPos = src.find("<Children>", sizePos);
+    const auto anchorPos = src.find("<AnchorPoint", sizePos);
+    const auto colorPos = src.find("<ColorVector ScaleY=\"1.0000\" />", sizePos);
+    assert(sizePos != std::string::npos);
+    assert(childrenPos != std::string::npos && childrenPos < anchorPos);
+    assert(colorPos != std::string::npos && anchorPos < colorPos);
+    assert(src.find("<Children>", colorPos) == std::string::npos);
+    assert(src.find("Name=\"Inner\"") != std::string::npos);
+    assert(src.find("Name=\"Inner\"") > childrenPos && src.find("Name=\"Inner\"") < anchorPos);
+
+    assert(session.undo());
+    assert(session.xmlDocument().source() == original);
+}
+
 } // namespace
 
 int main() {
@@ -1697,16 +2390,27 @@ int main() {
     run("testPureSceneHierarchyAndInPlaceEdit", testPureSceneHierarchyAndInPlaceEdit);
     run("testDragMoveCoalescingAndChildTagInsert", testDragMoveCoalescingAndChildTagInsert);
     run("testStructuralNodeEditing", testStructuralNodeEditing);
+    run("testChildrenInsertedAfterSize", testChildrenInsertedAfterSize);
     run("testExportPathOverrides", testExportPathOverrides);
     run("testNewFileTemplates", testNewFileTemplates);
     run("testDropStyleNodeCreation", testDropStyleNodeCreation);
     run("testMoveNodeAndReparent", testMoveNodeAndReparent);
     run("testBatchExportAndCheck", testBatchExportAndCheck);
+    run("testEditorVisibleAttribute", testEditorVisibleAttribute);
+    run("testVisibleForFrameOmitsDefaultTrue", testVisibleForFrameOmitsDefaultTrue);
+    run("testVisibilityAttributeOrder", testVisibilityAttributeOrder);
     run("testTextAtlasAndCustomClassParsing", testTextAtlasAndCustomClassParsing);
     run("testClipboardPasteAcrossDocuments", testClipboardPasteAcrossDocuments);
     run("testContainerScrollProperties", testContainerScrollProperties);
+    run("testOmittedMarginsReturnAfterMove", testOmittedMarginsReturnAfterMove);
+    run("testUnrankedAttributesStayInPlace", testUnrankedAttributesStayInPlace);
     run("testMarginEditsMoveNode", testMarginEditsMoveNode);
+    run("testTouchEnableStorage", testTouchEnableStorage);
+    run("testRestoredDefaultsAreOmitted", testRestoredDefaultsAreOmitted);
+    run("testHorizontalEdgeInsertsBeforeMargins", testHorizontalEdgeInsertsBeforeMargins);
+    run("testLayoutEdgeAttributeOrder", testLayoutEdgeAttributeOrder);
     run("testAnimationParsingAndSampling", testAnimationParsingAndSampling);
+    run("testAnimationOpensOnFirstKey", testAnimationOpensOnFirstKey);
     run("testAnimationEditingAndEasing", testAnimationEditingAndEasing);
     run("testAnimationEventFrames", testAnimationEventFrames);
     run("testFileDataAndBlendFuncTimelines", testFileDataAndBlendFuncTimelines);
