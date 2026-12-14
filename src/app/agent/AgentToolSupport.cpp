@@ -176,7 +176,7 @@ QString previewDeviceHint(const AgentHost& host) {
     return QStringLiteral(" 可用设备：%1。").arg(ids.join(QStringLiteral("、")));
 }
 
-QString resourceDirHint(const AgentHost& host) {
+QString resourceDirHint(const AgentHost& host, bool includeCsbRoot) {
     QStringList names;
     const auto collect = [&names](const QString& root) {
         if (root.isEmpty() || names.size() >= 20) return;
@@ -191,7 +191,7 @@ QString resourceDirHint(const AgentHost& host) {
         }
     };
     collect(host.csdRoot());
-    collect(host.csbRoot());
+    if (includeCsbRoot) collect(host.csbRoot());
     if (names.isEmpty()) return {};
     QString hint = QStringLiteral(" 可用目录：%1").arg(names.join(QStringLiteral("、")));
     if (names.size() >= 20) hint += QStringLiteral("…");

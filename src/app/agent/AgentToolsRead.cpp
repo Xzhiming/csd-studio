@@ -1584,7 +1584,7 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                           : hostError;
                     if (errorCode == QStringLiteral("NOT_FOUND") && docIds.isEmpty() &&
                         !dir.trimmed().isEmpty()) {
-                        message += resourceDirHint(*context.host);
+                        message += resourceDirHint(*context.host, /*includeCsbRoot=*/false);
                     }
                     return ToolResult::failure(
                         errorCode.isEmpty() ? QStringLiteral("UNSUPPORTED") : errorCode,

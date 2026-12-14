@@ -58,7 +58,7 @@ QStringList previewDeviceIds(const AgentHost& host);
 QString previewDeviceHint(const AgentHost& host);
 // Hint listing the top-level resource directories so a caller that guessed a
 // wrong `dir` can see what is actually available.
-QString resourceDirHint(const AgentHost& host);
+QString resourceDirHint(const AgentHost& host, bool includeCsbRoot = true);
 
 QStringList suffixKind(const QString& kind);
 QString kindForSuffix(const QString& suffix);

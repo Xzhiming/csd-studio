@@ -1215,6 +1215,8 @@ int main(int argc, char** argv) {
                    .value(QStringLiteral("code"))
                    .toString() == QStringLiteral("OUT_OF_SCOPE"));
 
+        // verify only scans csdRoot, so a csb-only directory must not be suggested.
+        assert(QDir().mkpath(csbRoot + QStringLiteral("/csb-only")));
         QJsonObject missingDir;
         missingDir.insert(QStringLiteral("dir"), QStringLiteral("missing-dir"));
         const QJsonObject missingDirResult = callVerify(missingDir);
@@ -1229,6 +1231,7 @@ int main(int argc, char** argv) {
                                               .toString();
         assert(missingDirMessage.contains(QStringLiteral("可用目录")));
         assert(missingDirMessage.contains(QStringLiteral("ui")));
+        assert(!missingDirMessage.contains(QStringLiteral("csb-only")));
 
         QJsonObject badDocIds;
         badDocIds.insert(QStringLiteral("docIds"), QStringLiteral("nope"));
