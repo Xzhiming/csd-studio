@@ -964,7 +964,7 @@ void AgentConversationView::addToolCall(const QString& callId,
     // it: fall back to a private key so two anonymous calls of the same tool
     // stay separate cards.
     const QString key = callId.isEmpty()
-                            ? QStringLiteral("\x1fanon:%1").arg(++anonymousCards_)
+                            ? (QChar(0x1f) + QStringLiteral("anon:%1").arg(++anonymousCards_))
                             : callId;
     if (cards_.contains(key)) {
         // Same ID twice: settle the stale card, then let the new one own the ID
