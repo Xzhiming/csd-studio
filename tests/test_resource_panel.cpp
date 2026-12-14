@@ -597,7 +597,7 @@ int main(int argc, char* argv[]) {
                 imgIdx.isValid() ? rowForName(m, imgIdx, QStringLiteral("ui.plist")) : -1;
             const int particleRow =
                 imgIdx.isValid() ? rowForName(m, imgIdx, QStringLiteral("particle.plist")) : -1;
-            const QModelIndex atlasIdx =
+            QModelIndex atlasIdx =
                 atlasRow >= 0 ? m->index(atlasRow, 0, imgIdx) : QModelIndex();
             const QModelIndex particleIdx =
                 particleRow >= 0 ? m->index(particleRow, 0, imgIdx) : QModelIndex();
@@ -609,10 +609,26 @@ int main(int argc, char* argv[]) {
                   "non-atlas particle plist keeps Qt::ItemNeverHasChildren");
             check(!m->hasChildren(particleIdx), "non-atlas particle plist has no children");
 
-            plistView->expand(atlasIdx);
-            QCoreApplication::processEvents();
-            check(plistView->isExpanded(atlasIdx), "atlas plist expands in QTreeView");
-            check(m->rowCount(atlasIdx) == 2, "atlas plist exposes both frames");
+            // A delayed sort can emit layoutChanged while events are processed, which
+            // invalidates an index captured earlier. Resolve the row inside the wait
+            // loop and expand again, otherwise expand() lands on a stale index.
+            auto currentAtlasIdx = [&]() {
+                const QModelIndex images = currentImagesIdx();
+                if (!images.isValid()) return QModelIndex();
+                const int row = rowForName(m, images, QStringLiteral("ui.plist"));
+                return row >= 0 ? m->index(row, 0, images) : QModelIndex();
+            };
+            plistView->expand(currentAtlasIdx());
+            check(waitFor([&]() {
+                      const QModelIndex now = currentAtlasIdx();
+                      if (!now.isValid()) return false;
+                      if (!plistView->isExpanded(now)) plistView->expand(now);
+                      return plistView->isExpanded(now) && m->rowCount(now) == 2;
+                  }),
+                  "atlas plist expands in QTreeView");
+            atlasIdx = currentAtlasIdx();
+            check(atlasIdx.isValid() && m->rowCount(atlasIdx) == 2,
+                  "atlas plist exposes both frames");
             if (m->rowCount(atlasIdx) == 2) {
                 const QModelIndex frame0 = m->index(0, 0, atlasIdx);
                 const QModelIndex frame1 = m->index(1, 0, atlasIdx);
