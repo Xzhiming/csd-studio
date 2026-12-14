@@ -63,6 +63,11 @@ public:
                                const std::string& attrName,
                                const std::string& decodedValue) const;
 
+    // True when `attrName` is absent or already sits where a newly written
+    // Cocos Studio attribute would be inserted. A value edit of an attribute
+    // that was appended after ctype must be moved, not only rewritten.
+    bool isAttrInCanonicalOrder(const XmlElement& el, const std::string& attrName) const;
+
     std::optional<BytePatch> makeRemoveAttrPatch(const XmlElement& el,
                                                  const std::string& attrName) const;
 
@@ -84,7 +89,9 @@ public:
 
     // Inserts `elementText` (already indented for its insertion level, no trailing line break)
     // as the last child of `parentEl` inside <Children>, creating <Children> when missing.
-    // `insertIndex` >= 0 inserts before that child index; -1 appends at the end.
+    // A new <Children> is placed immediately after <Size>, which is the only order
+    // Cocos Studio 2.3 will deserialize. `insertIndex` >= 0 inserts before that child
+    // index; -1 appends at the end.
     BytePatch makeInsertChildElementPatch(const XmlElement& parentEl,
                                           const std::string& elementText,
                                           int insertIndex = -1) const;

@@ -298,6 +298,82 @@ const XmlElement* XmlDocument::elementAt(const std::vector<int>& path) const {
     return cur;
 }
 
+// Attribute order on an original Cocos Studio 3.10 node tag. ctype stays last.
+// A newly written attribute is inserted after the last existing attribute that
+// belongs earlier in this list, so FlipX / RotationSkew / margins do not get
+// appended after ctype.
+// The eye writes Visible just before ActionTag. The visibility checkbox writes
+// VisibleForFrame just after ActionTag and before Alpha:
+//   Name CanEdit Visible ActionTag VisibleForFrame Alpha Tag
+int studioAttrRank(const std::string& name) {
+    static const char* const kOrder[] = {
+        "Name", "CanEdit", "Visible", "ActionTag", "VisibleForFrame", "Alpha",
+        "CallBackType", "CallBackName", "UserData", "FrameEvent",
+        "Tag", "RotationSkewX", "RotationSkewY", "IconVisible",
+        "PositionPercentXEnabled", "PositionPercentYEnabled",
+        "PositionPercentXEnable", "PositionPercentYEnable",
+        "HorizontalEdge", "VerticalEdge",
+        "LeftMargin", "RightMargin", "TopMargin", "BottomMargin",
+        "InnerActionSpeed",
+        "TouchEnable", "ClipAble", "ComboBoxIndex", "BackColorAlpha", "ColorAngle",
+        "FlipX", "FlipY",
+        "IsCustomSize", "FontSize", "ButtonText", "LabelText",
+        "HorizontalAlignmentType", "VerticalAlignmentType",
+        "PlaceHolderText", "MaxLengthEnable", "MaxLengthText", "PasswordEnable",
+        "PasswordStyleText",
+        "Scale9Enable", "LeftEage", "RightEage", "TopEage", "BottomEage",
+        "Scale9OriginX", "Scale9OriginY", "Scale9Width", "Scale9Height",
+        "ShadowOffsetX", "ShadowOffsetY", "ShadowEnabled", "OutlineSize", "OutlineEnabled",
+        "DisplayState", "CheckedState",
+        "PercentWidthEnable", "PercentWidthEnabled", "PercentHeightEnable", "PercentHeightEnabled",
+        "StretchWidthEnable", "StretchHeightEnable",
+        "X", "Y", "ScaleX", "ScaleY",
+        "ctype",
+    };
+    static const int kCount = static_cast<int>(sizeof(kOrder) / sizeof(kOrder[0]));
+    for (int i = 0; i < kCount; ++i) {
+        if (name == kOrder[i]) return i;
+    }
+    return kCount - 1;
+}
+
+size_t studioAttrInsertPos(const XmlElement& el, const std::string& attrName) {
+    const int rank = studioAttrRank(attrName);
+    const XmlAttr* best = nullptr;
+    for (const XmlAttr& attr : el.attrs) {
+        if (attr.name == attrName) continue;
+        if (studioAttrRank(attr.name) < rank && (!best || attr.quoteEnd > best->quoteEnd)) {
+            best = &attr;
+        }
+    }
+    if (best) return best->quoteEnd;
+    return el.openStart + 1 + el.name.size();
+}
+
+bool XmlDocument::isAttrInCanonicalOrder(const XmlElement& el, const std::string& attrName) const {
+    const XmlAttr* attr = el.findAttr(attrName);
+    if (!attr) return true;
+    const int rank = studioAttrRank(attrName);
+    // Unlisted attributes share the final rank with ctype. Keep their original
+    // positions and ignore them when comparing the order of ranked attributes.
+    const int lastRank = studioAttrRank("ctype");
+    if (rank == lastRank) return true;
+    const XmlAttr* anchor = nullptr;
+    const XmlAttr* prev = nullptr;
+    for (const XmlAttr& other : el.attrs) {
+        if (&other == attr) continue;
+        const int otherRank = studioAttrRank(other.name);
+        if (otherRank == lastRank && other.name != "ctype") continue;
+        if (otherRank < rank && (!anchor || other.quoteEnd > anchor->quoteEnd)) {
+            anchor = &other;
+        }
+        if (other.quoteEnd <= attr->nameStart && (!prev || other.quoteEnd > prev->quoteEnd)) {
+            prev = &other;
+        }
+    }
+    return prev == anchor;
+}
+
 BytePatch XmlDocument::makeSetAttrPatch(const XmlElement& el,
                                         const std::string& attrName,
                                         const std::string& decodedValue) const {
@@ -305,12 +381,8 @@ BytePatch XmlDocument::makeSetAttrPatch(const XmlElement& el,
     if (const XmlAttr* existing = el.findAttr(attrName)) {
         return BytePatch{existing->valueStart, existing->valueEnd, encoded};
     }
-    if (!el.attrs.empty()) {
-        const size_t insertPos = el.attrs.back().quoteEnd;
-        return BytePatch{insertPos, insertPos, " " + attrName + "=\"" + encoded + "\""};
-    }
-    const size_t tagEnd = el.openStart + 1 + el.name.size();
-    return BytePatch{tagEnd, tagEnd, " " + attrName + "=\"" + encoded + "\""};
+    const size_t insertPos = studioAttrInsertPos(el, attrName);
+    return BytePatch{insertPos, insertPos, " " + attrName + "=\"" + encoded + "\""};
 }
 
 std::optional<BytePatch> XmlDocument::makeRemoveAttrPatch(const XmlElement& el,
@@ -421,6 +493,9 @@ BytePatch XmlDocument::makeInsertChildElementPatch(const XmlElement& parentEl,
     }
 
     // No <Children> yet: create the container (or expand a self-closing parent).
+    // Cocos Studio 2.3 reads child elements in a fixed order and rejects a file
+    // when <Children> appears after AnchorPoint / ColorVector. Put it directly
+    // after <Size>, matching every panel the original editor itself writes.
     const std::string parentIndent = lineIndentAt(parentEl.openStart);
     const std::string childrenIndent = parentIndent + "  ";
 
@@ -437,10 +512,17 @@ BytePatch XmlDocument::makeInsertChildElementPatch(const XmlElement& parentEl,
         return BytePatch{slashPos, parentEl.openEnd, replacement};
     }
 
-    const size_t lineStart = lineStartOf(source_, parentEl.closeStart);
     const std::string block = childrenIndent + "<Children>" + lineEnding_ +
                               elementText + lineEnding_ +
                               childrenIndent + "</Children>" + lineEnding_;
+    if (const XmlElement* sizeEl = parentEl.findFirstChild("Size")) {
+        size_t insertAt = sizeEl->selfClosing ? sizeEl->openEnd : sizeEl->closeEnd;
+        if (insertAt < source_.size() && source_[insertAt] == '\r') ++insertAt;
+        if (insertAt < source_.size() && source_[insertAt] == '\n') ++insertAt;
+        return BytePatch{insertAt, insertAt, block};
+    }
+
+    const size_t lineStart = lineStartOf(source_, parentEl.closeStart);
     if (isOnlyHorizontalWs(source_, lineStart, parentEl.closeStart)) {
         return BytePatch{lineStart, lineStart, block};
     }

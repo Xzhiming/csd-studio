@@ -32,6 +32,8 @@ public:
     AnimationEditService& animationEdit() { return animationEdit_; }
 
     // --- Node attributes ---------------------------------------------------
+    bool setNodeShown(const std::vector<int>& scenePath, bool shown, const std::string& label);
+    bool setNodeTouchEnabled(const std::vector<int>& scenePath, bool enabled);
     bool setNodeAttr(const std::vector<int>& scenePath, const std::string& attrName,
                      const std::string& decodedValue, const std::string& label = "",
                      const std::string& mergeKey = "");

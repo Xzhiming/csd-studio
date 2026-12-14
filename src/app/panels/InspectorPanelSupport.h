@@ -43,6 +43,21 @@ inline QDoubleSpinBox* makeFloatSpin(double minVal, double maxVal, double step, 
     return sb;
 }
 
+inline QString formatSizeNumber(double value) {
+    QString text = QString::number(value, 'f', 2);
+    if (text.contains(QLatin1Char('.'))) {
+        while (text.endsWith(QLatin1Char('0'))) text.chop(1);
+        if (text.endsWith(QLatin1Char('.'))) text.chop(1);
+    }
+    return text;
+}
+
+// Scales a selected image so it fits inside a `side` × `side` box.
+inline QPixmap resourceThumbnail(const QImage& image, int side) {
+    return QPixmap::fromImage(image).scaled(
+        side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+
 inline QSpinBox* makeIntSpin(int minVal, int maxVal, int val, QWidget* parent) {
     auto* sb = new QSpinBox(parent);
     sb->setRange(minVal, maxVal);

@@ -32,6 +32,73 @@ float parseFloat(const std::string& s, float fallback = 0.0f) {
     return static_cast<float>(std::atof(s.c_str()));
 }
 
+bool isZeroAttrText(const std::string& value) {
+    return value == "0" || value == "0.0" || value == "0.00" || value == "0.000" ||
+           value == "0.0000" || value == "-0.0000";
+}
+
+// Values Cocos Studio leaves out of the file. Writing them back after the user
+// restores a control (flip off, rotation 0, a zero margin) would add an
+// attribute the original document never had.
+bool studioOmitsAttr(const std::string& childTag, const std::string& name, const std::string& value) {
+    if (!childTag.empty()) {
+        if ((childTag == "Position" || childTag == "PrePosition") &&
+            (name == "X" || name == "Y") && isZeroAttrText(value)) {
+            return true;
+        }
+        if (childTag == "AnchorPoint" && (name == "ScaleX" || name == "ScaleY") &&
+            isZeroAttrText(value)) {
+            return true;
+        }
+        return false;
+    }
+    if (value == "False" &&
+        (name == "FlipX" || name == "FlipY" || name == "Scale9Enable" || name == "ShadowEnabled" ||
+         name == "OutlineEnabled" || name == "ClipAble" || name == "IsCustomSize" ||
+         name == "CheckedState" || name == "PasswordEnable" || name == "MaxLengthEnable" ||
+         name == "CascadeColorEnabled" || name == "CascadeOpacityEnabled" ||
+         name == "StretchWidthEnable" || name == "StretchHeightEnable" ||
+         name == "PositionPercentXEnabled" || name == "PositionPercentYEnabled" ||
+         name == "PositionPercentXEnable" || name == "PositionPercentYEnable" ||
+         name == "PercentWidthEnable" || name == "PercentHeightEnable" ||
+         name == "PercentWidthEnabled" || name == "PercentHeightEnabled")) {
+        return true;
+    }
+    if (value == "True" && (name == "Visible" || name == "VisibleForFrame" || name == "DisplayState")) {
+        return true;
+    }
+    if (name == "Alpha" && value == "255") return true;
+    // Text alignment and panel background omit the studio default the same way
+    // a zero rotation is omitted. HT_Left / VT_Top / ComboBoxIndex 0 /
+    // Left_To_Right never appear in an untouched Cocos Studio file.
+    if (name == "HorizontalAlignmentType" && value == "HT_Left") return true;
+    if (name == "VerticalAlignmentType" && value == "VT_Top") return true;
+    if (name == "ProgressType" && value == "Left_To_Right") return true;
+    if (name == "ComboBoxIndex" && value == "0") return true;
+    if ((name == "RotationSkewX" || name == "RotationSkewY" || name == "LeftMargin" ||
+         name == "RightMargin" || name == "TopMargin" || name == "BottomMargin") &&
+        isZeroAttrText(value)) {
+        return true;
+    }
+    return false;
+}
+
+// Text, atlas, bitmap font and loading bar omit TouchEnable while on.
+bool touchEnableOmittedWhenOn(const std::string& ctype) {
+    return ctype == "TextObjectData" || ctype == "TextAtlasObjectData" ||
+           ctype == "TextBMFontObjectData" || ctype == "LoadingBarObjectData";
+}
+
+// These omit TouchEnable while off and write TouchEnable="True" while on.
+// ImageView defaults off; the others default on.
+bool touchEnableOmittedWhenOff(const std::string& ctype) {
+    return ctype == "ImageViewObjectData" || ctype == "PanelObjectData" ||
+           ctype == "CheckBoxObjectData" || ctype == "ButtonObjectData" ||
+           ctype == "SliderObjectData" || ctype == "TextFieldObjectData" ||
+           ctype == "ListViewObjectData" || ctype == "PageViewObjectData" ||
+           ctype == "ScrollViewObjectData";
+}
+
 Vec2f readPointXY(const XmlElement& el, Vec2f fallback = {0.0f, 0.0f}) {
     Vec2f v = fallback;
     for (const auto& a : el.attrs) {
@@ -174,6 +241,8 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
     // Set control-specific defaults matching Cocos Studio 3.10
     const std::string ctype = el.getDecodedAttr("ctype", isRoot ? "GameNodeObjectData" : "SingleNodeObjectData");
     node->ctype = ctype;
+    // A missing TouchEnable means on for the controls that omit it while checked.
+    if (touchEnableOmittedWhenOn(ctype)) node->touchEnabled = true;
     if (ctype == "ButtonObjectData") {
         node->fontSize = 14;
     } else if (ctype == "TextBMFontObjectData") {
@@ -192,6 +261,7 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
         else if (k == "Tag") node->tag = parseInt(val);
         else if (k == "ActionTag") node->actionTag = std::atol(val.c_str());
         else if (k == "ZOrder") node->zOrder = parseInt(val);
+        else if (k == "Visible") node->visible = parseBool(val);
         else if (k == "VisibleForFrame") node->visibleForFrame = parseBool(val);
         else if (k == "IconVisible") node->iconVisible = parseBool(val);
         else if (k == "TouchEnable") node->touchEnabled = parseBool(val);
@@ -872,7 +942,31 @@ bool CsdEditorSession::applyBatchNodeOps(const std::vector<NodeOpsSpec>& batch,
             if (!el) return false;
 
             BytePatch patch;
-            if (op.childTag.empty()) {
+            if (op.remove || studioOmitsAttr(op.childTag, op.attrName, op.value)) {
+                // Restoring a default drops the attribute. Visible="True" and a
+                // zero rotation are not part of a Cocos Studio file.
+                if (op.childTag.empty()) {
+                    auto removed = working.makeRemoveAttrPatch(*el, op.attrName);
+                    if (!removed) continue;
+                    patch = std::move(*removed);
+                } else {
+                    auto removed = working.makeRemoveChildAttrPatch(*el, op.childTag, op.attrName);
+                    if (!removed) continue;
+                    patch = std::move(*removed);
+                }
+            } else if (op.childTag.empty()) {
+                if (el->findAttr(op.attrName) && !working.isAttrInCanonicalOrder(*el, op.attrName)) {
+                    auto removed = working.makeRemoveAttrPatch(*el, op.attrName);
+                    if (removed) {
+                        BytePatch removeInv;
+                        working = working.applyPatch(*removed, &removeInv);
+                        step.forwardPatches.push_back(*removed);
+                        step.inversePatches.push_back(std::move(removeInv));
+                        anyChanged = true;
+                        el = working.elementAt(xmlPath);
+                        if (!el) return false;
+                    }
+                }
                 patch = working.makeSetAttrPatch(*el, op.attrName, op.value);
             } else {
                 patch = working.makeSetChildAttrPatch(*el, op.childTag, op.attrName, op.value);
@@ -896,6 +990,52 @@ bool CsdEditorSession::applyBatchNodeOps(const std::vector<NodeOpsSpec>& batch,
     return true;
 }
 
+
+bool CsdEditorSession::setNodeTouchEnabled(const std::vector<int>& scenePath, bool enabled) {
+    const SceneNode* node = nodeAt(scenePath);
+    if (!node || node->isSceneRoot) return false;
+    const std::string label = "Toggle TouchEnable";
+    if (touchEnableOmittedWhenOn(node->ctype)) {
+        if (enabled) return removeNodeAttr(scenePath, "TouchEnable", label);
+        return setNodeAttr(scenePath, "TouchEnable", "False", label);
+    }
+    if (touchEnableOmittedWhenOff(node->ctype)) {
+        if (enabled) return setNodeAttr(scenePath, "TouchEnable", "True", label);
+        return removeNodeAttr(scenePath, "TouchEnable", label);
+    }
+    return setNodeAttr(scenePath, "TouchEnable", formatBool(enabled), label);
+}
+
+bool CsdEditorSession::setNodeShown(const std::vector<int>& scenePath,
+                                   bool shown,
+                                   const std::string& label,
+                                   const std::string& mergeKey) {
+    std::vector<ChildPatchSpec> ops;
+    if (!shown) {
+        ops.push_back({"", "Visible", "False", false});
+    } else {
+        ops.push_back({"", "Visible", "", true});
+    }
+    return applyNodeOps(scenePath, ops, label.empty() ? "Toggle Visibility" : label, mergeKey);
+}
+
+bool CsdEditorSession::setNodesShown(const std::vector<std::vector<int>>& scenePaths,
+                                    bool shown,
+                                    const std::string& label,
+                                    const std::string& mergeKey) {
+    std::vector<NodeOpsSpec> batch;
+    batch.reserve(scenePaths.size());
+    for (const auto& path : scenePaths) {
+        std::vector<ChildPatchSpec> ops;
+        if (!shown) {
+            ops.push_back({"", "Visible", "False", false});
+        } else {
+            ops.push_back({"", "Visible", "", true});
+        }
+        batch.push_back(NodeOpsSpec{path, std::move(ops)});
+    }
+    return applyBatchNodeOps(batch, label.empty() ? "Toggle Visibility" : label, mergeKey);
+}
 
 bool CsdEditorSession::setNodeAttr(const std::vector<int>& scenePath,
                                    const std::string& attrName,
@@ -941,6 +1081,51 @@ bool CsdEditorSession::setNodeChildAttr(const std::vector<int>& scenePath,
                         mergeKey);
 }
 
+void CsdEditorSession::appendMarginOps(std::vector<ChildPatchSpec>& ops, const SceneNode& node,
+                                       const XmlElement& el, Vec2f parentSize, Vec2f position,
+                                       Vec2f size, Vec2f anchor, bool editingMargin) const {
+    const float pw = parentSize.x;
+    const float ph = parentSize.y;
+    const bool sizedParent = pw > 0 && ph > 0;
+    // Zero margins are omitted, including all four when a node fills its parent.
+    // Avoid adding layout attributes to unrelated nodes that never had them.
+    const bool matchesParent = sizedParent && std::fabs(pw - node.size.x) < 0.0002f &&
+                               std::fabs(ph - node.size.y) < 0.0002f;
+    if (editingMargin || matchesParent || !node.horizontalEdge.empty() || !node.verticalEdge.empty() ||
+        node.stretchWidthEnabled || node.stretchHeightEnabled ||
+        el.findAttr("LeftMargin") || el.findAttr("RightMargin") ||
+        el.findAttr("TopMargin") || el.findAttr("BottomMargin")) {
+        const float left = position.x - anchor.x * size.x;
+        const float bottom = position.y - anchor.y * size.y;
+        ops.push_back({"", "LeftMargin", formatFloat4(left)});
+        ops.push_back({"", "RightMargin", formatFloat4(pw - (left + size.x))});
+        ops.push_back({"", "TopMargin", formatFloat4(ph - (bottom + size.y))});
+        ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
+    }
+}
+
+std::vector<CsdEditorSession::ChildPatchSpec> CsdEditorSession::positionOps(
+    const SceneNode& node, float x, float y, bool editingMargin) const {
+    std::vector<ChildPatchSpec> ops = {
+        {"Position", "X", formatFloat4(x)},
+        {"Position", "Y", formatFloat4(y)},
+    };
+    const auto* parent = parentOf(node.scenePath);
+    const auto* el = xmlDoc_.elementAt(node.xmlPath);
+    if (!parent || !el) return ops;
+
+    const float pw = parent->size.x;
+    const float ph = parent->size.y;
+    const bool sizedParent = pw > 0 && ph > 0;
+    appendMarginOps(ops, node, *el, parent->size, {x, y}, node.size, node.anchorPoint, editingMargin);
+    const auto* pre = el->findFirstChild("PrePosition");
+    if (sizedParent && pre && (!pre->attrs.empty() || node.posPercentXEnabled || node.posPercentYEnabled)) {
+        ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
+        ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
+    }
+    return ops;
+}
+
 bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
                                        float x,
                                        float y,
@@ -949,37 +1134,7 @@ bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
     const SceneNode* node = nodeAt(scenePath);
     if (!node) return false;
 
-    std::vector<ChildPatchSpec> ops = {
-        {"Position", "X", formatFloat4(x)},
-        {"Position", "Y", formatFloat4(y)},
-    };
-
-    // Keep LayoutComponent margins & PrePosition synchronized just like Cocos Studio 3.10!
-    if (const SceneNode* parent = parentOf(scenePath)) {
-        const float pw = parent->size.x;
-        const float ph = parent->size.y;
-        const float left = x - node->anchorPoint.x * node->size.x;
-        const float bottom = y - node->anchorPoint.y * node->size.y;
-        const float right = pw - (left + node->size.x);
-        const float top = ph - (bottom + node->size.y);
-
-        const XmlElement* xmlEl = xmlDoc_.elementAt(node->xmlPath);
-        if (xmlEl) {
-            if (xmlEl->findAttr("LeftMargin")) ops.push_back({"", "LeftMargin", formatFloat4(left)});
-            if (xmlEl->findAttr("RightMargin")) ops.push_back({"", "RightMargin", formatFloat4(right)});
-            if (xmlEl->findAttr("TopMargin")) ops.push_back({"", "TopMargin", formatFloat4(top)});
-            if (xmlEl->findAttr("BottomMargin")) ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
-            if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PrePosition")) {
-                const XmlElement* pre = xmlEl->findFirstChild("PrePosition");
-                if (!pre->attrs.empty() || node->posPercentXEnabled || node->posPercentYEnabled) {
-                    ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
-                    ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
-                }
-            }
-        }
-    }
-
-    return applyNodeOps(scenePath, ops, label.empty() ? "Move Node" : label, mergeKey);
+    return applyNodeOps(scenePath, positionOps(*node, x, y), label.empty() ? "Move Node" : label, mergeKey);
 }
 
 bool CsdEditorSession::applyNodeTransform(const std::vector<int>& scenePath,
@@ -1033,25 +1188,8 @@ bool CsdEditorSession::applyNodeTransform(const std::vector<int>& scenePath,
         const float pw = parent->size.x;
         const float ph = parent->size.y;
         if (xmlEl) {
-            const float left = x - ax * w;
-            const float bottom = y - ay * h;
-            const float right = pw - (left + w);
-            const float top = ph - (bottom + h);
-            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
-                xmlEl->findAttr("LeftMargin")) {
-                ops.push_back({"", "LeftMargin", formatFloat4(left)});
-            }
-            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
-                xmlEl->findAttr("RightMargin")) {
-                ops.push_back({"", "RightMargin", formatFloat4(right)});
-            }
-            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
-                xmlEl->findAttr("TopMargin")) {
-                ops.push_back({"", "TopMargin", formatFloat4(top)});
-            }
-            if ((edit.hasPosition || edit.hasSize || edit.hasAnchor) &&
-                xmlEl->findAttr("BottomMargin")) {
-                ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
+            if (edit.hasPosition || edit.hasSize || edit.hasAnchor) {
+                appendMarginOps(ops, *node, *xmlEl, parent->size, {x, y}, {w, h}, {ax, ay}, false);
             }
             if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PrePosition") &&
                 (edit.hasPosition || edit.hasAnchor)) {
@@ -1107,7 +1245,7 @@ bool CsdEditorSession::setNodeMargin(const std::vector<int>& scenePath,
         return false;
     }
 
-    return setNodePosition(scenePath, x, y, mergeKey, "Adjust Margin");
+    return applyNodeOps(scenePath, positionOps(*node, x, y, true), "Adjust Margin", mergeKey);
 }
 
 bool CsdEditorSession::setNodeSize(const std::vector<int>& scenePath,
@@ -1214,34 +1352,7 @@ bool CsdEditorSession::setNodesPosition(const std::vector<std::vector<int>>& sce
         const SceneNode* node = nodeAt(path);
         if (!node) continue;
 
-        std::vector<ChildPatchSpec> ops = {
-            {"Position", "X", formatFloat4(x)},
-            {"Position", "Y", formatFloat4(y)},
-        };
-        if (const SceneNode* parent = parentOf(path)) {
-            const float pw = parent->size.x;
-            const float ph = parent->size.y;
-            const float left = x - node->anchorPoint.x * node->size.x;
-            const float bottom = y - node->anchorPoint.y * node->size.y;
-            const float right = pw - (left + node->size.x);
-            const float top = ph - (bottom + node->size.y);
-
-            const XmlElement* xmlEl = xmlDoc_.elementAt(node->xmlPath);
-            if (xmlEl) {
-                if (xmlEl->findAttr("LeftMargin")) ops.push_back({"", "LeftMargin", formatFloat4(left)});
-                if (xmlEl->findAttr("RightMargin")) ops.push_back({"", "RightMargin", formatFloat4(right)});
-                if (xmlEl->findAttr("TopMargin")) ops.push_back({"", "TopMargin", formatFloat4(top)});
-                if (xmlEl->findAttr("BottomMargin")) ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
-                if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PrePosition")) {
-                    const XmlElement* pre = xmlEl->findFirstChild("PrePosition");
-                    if (!pre->attrs.empty() || node->posPercentXEnabled || node->posPercentYEnabled) {
-                        ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
-                        ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
-                    }
-                }
-            }
-        }
-        batch.push_back(NodeOpsSpec{path, std::move(ops)});
+        batch.push_back(NodeOpsSpec{path, positionOps(*node, x, y)});
     }
     return applyBatchNodeOps(batch, "Move Node", mergeKey);
 }
@@ -1325,14 +1436,18 @@ std::string CsdEditorSession::buildNewNodeXmlSnippet(const std::string& ctype,
         const float bottom = position.y - 0.5f * size.y;
         const float right = parentSize.x - (left + size.x);
         const float top = parentSize.y - (bottom + size.y);
-        attrs += " LeftMargin=\"" + formatFloat4(left) + "\"";
-        attrs += " RightMargin=\"" + formatFloat4(right) + "\"";
-        attrs += " TopMargin=\"" + formatFloat4(top) + "\"";
-        attrs += " BottomMargin=\"" + formatFloat4(bottom) + "\"";
+        const auto appendMargin = [&](const char* name, float value) {
+            if (std::fabs(value) < 1e-4f) return;
+            attrs += std::string(" ") + name + "=\"" + formatFloat4(value) + "\"";
+        };
+        appendMargin("LeftMargin", left);
+        appendMargin("RightMargin", right);
+        appendMargin("TopMargin", top);
+        appendMargin("BottomMargin", bottom);
     }
 
     if (ctype == "PanelObjectData") {
-        attrs += " TouchEnable=\"True\" ClipAble=\"False\" BackColorAlpha=\"102\""
+        attrs += " TouchEnable=\"True\" BackColorAlpha=\"102\""
                  " ComboBoxIndex=\"1\" ColorAngle=\"90.0000\"";
     } else if (ctype == "ScrollViewObjectData" || ctype == "ListViewObjectData" ||
                ctype == "PageViewObjectData") {
@@ -1341,19 +1456,22 @@ std::string CsdEditorSession::buildNewNodeXmlSnippet(const std::string& ctype,
     } else if (ctype == "ButtonObjectData") {
         attrs += " TouchEnable=\"True\" FontSize=\"20\"";
     } else if (ctype == "CheckBoxObjectData") {
-        attrs += " TouchEnable=\"False\"";
+        attrs += " TouchEnable=\"True\"";
     } else if (ctype == "TextFieldObjectData") {
         attrs += " TouchEnable=\"True\" FontSize=\"20\" IsCustomSize=\"True\" LabelText=\"\""
-                 " PlaceHolderText=\"请输入\" MaxLengthEnable=\"False\" MaxLengthText=\"10\"";
+                 " PlaceHolderText=\"请输入\" MaxLengthText=\"10\"";
     } else if (ctype == "TextObjectData") {
-        attrs += " FontSize=\"20\" LabelText=\"Text\" HorizontalAlignmentType=\"HT_Center\""
-                 " VerticalAlignmentType=\"VT_Center\"";
+        attrs += " TouchEnable=\"False\" FontSize=\"20\" LabelText=\"Text\""
+                 " HorizontalAlignmentType=\"HT_Center\" VerticalAlignmentType=\"VT_Center\"";
     } else if (ctype == "SliderObjectData") {
         attrs += " TouchEnable=\"True\" PercentInfo=\"50\"";
     } else if (ctype == "LoadingBarObjectData") {
-        attrs += " ProgressInfo=\"100\"";
+        attrs += " TouchEnable=\"False\" ProgressInfo=\"100\"";
     } else if (ctype == "TextAtlasObjectData") {
-        attrs += " CharWidth=\"24\" CharHeight=\"32\" LabelText=\"0\" StartChar=\"0\"";
+        attrs += " TouchEnable=\"False\" CharWidth=\"24\" CharHeight=\"32\" LabelText=\"0\""
+                 " StartChar=\"0\"";
+    } else if (ctype == "TextBMFontObjectData") {
+        attrs += " TouchEnable=\"False\"";
     } else if (ctype == "ProjectNodeObjectData") {
         attrs += " InnerActionSpeed=\"1.0000\"";
     }

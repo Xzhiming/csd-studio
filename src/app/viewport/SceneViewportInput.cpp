@@ -83,11 +83,20 @@ void SceneViewport::finishMarqueeSelection() {
             const double w = item.effectiveSize.width();
             const double h = item.effectiveSize.height();
             QRectF worldRect;
-            if (w > 0.5 || h > 0.5) {
+            const QRectF nested = item.contentRect.normalized();
+            if (nested.width() > 0.5 || nested.height() > 0.5) {
+                worldRect = (item.localToWorld * toScreen).mapRect(nested);
+            } else if (w > 0.5 || h > 0.5) {
                 worldRect = (item.localToWorld * toScreen).mapRect(QRectF(0, 0, w, h));
+            } else if (const auto* markerNode = doc_->session().nodeAt(item.scenePath);
+                       markerNode && isNodeMarker(*markerNode)) {
+                const QPointF anchor(markerNode->anchorPoint.x * w,
+                                     markerNode->anchorPoint.y * h);
+                worldRect = (item.localToWorld * toScreen).mapRect(nodeIconLocalRect(anchor));
             } else {
                 const QPointF origin = (item.localToWorld * toScreen).map(QPointF(0, 0));
-                worldRect = QRectF(origin.x() - 10.0, origin.y() - 10.0, 20.0, 20.0);
+                worldRect = QRectF(origin.x() - kAnchorHitRadius, origin.y() - kAnchorHitRadius,
+                                   kAnchorHitRadius * 2.0, kAnchorHitRadius * 2.0);
             }
             if (marquee.intersects(worldRect.normalized()) && !alreadySelected(item.scenePath)) {
                 paths.push_back(item.scenePath);
@@ -101,13 +110,11 @@ void SceneViewport::finishMarqueeSelection() {
 }
 
 int SceneViewport::hitTestResizeHandle(QPointF screenPt, const RenderedItem& selItem) const {
-    const double w = selItem.effectiveSize.width();
-    const double h = selItem.effectiveSize.height();
-    if (w <= 0.5 && h <= 0.5) return -1;
+    const QRectF box = manipulatorLocalRect(selItem);
+    if (box.width() <= 0.5 && box.height() <= 0.5) return -1;
     const QTransform toScreen = selItem.localToWorld * worldToScreenTransform();
     for (int i = 0; i < 8; ++i) {
-        const QPointF npt = handleNormCoord(i);
-        const QPointF spt = toScreen.map(QPointF(npt.x() * w, npt.y() * h));
+        const QPointF spt = toScreen.map(boxNormPoint(box, handleNormCoord(i)));
         if (std::fabs(screenPt.x() - spt.x()) <= kHandleHalfSize + 3.0 &&
             std::fabs(screenPt.y() - spt.y()) <= kHandleHalfSize + 3.0) {
             return i;
@@ -116,24 +123,118 @@ int SceneViewport::hitTestResizeHandle(QPointF screenPt, const RenderedItem& sel
     return -1;
 }
 
-QPointF SceneViewport::rotationHandleScreenPos(const RenderedItem& selItem) const {
-    const double w = selItem.effectiveSize.width();
-    const double h = selItem.effectiveSize.height();
+std::optional<QPointF> SceneViewport::rotationZoneOpening(QPointF screenPt,
+                                                              const RenderedItem& selItem) const {
+    const QRectF box = manipulatorLocalRect(selItem);
+    if (box.width() <= 0.5 && box.height() <= 0.5) return std::nullopt;
     const QTransform toScreen = selItem.localToWorld * worldToScreenTransform();
-    const QPointF topMid = toScreen.map(QPointF(w * 0.5, h));
-    const QPointF center = toScreen.map(QPointF(w * 0.5, h * 0.5));
-    QPointF dir = topMid - center;
-    const double len = std::hypot(dir.x(), dir.y());
-    dir = len > 1e-3 ? dir / len : QPointF(0.0, -1.0);
-    return topMid + dir * kRotateHandleOffset;
+
+    QPointF axisX = toScreen.map(boxNormPoint(box, QPointF(1.0, 0.5))) -
+                    toScreen.map(boxNormPoint(box, QPointF(0.0, 0.5)));
+    QPointF axisY = toScreen.map(boxNormPoint(box, QPointF(0.5, 1.0))) -
+                    toScreen.map(boxNormPoint(box, QPointF(0.5, 0.0)));
+    const double lenX = std::hypot(axisX.x(), axisX.y());
+    const double lenY = std::hypot(axisY.x(), axisY.y());
+    if (lenX < 1e-3 || lenY < 1e-3) return std::nullopt;
+    axisX /= lenX;
+    axisY /= lenY;
+
+    constexpr int kCorners[] = {0, 2, 4, 6};
+    for (int corner : kCorners) {
+        const QPointF norm = handleNormCoord(corner);
+        const QPointF cornerPt = toScreen.map(boxNormPoint(box, norm));
+        QPointF outward((norm.x() < 0.5 ? -axisX.x() : axisX.x()) +
+                            (norm.y() < 0.5 ? -axisY.x() : axisY.x()),
+                        (norm.x() < 0.5 ? -axisX.y() : axisX.y()) +
+                            (norm.y() < 0.5 ? -axisY.y() : axisY.y()));
+        const double outLen = std::hypot(outward.x(), outward.y());
+        if (outLen < 1e-3) continue;
+        outward /= outLen;
+
+        const QPointF rel = screenPt - cornerPt;
+        const double along = rel.x() * outward.x() + rel.y() * outward.y();
+        const double lateral =
+            std::hypot(rel.x() - outward.x() * along, rel.y() - outward.y() * along);
+        if (along >= kCornerRotateInner && along <= kCornerRotateOuter &&
+            lateral <= kCornerRotateLateral) {
+            // The arc stays outside the corner; the opening faces the control.
+            return -outward;
+        }
+    }
+    return std::nullopt;
 }
 
-bool SceneViewport::hitTestRotationHandle(QPointF screenPt, const RenderedItem& selItem) const {
-    if (selItem.effectiveSize.width() <= 0.5 && selItem.effectiveSize.height() <= 0.5) {
-        return false;
+Qt::CursorShape SceneViewport::resizeCursorForHandle(int handle,
+                                                     const RenderedItem& selItem) const {
+    const QTransform toScreen = selItem.localToWorld * worldToScreenTransform();
+    const QPointF localDir = handleResizeDir(handle);
+    const QPointF delta = toScreen.map(localDir) - toScreen.map(QPointF(0.0, 0.0));
+    double deg = std::atan2(delta.y(), delta.x()) * 180.0 / 3.14159265358979323846;
+    if (deg < 0.0) deg += 360.0;
+    const int sector = static_cast<int>(std::fmod(deg + 22.5, 360.0) / 45.0) % 8;
+    switch (sector) {
+        case 0:
+        case 4: return Qt::SizeHorCursor;
+        case 2:
+        case 6: return Qt::SizeVerCursor;
+        case 1:
+        case 5: return Qt::SizeFDiagCursor;
+        default: return Qt::SizeBDiagCursor;
     }
-    const QPointF knob = rotationHandleScreenPos(selItem);
-    return QLineF(screenPt, knob).length() <= kRotateHandleRadius + 4.0;
+}
+
+bool SceneViewport::screenPointInNode(QPointF screenPt, const RenderedItem& item) const {
+    if (!doc_ || doc_->isNodeLocked(item.scenePath)) return false;
+    const auto* node = doc_->session().nodeAt(item.scenePath);
+    if (!node || node->isSceneRoot) return false;
+    bool invertible = false;
+    const QTransform inv = item.localToWorld.inverted(&invertible);
+    if (!invertible) return false;
+    const QPointF local = inv.map(screenToWorld(screenPt));
+    const QRectF nested = item.contentRect.normalized();
+    if ((nested.width() > 0.5 || nested.height() > 0.5) && nested.contains(local)) {
+        return true;
+    }
+    const double w = item.effectiveSize.width();
+    const double h = item.effectiveSize.height();
+    if (w > 0.5 && h > 0.5) {
+        return local.x() >= 0.0 && local.x() <= w && local.y() >= 0.0 && local.y() <= h;
+    }
+    if (isNodeMarker(*node)) {
+        const QPointF anchor(node->anchorPoint.x * w, node->anchorPoint.y * h);
+        return nodeIconLocalRect(anchor).contains(local);
+    }
+    const QPointF anchorScreen =
+        worldToScreen(item.localToWorld.map(QPointF(node->anchorPoint.x * w, node->anchorPoint.y * h)));
+    return QLineF(screenPt, anchorScreen).length() <= kAnchorHitRadius;
+}
+
+QCursor SceneViewport::hoverCursorForSelection(QPointF screenPt) const {
+    if (!doc_ || !doc_->hasSelection()) return Qt::ArrowCursor;
+
+    const bool single = doc_->selectionPaths().size() == 1;
+    if (single && activeTool_ != ViewportTool::MoveOnly) {
+        if (const RenderedItem* item = renderedItemFor(doc_->selectedPath())) {
+            if (!doc_->isNodeLocked(item->scenePath)) {
+                const auto* selNode = doc_->selectedNode();
+                const int handle = hitTestResizeHandle(screenPt, *item);
+                if (handle >= 0) return resizeCursorForHandle(handle, *item);
+                if (selNode && !selNode->isSceneRoot) {
+                    if (const auto opening = rotationZoneOpening(screenPt, *item)) {
+                        return rotateCursorToward(*opening);
+                    }
+                }
+            }
+        }
+    }
+
+    if (activeTool_ == ViewportTool::ResizeOnly) return Qt::ArrowCursor;
+    for (const auto& path : doc_->selectionPaths()) {
+        if (const RenderedItem* item = renderedItemFor(path)) {
+            if (screenPointInNode(screenPt, *item)) return Qt::SizeAllCursor;
+        }
+    }
+    return Qt::ArrowCursor;
 }
 
 std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt) const {
@@ -149,19 +250,57 @@ std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt)
         if (!invertible) continue;
 
         const QPointF localPt = inv.map(worldPt);
+        auto preferProjectIcon = [&](const std::vector<int>& hitPath) {
+            // A click inside A's 52×52 icon selects A, even when a child
+            // ProjectNode is drawn on top of that spot.
+            std::vector<int> path = hitPath;
+            while (!path.empty()) {
+                const auto* node = doc_->session().nodeAt(path);
+                if (node && node->ctype == "ProjectNodeObjectData" &&
+                    !doc_->isNodeLocked(path) && hasProjectNodeDescendant(*node)) {
+                    if (const RenderedItem* item = renderedItemFor(path)) {
+                        bool ok = false;
+                        const QTransform toLocal = item->localToWorld.inverted(&ok);
+                        if (ok) {
+                            const QPointF local = toLocal.map(worldPt);
+                            const QPointF anchor(node->anchorPoint.x * item->effectiveSize.width(),
+                                                 node->anchorPoint.y * item->effectiveSize.height());
+                            if (nodeIconLocalRect(anchor).contains(local)) return path;
+                        }
+                    }
+                }
+                path.pop_back();
+            }
+            return hitPath;
+        };
+        const QRectF nested = it->contentRect.normalized();
+        if ((nested.width() > 0.5 || nested.height() > 0.5) && nested.contains(localPt)) {
+            return preferProjectIcon(it->scenePath);
+        }
         const double w = it->effectiveSize.width();
         const double h = it->effectiveSize.height();
         if (w > 0.5 && h > 0.5) {
             if (localPt.x() >= 0.0 && localPt.x() <= w &&
                 localPt.y() >= 0.0 && localPt.y() <= h) {
-                return it->scenePath;
+                return preferProjectIcon(it->scenePath);
             }
-        } else {
-            // Point/empty container node: small 10px radius around origin in screen space
-            const QPointF nodeOriginScreen = worldToScreen(it->localToWorld.map(QPointF(0, 0)));
-            if (QLineF(screenPt, nodeOriginScreen).length() <= 10.0) {
-                return it->scenePath;
+        }
+        // Anchor crosshair hotspot. Covers zero-size nodes and the arms that
+        // stick out of a small box, so the visible marker is what the mouse hits.
+        double ax = 0.0;
+        double ay = 0.0;
+        if (const auto* node = doc_->session().nodeAt(it->scenePath)) {
+            ax = node->anchorPoint.x;
+            ay = node->anchorPoint.y;
+            // Empty Node: the 52×52 design-pixel icon, after scale and zoom.
+            if (isNodeMarker(*node) && nodeIconLocalRect(QPointF(ax * w, ay * h)).contains(localPt)) {
+                return preferProjectIcon(it->scenePath);
             }
+        }
+        const QPointF anchorScreen =
+            worldToScreen(it->localToWorld.map(QPointF(ax * w, ay * h)));
+        if (QLineF(screenPt, anchorScreen).length() <= kAnchorHitRadius) {
+            return preferProjectIcon(it->scenePath);
         }
     }
     return std::nullopt;
@@ -229,26 +368,12 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
     const bool additive = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier |
                                                 Qt::ShiftModifier);
 
-    // 1. Check the rotation knob, then resize handles (single selection only)
+    // 1. Resize handles, then the rotate zone just outside each corner.
     if (doc_->selectionPaths().size() == 1 && doc_->hasSelection() &&
         activeTool_ != ViewportTool::MoveOnly) {
         for (const auto& item : pickItems_) {
             if (item.scenePath == doc_->selectedPath() && !doc_->isNodeLocked(item.scenePath)) {
                 const auto* selNode = doc_->selectedNode();
-                if (selNode && !selNode->isSceneRoot && hitTestRotationHandle(spt, item)) {
-                    const QTransform toScreen = item.localToWorld * worldToScreenTransform();
-                    dragMode_ = DragMode::RotateNode;
-                    dragStartRotationSkew_ = selNode->rotationSkew;
-                    rotatePivotScreen_ = toScreen.map(
-                        QPointF(selNode->anchorPoint.x * item.effectiveSize.width(),
-                                selNode->anchorPoint.y * item.effectiveSize.height()));
-                    rotateStartAngleDeg_ =
-                        std::atan2(spt.y() - rotatePivotScreen_.y(),
-                                   spt.x() - rotatePivotScreen_.x()) *
-                        180.0 / 3.14159265358979323846;
-                    setCursor(Qt::CrossCursor);
-                    return;
-                }
                 int hIdx = hitTestResizeHandle(spt, item);
                 if (hIdx >= 0) {
                     if (selNode && !selNode->isSceneRoot) {
@@ -257,7 +382,25 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
                         dragStartNodePos_ = selNode->position;
                         dragStartNodeSize_ = {static_cast<float>(item.effectiveSize.width()),
                                               static_cast<float>(item.effectiveSize.height())};
+                        dragStartNodeScale_ = selNode->scale;
+                        dragContentRect_ = manipulatorLocalRect(item);
                         dragParentWorldInv_ = parentWorldFor(item.scenePath).inverted();
+                        return;
+                    }
+                }
+                if (selNode && !selNode->isSceneRoot) {
+                    if (const auto opening = rotationZoneOpening(spt, item)) {
+                        const QTransform toScreen = item.localToWorld * worldToScreenTransform();
+                        dragMode_ = DragMode::RotateNode;
+                        dragStartRotationSkew_ = selNode->rotationSkew;
+                        rotatePivotScreen_ = toScreen.map(
+                            QPointF(selNode->anchorPoint.x * item.effectiveSize.width(),
+                                    selNode->anchorPoint.y * item.effectiveSize.height()));
+                        rotateStartAngleDeg_ =
+                            std::atan2(spt.y() - rotatePivotScreen_.y(),
+                                       spt.x() - rotatePivotScreen_.x()) *
+                            180.0 / 3.14159265358979323846;
+                        setCursor(rotateCursorToward(*opening));
                         return;
                     }
                 }
@@ -268,6 +411,25 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
 
     // 2. Pick node under cursor (unless ResizeOnly mode)
     auto picked = pickTopmostNode(spt);
+    pendingChildPick_.clear();
+    if (picked && !additive && doc_->selectionPaths().size() == 1 &&
+        activeTool_ != ViewportTool::ResizeOnly) {
+        const auto* selectedNode = doc_->selectedNode();
+        const auto& selected = doc_->selectedPath();
+        if (selectedNode && !selectedNode->children.empty() && !selectedNode->isSceneRoot &&
+            !doc_->isNodeLocked(selected) && pathIsDescendant(*picked, selected)) {
+            // The parent stays selected. Dragging moves it; a click selects the child.
+            pendingChildPick_ = *picked;
+            bool invertible = false;
+            const QTransform inv = parentWorldFor(selected).inverted(&invertible);
+            dragNodes_.clear();
+            dragNodes_.push_back({selected, selectedNode->position, invertible ? inv : QTransform()});
+            dragMode_ = DragMode::MoveNode;
+            dragWorldStart_ = screenToWorld(spt);
+            update();
+            return;
+        }
+    }
     if (picked) {
         if (additive) {
             doc_->toggleSelected(*picked);
@@ -345,6 +507,11 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (dragMode_ == DragMode::MoveNode && !dragNodes_.empty()) {
+        // A short press on a child selects that child instead of nudging the parent.
+        if (!pendingChildPick_.empty()) {
+            if (QLineF(dragStartScreen_, lastCursorScreen_).length() < 4.0) return;
+            pendingChildPick_.clear();
+        }
         const QPointF worldStart = dragWorldStart_;
         const QPointF worldNow = screenToWorld(lastCursorScreen_);
         hasSnapGuideX_ = false;
@@ -419,7 +586,7 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
                         for (int ci = 0; ci < static_cast<int>(parent->children.size()); ++ci) {
                             if (ci == draggedIdx) continue;
                             const auto& sibPtr = parent->children[static_cast<size_t>(ci)];
-                            if (!sibPtr || !sibPtr->visibleForFrame) continue;
+                            if (!sibPtr || !sibPtr->visible || !sibPtr->visibleForFrame) continue;
                             const auto& sib = *sibPtr;
                             const QSizeF raw = computeEffectiveNodeSize(sib);
                             const double sszW = raw.width() * std::fabs(sib.scale.x);
@@ -540,67 +707,78 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
         const double dx = w1.x() - w0.x();
         const double dy = w1.y() - w0.y();
 
-        double newW = dragStartNodeSize_.x;
-        double newH = dragStartNodeSize_.y;
-        switch (activeResizeHandle_) {
-            case 2: case 3: case 4: newW = std::max(1.0, dragStartNodeSize_.x + dx); break;
-            case 0: case 6: case 7: newW = std::max(1.0, dragStartNodeSize_.x - dx); break;
-            default: break;
-        }
-        switch (activeResizeHandle_) {
-            case 4: case 5: case 6: newH = std::max(1.0, dragStartNodeSize_.y + dy); break;
-            case 0: case 1: case 2: newH = std::max(1.0, dragStartNodeSize_.y - dy); break;
-            default: break;
-        }
-
-        const double newX = dragStartNodePos_.x;
-        const double newY = dragStartNodePos_.y;
-        double adjustedX = newX;
-        double adjustedY = newY;
+        // Every control's handles write Scale. Position and Size stay put;
+        // the dragged edge moves around the anchor.
+        const QRectF box = dragContentRect_.normalized();
         const auto* selNode = doc_->selectedNode();
-        if (selNode) {
-            // Keep the opposite edge (and the anchor-relative layout) fixed while resizing;
-            // Position stores the anchor point, so moving the dragged edge also moves the
-            // anchor by half the size change when anchor != 0.
-            const double ax = selNode->anchorPoint.x;
-            const double ay = selNode->anchorPoint.y;
-            const double left = dragStartNodePos_.x - ax * dragStartNodeSize_.x;
-            const double right = dragStartNodePos_.x + (1.0 - ax) * dragStartNodeSize_.x;
-            const double bottom = dragStartNodePos_.y - ay * dragStartNodeSize_.y;
-            const double top = dragStartNodePos_.y + (1.0 - ay) * dragStartNodeSize_.y;
-            switch (activeResizeHandle_) {
-                case 2: case 3: case 4: adjustedX = left + ax * newW; break;
-                case 0: case 6: case 7: adjustedX = right - (1.0 - ax) * newW; break;
-                default: break;
-            }
-            switch (activeResizeHandle_) {
-                case 4: case 5: case 6: adjustedY = bottom + ay * newH; break;
-                case 0: case 1: case 2: adjustedY = top - (1.0 - ay) * newH; break;
-                default: break;
-            }
+        const double ax = selNode ? selNode->anchorPoint.x * dragStartNodeSize_.x : 0.0;
+        const double ay = selNode ? selNode->anchorPoint.y * dragStartNodeSize_.y : 0.0;
+        const double rotX = selNode ? selNode->rotationSkew.x : 0.0;
+        const double rotY = selNode ? selNode->rotationSkew.y : 0.0;
+        const double radX = -degToRad(rotX);
+        const double radY = -degToRad(rotY);
+        // Skewed axes are not orthogonal. Resolve the delta in the same basis as computeNodeToParent.
+        const QTransform basis(std::cos(radY), std::sin(radY), -std::sin(radX), std::cos(radX), 0, 0);
+        bool invertible = false;
+        const QTransform inverse = basis.inverted(&invertible);
+        if (!invertible) return;
+        const QPointF localDelta = inverse.map(QPointF(dx, dy));
+        const double alongX = localDelta.x();
+        const double alongY = localDelta.y();
+        // span is the unscaled distance from the anchor to the dragged edge.
+        auto scaled = [](double start, double along, double anchorToEdge) {
+            if (std::fabs(anchorToEdge) <= 1e-3) return start;
+            const double next = start + along / anchorToEdge;
+            // Keep mirrored nodes mirrored even when dragging through the anchor.
+            return start < 0.0 ? std::min(-0.01, next) : std::max(0.01, next);
+        };
+
+        double newSx = dragStartNodeScale_.x;
+        double newSy = dragStartNodeScale_.y;
+        switch (activeResizeHandle_) {
+            case 2: case 3: case 4:
+                newSx = scaled(dragStartNodeScale_.x, alongX, box.right() - ax);
+                break;
+            case 0: case 6: case 7:
+                newSx = scaled(dragStartNodeScale_.x, alongX, box.left() - ax);
+                break;
+            default: break;
+        }
+        switch (activeResizeHandle_) {
+            case 4: case 5: case 6:
+                newSy = scaled(dragStartNodeScale_.y, alongY, box.bottom() - ay);
+                break;
+            case 0: case 1: case 2:
+                newSy = scaled(dragStartNodeScale_.y, alongY, box.top() - ay);
+                break;
+            default: break;
         }
 
-        bool changed = editController_.setNodeSize(doc_->selectedPath(),
-                                                   static_cast<float>(newW),
-                                                   static_cast<float>(newH),
-                                                   "viewport-resize");
-        if (adjustedX != newX || adjustedY != newY) {
-            changed = editController_.setNodePosition(doc_->selectedPath(),
-                                                      static_cast<float>(adjustedX),
-                                                      static_cast<float>(adjustedY),
-                                                      "viewport-resize") ||
-                      changed;
-        }
-        if (changed) {
-            emit documentMutated();
-        }
+        const bool changed = editController_.setNodeScale(
+            doc_->selectedPath(),
+            static_cast<float>(newSx),
+            static_cast<float>(newSy),
+            "viewport-scale");
+        if (changed) emit documentMutated();
         update();
         return;
+    }
+
+    if (dragMode_ == DragMode::None && !marqueeActive_ && !spacePressed_) {
+        setCursor(hoverCursorForSelection(lastCursorScreen_));
     }
 
     if (showRulers_) {
         update();
     }
+}
+
+void SceneViewport::leaveEvent(QEvent* event) {
+    cursorInside_ = false;
+    if (dragMode_ == DragMode::None && !spacePressed_) {
+        setCursor(Qt::ArrowCursor);
+    }
+    QWidget::leaveEvent(event);
 }
 
 void SceneViewport::mouseReleaseEvent(QMouseEvent* event) {
@@ -624,15 +802,31 @@ void SceneViewport::mouseReleaseEvent(QMouseEvent* event) {
         finishMarqueeSelection();
         marqueeActive_ = false;
     }
+    const bool selectChildInstead =
+        dragMode_ == DragMode::MoveNode && !pendingChildPick_.empty() &&
+        QLineF(dragStartScreen_, event->position()).length() < 4.0;
+    const std::vector<int> childPick = selectChildInstead ? pendingChildPick_ : std::vector<int>{};
+    pendingChildPick_.clear();
     if (dragMode_ != DragMode::None) {
         if (doc_) editController_.sealMergeGroup();
         dragMode_ = DragMode::None;
         activeResizeHandle_ = -1;
         hasSnapGuideX_ = false;
         hasSnapGuideY_ = false;
-        setCursor(spacePressed_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        if (spacePressed_) {
+            setCursor(Qt::OpenHandCursor);
+        } else if (cursorInside_) {
+            setCursor(hoverCursorForSelection(lastCursorScreen_));
+        } else {
+            setCursor(Qt::ArrowCursor);
+        }
         update();
     } else if (hadMarquee) {
+        update();
+    }
+    if (!childPick.empty() && doc_) {
+        doc_->setSelection(childPick);
+        emit nodePicked(childPick);
         update();
     }
     dragNodes_.clear();
@@ -708,7 +902,10 @@ void SceneViewport::keyPressEvent(QKeyEvent* event) {
 void SceneViewport::keyReleaseEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         spacePressed_ = false;
-        if (dragMode_ == DragMode::None) setCursor(Qt::ArrowCursor);
+        if (dragMode_ == DragMode::None) {
+            setCursor(cursorInside_ ? hoverCursorForSelection(lastCursorScreen_)
+                                    : QCursor(Qt::ArrowCursor));
+        }
         event->accept();
         return;
     }

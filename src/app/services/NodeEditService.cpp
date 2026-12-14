@@ -22,6 +22,16 @@ bool NodeEditService::isLegalResourceSlot(const std::vector<int>& scenePath,
     return node && core::schema::isLegalResourceSlot(node->ctype, slot);
 }
 
+bool NodeEditService::setNodeShown(const std::vector<int>& scenePath, bool shown, const std::string& label) {
+    auto* s = session();
+    return s && s->setNodeShown(scenePath, shown, label);
+}
+
+bool NodeEditService::setNodeTouchEnabled(const std::vector<int>& scenePath, bool enabled) {
+    auto* s = session();
+    return s && s->setNodeTouchEnabled(scenePath, enabled);
+}
+
 bool NodeEditService::setAttr(const std::vector<int>& scenePath, const std::string& attrName,
                               const std::string& decodedValue, const std::string& label,
                               const std::string& mergeKey) {

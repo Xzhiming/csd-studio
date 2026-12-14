@@ -1,4 +1,5 @@
 #include "app/panels/InspectorPanel.h"
+#include "app/panels/InspectorPanelSupport.h"
 #include "app/PathUtils.h"
 
 #include <QAbstractSpinBox>
@@ -37,6 +38,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QWheelEvent>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -271,6 +273,14 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
         syncDouble(QStringLiteral("spin_pos_y"), posY);
         syncDouble(QStringLiteral("spin_size_w"), sizeW);
         syncDouble(QStringLiteral("spin_size_h"), sizeH);
+        auto syncSizeLabel = [&](const QString& objName, double val) {
+            if (auto* label = formContainer_->findChild<QLabel*>(objName)) {
+                const QString text = inspector::formatSizeNumber(val);
+                if (label->text() != text) label->setText(text);
+            }
+        };
+        syncSizeLabel(QStringLiteral("label_size_w"), node->size.x);
+        syncSizeLabel(QStringLiteral("label_size_h"), node->size.y);
         syncDouble(QStringLiteral("spin_margin_l"), node->leftMargin);
         syncDouble(QStringLiteral("spin_margin_r"), node->rightMargin);
         syncDouble(QStringLiteral("spin_margin_t"), node->topMargin);
@@ -279,6 +289,8 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
         // inspector fields in sync instead of showing the pre-drag angle.
         syncDouble(QStringLiteral("spin_skew_x"), node->rotationSkew.x);
         syncDouble(QStringLiteral("spin_skew_y"), node->rotationSkew.y);
+        syncDouble(QStringLiteral("spin_scale_x"), node->scale.x);
+        syncDouble(QStringLiteral("spin_scale_y"), node->scale.y);
         return;
     }
 
@@ -301,17 +313,27 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     mainLayout->setContentsMargins(6, 6, 6, 12);
     mainLayout->setSpacing(8);
 
-    // Header badge bar (Cocos Studio style)
+    // Header: type, then the editable name. Cocos Studio puts 名称 above 位置与尺寸.
+    auto* nameEdit = new QLineEdit(QString::fromStdString(node.name), container);
+    nameEdit->setPlaceholderText(QStringLiteral("名称"));
+    connect(nameEdit, &QLineEdit::editingFinished, this, [this, path, nameEdit]() {
+        if (!doc_) return;
+        if (editController_.setNodeAttr(path, "Name", nameEdit->text().toStdString(), "Rename Node")) {
+            emit propertyEdited();
+        }
+    });
+
     auto* headerFrame = new QFrame(container);
     headerFrame->setStyleSheet(QStringLiteral("background: #2f323b; border: 1px solid #414552; border-radius: 4px;"));
     auto* headerLayout = new QHBoxLayout(headerFrame);
     headerLayout->setContentsMargins(8, 6, 8, 6);
     auto* typeTag = new QLabel(QString::fromStdString(node.shortTypeName()), headerFrame);
     typeTag->setStyleSheet(QStringLiteral("background: #3d6cb9; color: #fff; font-weight: bold; padding: 2px 6px; border-radius: 3px; border: none;"));
-    auto* titleLbl = new QLabel(QString::fromStdString(node.name.empty() ? "<Unnamed>" : node.name), headerFrame);
-    titleLbl->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; border: none;"));
+    auto* nameCaption = new QLabel(QStringLiteral("名称"), headerFrame);
+    nameCaption->setStyleSheet(QStringLiteral("border: none; color: #b7bcc6;"));
     headerLayout->addWidget(typeTag);
-    headerLayout->addWidget(titleLbl, 1);
+    headerLayout->addWidget(nameCaption);
+    headerLayout->addWidget(nameEdit, 1);
     const size_t selectedCount = doc_ ? doc_->selectionPaths().size() : 1;
     if (selectedCount > 1) {
         auto* multiTag = new QLabel(QStringLiteral("已选中 %1 个节点").arg(selectedCount), headerFrame);
@@ -325,11 +347,11 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     if (selectedCount > 1 && doc_) {
         buildBatchSection(container, mainLayout, node);
     } else {
-        buildGeneralSection(container, mainLayout, node);
         buildTransformSection(container, mainLayout, node);
-        buildColorSection(container, mainLayout, node);
+        buildGeneralSection(container, mainLayout, node);
         buildScale9Section(container, mainLayout, node);
         buildWidgetSpecificSection(container, mainLayout, node);
+        buildAdvancedSection(container, mainLayout, node);
     }
 
     mainLayout->addStretch(1);
@@ -345,19 +367,51 @@ void InspectorPanel::installInputEventFilter(QWidget* container) {
     const auto lineEdits = container->findChildren<QLineEdit*>();
     for (QLineEdit* le : lineEdits) le->installEventFilter(this);
     const auto spins = container->findChildren<QAbstractSpinBox*>();
-    for (QAbstractSpinBox* sb : spins) sb->installEventFilter(this);
-    // 下拉框：未聚焦时滚轮交给属性面板滚动，避免悬停滚动时误改枚举值。
+    for (QAbstractSpinBox* sb : spins) {
+        // WheelFocus 会让未点击的数字框也响应滚轮。改成点击或 Tab 才获得焦点。
+        sb->setFocusPolicy(Qt::StrongFocus);
+        sb->installEventFilter(this);
+    }
     const auto combos = container->findChildren<QComboBox*>();
-    for (QComboBox* cb : combos) cb->installEventFilter(this);
+    for (QComboBox* cb : combos) {
+        cb->setFocusPolicy(Qt::StrongFocus);
+        cb->installEventFilter(this);
+    }
+    const auto sliders = container->findChildren<QSlider*>();
+    for (QSlider* slider : sliders) {
+        slider->setFocusPolicy(Qt::StrongFocus);
+        slider->installEventFilter(this);
+    }
 }
 
 bool InspectorPanel::eventFilter(QObject* obj, QEvent* event) {
     if (event->type() == QEvent::Wheel) {
-        if (auto* combo = qobject_cast<QComboBox*>(obj)) {
-            if (!combo->hasFocus()) {
-                if (scrollArea_) QCoreApplication::sendEvent(scrollArea_->viewport(), event);
-                return true;
+        // 数字框的滚轮事件落在内部 QLineEdit 上，外层过滤器收不到。
+        // 沿父链找到真正会改值的控件：未点击选中时只滚动属性栏。
+        QWidget* editor = nullptr;
+        for (auto* w = qobject_cast<QWidget*>(obj); w && w != this; w = w->parentWidget()) {
+            if (qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QComboBox*>(w) ||
+                qobject_cast<QSlider*>(w)) {
+                editor = w;
+                break;
             }
+        }
+        if (editor && !editor->hasFocus()) {
+            if (scrollArea_ && scrollArea_->viewport()) {
+                const auto* wheel = static_cast<QWheelEvent*>(event);
+                QWidget* viewport = scrollArea_->viewport();
+                const QPointF pos = viewport->rect().center();
+                QWheelEvent forwarded(pos, viewport->mapToGlobal(pos.toPoint()), wheel->pixelDelta(),
+                                      wheel->angleDelta(), wheel->buttons(), wheel->modifiers(),
+                                      wheel->phase(), wheel->inverted(), wheel->source());
+                QCoreApplication::sendEvent(viewport, &forwarded);
+            }
+            return true;
+        }
+        // 滚轮落在数字框内部的文字上。点中之后转发给数字框本身改值。
+        if (editor && editor != obj) {
+            QCoreApplication::sendEvent(editor, event);
+            return true;
         }
     } else if (event->type() == QEvent::FocusIn) {
         const auto* fe = static_cast<QFocusEvent*>(event);

@@ -9,6 +9,14 @@ DocumentEditController::DocumentEditController(EditorDocument* document)
 
 // --- Node attributes -------------------------------------------------------
 
+bool DocumentEditController::setNodeShown(const std::vector<int>& scenePath, bool shown, const std::string& label) {
+    return nodeEdit_.setNodeShown(scenePath, shown, label);
+}
+
+bool DocumentEditController::setNodeTouchEnabled(const std::vector<int>& scenePath, bool enabled) {
+    return nodeEdit_.setNodeTouchEnabled(scenePath, enabled);
+}
+
 bool DocumentEditController::setNodeAttr(const std::vector<int>& scenePath,
                                          const std::string& attrName,
                                          const std::string& decodedValue,

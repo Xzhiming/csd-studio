@@ -228,7 +228,8 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
                                       int projectNodeDepth,
                                       QSizeF parentLayoutSize) {
     const auto* anim = animSampleFor(node.actionTag);
-    const bool nodeVisible = (anim && anim->hasVisible) ? anim->visible : node.visibleForFrame;
+    const bool nodeVisible =
+        node.visible && ((anim && anim->hasVisible) ? anim->visible : node.visibleForFrame);
     if (!node.isSceneRoot && !nodeVisible) {
         return;
     }
@@ -260,7 +261,27 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
     const float effectiveOpacity = parentOpacity * (static_cast<float>(nodeAlpha) / 255.0f);
 
     if (collectPickList && !node.isSceneRoot) {
-        pickItems_.push_back(RenderedItem{node.scenePath, sz, nodeWorld});
+        RenderedItem item{node.scenePath, sz, nodeWorld, {}};
+        // The nested picture follows Scale and RotationSkew, not Size (often 0).
+        // The content box is what the selection handles grab.
+        if (node.ctype == "ProjectNodeObjectData") {
+            // Click target for the nested picture. The selection frame is the
+            // 52×52 icon; a ProjectNode that contains another ProjectNode has
+            // no nested-file bounds and falls back to that icon here too.
+            QRectF content = hasProjectNodeDescendant(node)
+                                 ? QRectF()
+                                 : projectNodeLocalBounds(node);
+            if (content.width() <= 0.5 && content.height() <= 0.5) {
+                content = nodeIconLocalRect(
+                    QPointF(node.anchorPoint.x * sz.width(), node.anchorPoint.y * sz.height()));
+            }
+            item.contentRect = content;
+        } else if (node.ctype == "SingleNodeObjectData") {
+            // A Node's selection is the 52×52 icon, even when it has children.
+            item.contentRect = nodeIconLocalRect(
+                QPointF(node.anchorPoint.x * sz.width(), node.anchorPoint.y * sz.height()));
+        }
+        pickItems_.push_back(std::move(item));
     }
 
     const bool shouldClip = node.clipAble && sz.width() > 0.0 && sz.height() > 0.0;
@@ -302,6 +323,22 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
 
     if (shouldClip) {
         p.restore();
+    }
+
+    if (collectPickList && !node.isSceneRoot && !node.children.empty() &&
+        node.ctype != "SingleNodeObjectData" &&
+        !(node.ctype == "ProjectNodeObjectData" && hasProjectNodeDescendant(node))) {
+        includeDescendantBounds(node, sz);
+    }
+
+    // Editor icon is paint-only: it sits above this node's children, and does
+    // not change which node a click hits. The selected frame is painted later
+    // by the gizmo.
+    if (!hideOverlaysForCapture_ && collectPickList && isNodeMarker(node) &&
+        !(doc_ && doc_->selectedPath() == node.scenePath)) {
+        const QPointF anchor(node.anchorPoint.x * sz.width(), node.anchorPoint.y * sz.height());
+        drawNodeMarkerIcon(p, nodeIconToScreen(nodeWorld, worldToScreenTransform(), anchor),
+                           false);
     }
 }
 
@@ -465,6 +502,7 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     if (node.ctype == "ProjectNodeObjectData" && projectNodeDepth < 6 && !node.fileData.path.empty()) {
         if (const auto* subSession = assetCache_->getProjectNodeCsd(node.fileData.path)) {
             if (const auto* subRoot = subSession->sceneRoot()) {
+                NestedRestPose pose(*this, *subSession);
                 drawNodeRecursive(p, *subRoot, nodeWorld, tintColor, effectiveOpacity, false,
                                   projectNodeDepth + 1, sz);
                 return;
@@ -530,7 +568,7 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     }
     // 2. Sprite & ImageView
     else if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
-        const auto* anim = (projectNodeDepth == 0) ? animSampleFor(node.actionTag) : nullptr;
+        const auto* anim = animSampleFor(node.actionTag);
         const auto& activeFileData =
             (anim && anim->hasFileData && !anim->fileData.path.empty()) ? anim->fileData
                                                                         : node.fileData;
@@ -799,13 +837,38 @@ void SceneViewport::drawSelectionGizmo(QPainter& p) {
             const QTransform toScreen = item->localToWorld * worldToScreenTransform();
             const double w = item->effectiveSize.width();
             const double h = item->effectiveSize.height();
+            if (const auto* markerNode = doc_->session().nodeAt(path);
+                markerNode && isIconSelectionNode(*markerNode)) {
+                const QPointF anchor(markerNode->anchorPoint.x * w,
+                                     markerNode->anchorPoint.y * h);
+                const QRectF icon = nodeIconLocalRect(anchor);
+                QPolygonF poly;
+                poly << toScreen.map(QPointF(icon.left(), icon.top()))
+                     << toScreen.map(QPointF(icon.right(), icon.top()))
+                     << toScreen.map(QPointF(icon.right(), icon.bottom()))
+                     << toScreen.map(QPointF(icon.left(), icon.bottom()));
+                p.setPen(QPen(Qt::white, 1.0));
+                p.drawPolygon(poly);
+                continue;
+            }
+            const QRectF nested = item->contentRect.normalized();
+            if (nested.width() > 0.5 || nested.height() > 0.5) {
+                QPolygonF poly;
+                poly << toScreen.map(QPointF(nested.left(), nested.top()))
+                     << toScreen.map(QPointF(nested.right(), nested.top()))
+                     << toScreen.map(QPointF(nested.right(), nested.bottom()))
+                     << toScreen.map(QPointF(nested.left(), nested.bottom()));
+                p.setPen(QPen(Qt::white, 1.0, Qt::DashLine));
+                p.drawPolygon(poly);
+                continue;
+            }
             if (w <= 0.5 && h <= 0.5) continue;
             QPolygonF poly;
             poly << toScreen.map(QPointF(0, 0))
                  << toScreen.map(QPointF(w, 0))
                  << toScreen.map(QPointF(w, h))
                  << toScreen.map(QPointF(0, h));
-            p.setPen(QPen(QColor(79, 156, 255, 150), 1.0, Qt::DashLine));
+            p.setPen(QPen(Qt::white, 1.0, Qt::DashLine));
             p.drawPolygon(poly);
         }
         p.restore();
@@ -839,60 +902,63 @@ void SceneViewport::drawSelectionGizmo(QPainter& p) {
     const double w = targetItem.effectiveSize.width();
     const double h = targetItem.effectiveSize.height();
 
+    // Node and ProjectNode: the selection frame is the 52×52 icon at the anchor.
+    // A ProjectNode still draws its nested CSD, but that picture is not the box.
+    if (isIconSelectionNode(*selNode)) {
+        const QPointF anchor(selNode->anchorPoint.x * w, selNode->anchorPoint.y * h);
+        drawNodeMarkerIcon(p,
+                           nodeIconToScreen(targetItem.localToWorld, worldToScreenTransform(),
+                                            anchor),
+                           true, selNode->iconVisible);
+        return;
+    }
+
+    const QRectF box = manipulatorLocalRect(targetItem);
+
     p.save();
     // Bounding polygon in screen space
-    if (w > 0.5 || h > 0.5) {
+    if (box.width() > 0.5 || box.height() > 0.5) {
         QPolygonF poly;
-        poly << toScreen.map(QPointF(0, 0))
-             << toScreen.map(QPointF(w, 0))
-             << toScreen.map(QPointF(w, h))
-             << toScreen.map(QPointF(0, h));
+        poly << toScreen.map(QPointF(box.left(), box.top()))
+             << toScreen.map(QPointF(box.right(), box.top()))
+             << toScreen.map(QPointF(box.right(), box.bottom()))
+             << toScreen.map(QPointF(box.left(), box.bottom()));
 
-        p.setPen(QPen(QColor(79, 156, 255), 1.5));
+        p.setPen(QPen(Qt::white, 1.5));
+        p.setBrush(Qt::NoBrush);
         p.drawPolygon(poly);
 
-        // 8 resize handles (single selection only)
+        // 8 resize handles (single selection only): black squares with a white frame.
         if (singleSelection) {
-            p.setBrush(QColor(255, 255, 255));
-            p.setPen(QPen(QColor(40, 110, 220), 1.2));
+            constexpr double kHandleFrame = 1.5;
+            p.setPen(Qt::NoPen);
             for (int i = 0; i < 8; ++i) {
-                const QPointF npt = handleNormCoord(i);
-                const QPointF spt = toScreen.map(QPointF(npt.x() * w, npt.y() * h));
+                const QPointF spt = toScreen.map(boxNormPoint(box, handleNormCoord(i)));
+                const double outer = kHandleHalfSize + kHandleFrame;
+                p.setBrush(Qt::white);
+                p.drawRect(QRectF(spt.x() - outer, spt.y() - outer, outer * 2.0, outer * 2.0));
+                p.setBrush(Qt::black);
                 p.drawRect(QRectF(spt.x() - kHandleHalfSize,
                                   spt.y() - kHandleHalfSize,
                                   kHandleHalfSize * 2.0,
                                   kHandleHalfSize * 2.0));
             }
-
-            // Rotation handle above the top edge (not for the scene root, which has no
-            // editable rotation of its own).
-            if (!selNode->isSceneRoot) {
-                const QPointF topMid = toScreen.map(QPointF(w * 0.5, h));
-                const QPointF knob = rotationHandleScreenPos(targetItem);
-                p.setBrush(Qt::NoBrush);
-                p.setPen(QPen(QColor(79, 156, 255), 1.2));
-                p.drawLine(topMid, knob);
-                p.setBrush(QColor(255, 255, 255));
-                p.setPen(QPen(QColor(40, 110, 220), 1.2));
-                p.drawEllipse(knob, kRotateHandleRadius, kRotateHandleRadius);
-                p.setBrush(Qt::NoBrush);
-                p.setPen(QPen(QColor(40, 110, 220), 1.2));
-                p.drawArc(QRectF(knob.x() - 3.0, knob.y() - 3.0, 6.0, 6.0), 35 * 16, 260 * 16);
-            }
         }
     }
 
-    // Anchor point crosshair ring (Cocos Studio signature white/cyan target circle)
+    // Anchor marker: a white square with a black frame, the same size as the
+    // black resize handles.
     if (singleSelection) {
         const QPointF anchorLocal(selNode->anchorPoint.x * w, selNode->anchorPoint.y * h);
         const QPointF anchorScreen = toScreen.map(anchorLocal);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(255, 195, 50), 1.5));
-        p.drawEllipse(anchorScreen, 5.5, 5.5);
-        p.drawLine(QPointF(anchorScreen.x() - 8.5, anchorScreen.y()),
-                   QPointF(anchorScreen.x() + 8.5, anchorScreen.y()));
-        p.drawLine(QPointF(anchorScreen.x(), anchorScreen.y() - 8.5),
-                   QPointF(anchorScreen.x(), anchorScreen.y() + 8.5));
+        constexpr double kAnchorFrame = 1.5;
+        const double inner = kHandleHalfSize - kAnchorFrame * 0.5;
+        p.setBrush(Qt::white);
+        p.setPen(QPen(Qt::black, kAnchorFrame));
+        p.drawRect(QRectF(anchorScreen.x() - inner,
+                          anchorScreen.y() - inner,
+                          inner * 2.0,
+                          inner * 2.0));
     }
     p.restore();
 }
@@ -1036,11 +1102,8 @@ void SceneViewport::drawDropPreview(QPainter& p) {
         p.setBrush(QColor(79, 156, 255, 36));
         p.drawPolygon(poly);
     } else {
-        // Zero-size nodes (Node/SingleNode): show a target ring at the drop point.
-        const QPointF center = toScreen.map(QPointF(0.0, 0.0));
-        p.drawEllipse(center, 12.0, 12.0);
-        p.drawLine(center + QPointF(-17.0, 0.0), center + QPointF(17.0, 0.0));
-        p.drawLine(center + QPointF(0.0, -17.0), center + QPointF(0.0, 17.0));
+        // Empty Node: the same 52-design-pixel arrow icon used on the canvas.
+        drawNodeMarkerIcon(p, toScreen, false);
     }
     p.restore();
 }

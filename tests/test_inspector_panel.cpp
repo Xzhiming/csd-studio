@@ -5,7 +5,9 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QHBoxLayout>
 #include <QImage>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QPushButton>
@@ -14,6 +16,7 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QWheelEvent>
 #include <cassert>
 #include <cmath>
 
@@ -57,9 +60,10 @@ static void replaceImage(const core::WorkspacePaths& paths, const QString& repla
     const auto* node = doc.selectedNode();
     assert(node && node->size.x == 80 && node->size.y == 30);
     assert(node->scale.x == 2 && node->scale.y == 2);
-    auto* width = panel.findChild<QDoubleSpinBox*>(QStringLiteral("spin_size_w"));
-    auto* height = panel.findChild<QDoubleSpinBox*>(QStringLiteral("spin_size_h"));
-    assert(width && height && width->value() == 80 && height->value() == 30);
+    auto* width = panel.findChild<QLabel*>(QStringLiteral("label_size_w"));
+    auto* height = panel.findChild<QLabel*>(QStringLiteral("label_size_h"));
+    assert(width && height && width->text() == QStringLiteral("80") && height->text() == QStringLiteral("30"));
+    assert(panel.findChild<QDoubleSpinBox*>(QStringLiteral("spin_size_w")) == nullptr);
 
     // Focus-out without a resource change must preserve a manually edited size.
     assert(doc.session().setNodeSize({0}, 160, 60));
@@ -90,6 +94,17 @@ static void testImageViewResetAndScaleAndOpacity(const core::WorkspacePaths& pat
     renderer::AssetCache cache(paths);
     app::InspectorPanel panel(paths, &cache);
     panel.setDocument(&doc);
+
+    auto* thumb = panel.findChild<QLabel*>(QStringLiteral("label_resource_thumb"));
+    assert(thumb && !thumb->pixmap().isNull());
+    assert(thumb->width() == 60 && thumb->height() == 60);
+    assert(thumb->alignment() == Qt::AlignCenter);
+    assert(thumb->pixmap().width() == 60 && thumb->pixmap().height() < 60);
+    auto* previewRow = panel.findChild<QWidget*>(QStringLiteral("resource_thumb_row"));
+    auto* previewLayout = previewRow ? qobject_cast<QHBoxLayout*>(previewRow->layout()) : nullptr;
+    assert(previewLayout && previewLayout->count() == 3);
+    assert(previewLayout->itemAt(1)->widget() == thumb);
+    assert(previewLayout->stretch(0) > 0 && previewLayout->stretch(2) > 0);
 
     // 1. ImageView Reset Size restores the texture's natural 80x30 dimensions.
     auto* btnReset = panel.findChild<QPushButton*>(QStringLiteral("btn_reset_size"));
@@ -222,6 +237,25 @@ static void testExtendedWidgetInspectors(const core::WorkspacePaths& paths) {
     shY->setValue(-4.0);
     assert(std::fabs(doc.selectedNode()->shadowOffset.x - 6.5f) < 0.001f);
     assert(std::fabs(doc.selectedNode()->shadowOffset.y + 4.0f) < 0.001f);
+
+    // 可见性 writes VisibleForFrame and leaves the hierarchy eye's Visible alone.
+    auto* chkVis = panel.findChild<QCheckBox*>(QStringLiteral("chk_visible"));
+    assert(chkVis && chkVis->isChecked());
+    chkVis->setChecked(false);
+    assert(doc.selectedNode()->visibleForFrame == false);
+    assert(doc.selectedNode()->visible);
+    const std::string hidden = doc.session().xmlDocument().source();
+    const auto action = hidden.find("ActionTag=\"14\"");
+    const auto frame = hidden.find("VisibleForFrame=\"False\"");
+    const auto font = hidden.find("FontSize=\"20\"");
+    assert(action != std::string::npos && frame != std::string::npos && font != std::string::npos);
+    assert(action < frame && frame < font);
+    assert(hidden.find("Visible=") == std::string::npos);
+    chkVis = panel.findChild<QCheckBox*>(QStringLiteral("chk_visible"));
+    assert(chkVis && !chkVis->isChecked());
+    chkVis->setChecked(true);
+    assert(doc.selectedNode()->visibleForFrame);
+    assert(doc.session().xmlDocument().source().find("VisibleForFrame") == std::string::npos);
 }
 
 static QByteArray atlasPlist(const QString& frameKey) {
@@ -466,6 +500,55 @@ static void testAtlasSourceAutoDetection() {
     }
 }
 
+static void sendWheel(QWidget* widget, int angleY) {
+    QWheelEvent wheel(QPointF(4, 4), widget->mapToGlobal(QPoint(4, 4)), QPoint(), QPoint(0, angleY),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(widget, &wheel);
+}
+
+static void testWheelDoesNotEditUntilFocused(const core::WorkspacePaths& paths) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Img" ActionTag="2" ctype="ImageViewObjectData" Alpha="128">
+        <Size X="80" Y="30" />
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+    doc.setSelection({0});
+    renderer::AssetCache cache(paths);
+    app::InspectorPanel panel(paths, &cache);
+    panel.setDocument(&doc);
+    assert(panel.findChild<QLabel*>(QStringLiteral("label_resource_thumb")) == nullptr);
+    panel.resize(320, 640);
+    panel.show();
+    QApplication::processEvents();
+
+    auto* spin = panel.findChild<QSpinBox*>(QStringLiteral("spin_opacity"));
+    auto* slider = panel.findChild<QSlider*>(QStringLiteral("slider_opacity"));
+    assert(spin && slider);
+    auto* spinEdit = spin->findChild<QLineEdit*>();
+    assert(spinEdit);
+    assert(!spin->hasFocus());
+    // 光标在数字框文字上时，滚轮事件进的是内部输入框，不应改值。
+    sendWheel(spinEdit, -120);
+    sendWheel(spin, -120);
+    assert(spin->value() == 128);
+    assert(doc.selectedNode()->alpha == 128);
+    sendWheel(slider, -120);
+    assert(slider->value() == 128);
+    assert(doc.selectedNode()->alpha == 128);
+
+    spin->setFocus();
+    QApplication::processEvents();
+    assert(spin->hasFocus());
+    sendWheel(spinEdit, -120);
+    assert(spin->value() == 127);
+    assert(doc.selectedNode()->alpha == 127);
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QTemporaryDir workspace;
@@ -482,6 +565,7 @@ int main(int argc, char** argv) {
     replaceImage(paths, outside.filePath("external.png"), 100, 100);
     testImageViewResetAndScaleAndOpacity(paths);
     testExtendedWidgetInspectors(paths);
+    testWheelDoesNotEditUntilFocused(paths);
     testAtlasSourceAutoDetection();
     return 0;
 }

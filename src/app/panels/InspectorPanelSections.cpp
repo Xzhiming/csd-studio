@@ -38,6 +38,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStyleOption>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -209,69 +210,41 @@ void InspectorPanel::buildBatchSection(QWidget* container, QVBoxLayout* mainLayo
             }
             applyBatchAlpha(v);
         });
-        auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, alphaRow);
-        connect(zSpin, &QSpinBox::valueChanged, this, [this, selection](int v) {
-            if (doc_ && editController_.setNodesAttr(
-                           selection, "ZOrder", std::to_string(v), "Change ZOrder", "batch-z")) {
-                emit propertyEdited();
-            }
-        });
         alphaLayout->addWidget(alphaSlider, 1);
         alphaLayout->addWidget(alphaSpin);
-        alphaLayout->addWidget(new QLabel(QStringLiteral("层级Z"), alphaRow));
-        alphaLayout->addWidget(zSpin);
         batchLayout->addWidget(alphaRow);
 
         auto* flagsRow = new QWidget(batchBox);
         auto* flagsLayout = new QHBoxLayout(flagsRow);
         flagsLayout->setContentsMargins(0, 0, 0, 0);
         flagsLayout->setSpacing(10);
-        auto makeBatchCheck = [&](const QString& text, bool checked, const char* attr,
-                                  const std::string& mergeKey) {
-            auto* check = new QCheckBox(text, flagsRow);
-            check->setChecked(checked);
-            connect(check, &QCheckBox::toggled, this,
-                    [this, selection, attr, mergeKey](bool value) {
-                        if (doc_ && editController_.setNodesAttr(
-                                       selection, attr,
-                                       csdstudio::core::CsdEditorSession::formatBool(value),
-                                       "Toggle " + std::string(attr), mergeKey)) {
-                            emit propertyEdited();
-                        }
-                    });
-            flagsLayout->addWidget(check);
-        };
-        makeBatchCheck(QStringLiteral("可见"), node.visibleForFrame, "VisibleForFrame", "batch-vis");
-        makeBatchCheck(QStringLiteral("级联颜色"), node.cascadeColor, "CascadeColorEnabled",
-                       "batch-cascade-color");
-        makeBatchCheck(QStringLiteral("级联透明度"), node.cascadeOpacity, "CascadeOpacityEnabled",
-                       "batch-cascade-opacity");
+        auto* visCheck = new QCheckBox(QStringLiteral("可见"), flagsRow);
+        visCheck->setObjectName(QStringLiteral("chk_batch_visible"));
+        visCheck->setChecked(node.visibleForFrame);
+        connect(visCheck, &QCheckBox::toggled, this, [this, selection](bool value) {
+            if (doc_ && editController_.setNodesAttr(
+                           selection, "VisibleForFrame",
+                           csdstudio::core::CsdEditorSession::formatBool(value),
+                           "Toggle Visible", "batch-vis")) {
+                emit propertyEdited();
+            }
+        });
+        flagsLayout->addWidget(visCheck);
         flagsLayout->addStretch(1);
         batchLayout->addWidget(flagsRow);
 
         mainLayout->addWidget(batchBox);
-        mainLayout->addStretch(1);
-        installInputEventFilter(container);
-        scrollArea_->setWidget(container);
-        formContainer_ = container;
-        return;
 }
 
 void InspectorPanel::buildGeneralSection(QWidget* container, QVBoxLayout* mainLayout,
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
-    // ==================== 1. 常规 (General) ====================
+    const std::string ct = node.ctype;
+    // 常规 is filled as fields are built, then inserted under 位置与尺寸.
+    // Cocos Studio order: 可见性, 交互性, 逻辑标签, 缩放, 旋转, 倾斜, 不透明度, 颜色, 翻转.
     QFormLayout* genForm = nullptr;
-    auto* genBox = makeSectionBox(QStringLiteral("常规 (General)"), genForm, container);
-
-    auto* nameEdit = new QLineEdit(QString::fromStdString(node.name), genBox);
-    connect(nameEdit, &QLineEdit::editingFinished, this, [this, path, nameEdit]() {
-        if (!doc_) return;
-        if (editController_.setNodeAttr(path, "Name", nameEdit->text().toStdString(), "Rename Node")) {
-            emit propertyEdited();
-        }
-    });
-    genForm->addRow(QStringLiteral("名称 (Name)"), nameEdit);
+    auto* genBox = makeSectionBox(QStringLiteral("常规"), genForm, container);
+    QWidget* flipRow = nullptr;
 
     auto* tagRow = new QWidget(genBox);
     auto* tagLayout = new QHBoxLayout(tagRow);
@@ -283,135 +256,292 @@ void InspectorPanel::buildGeneralSection(QWidget* container, QVBoxLayout* mainLa
             emit propertyEdited();
         }
     });
-    auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, tagRow);
-    connect(zSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
-        if (doc_ && editController_.setNodeAttr(path, "ZOrder", std::to_string(v), "Change ZOrder", "spin-z")) {
-            emit propertyEdited();
-        }
-    });
     tagLayout->addWidget(tagSpin, 1);
-    tagLayout->addWidget(new QLabel(QStringLiteral("层级Z:"), tagRow));
-    tagLayout->addWidget(zSpin, 1);
-    genForm->addRow(QStringLiteral("逻辑标签 (Tag)"), tagRow);
 
-    auto* actionTagSpin = makeIntSpin(-2147483647, 2147483647,
-                                      static_cast<int>(std::clamp<long>(
-                                          node.actionTag, -2147483647L, 2147483647L)),
-                                      genBox);
-    actionTagSpin->setToolTip(
-        QStringLiteral("动画/动作索引 ActionTag（与 Tag 一起用于 getActionByTag）"));
-    connect(actionTagSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
-        if (doc_ && editController_.setNodeAttr(path, "ActionTag", std::to_string(v),
-                                                "Change ActionTag", "spin-action-tag")) {
-            emit propertyEdited();
-        }
-    });
-    genForm->addRow(QStringLiteral("动作标签 (ActionTag)"), actionTagSpin);
+    const bool showTouch = !node.isSceneRoot && ct != "SingleNodeObjectData" &&
+                           ct != "SpriteObjectData" && ct != "ParticleObjectData";
+    const bool showFlip = ct == "SpriteObjectData" || ct == "ImageViewObjectData" ||
+                          ct == "ButtonObjectData";
+    const bool showOpacity = !node.isSceneRoot && ct != "ParticleObjectData";
+    // Text color lives in 特性 → 字体风格, matching the original panels.
+    const bool showGeneralColor = showOpacity && ct != "TextObjectData" && ct != "TextFieldObjectData";
 
     if (!node.isSceneRoot) {
-        auto* flagsRow = new QWidget(genBox);
-        auto* flagsLayout = new QHBoxLayout(flagsRow);
-        flagsLayout->setContentsMargins(0, 0, 0, 0);
-        auto* chkVis = new QCheckBox(QStringLiteral("可见"), flagsRow);
+        auto* chkVis = new QCheckBox(QStringLiteral("显示"), genBox);
+        chkVis->setObjectName(QStringLiteral("chk_visible"));
         chkVis->setChecked(node.visibleForFrame);
         connect(chkVis, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && editController_.setNodeAttr(path, "VisibleForFrame",
-                                                    csdstudio::core::CsdEditorSession::formatBool(checked),
-                                                    "Toggle Visible")) {
+            if (doc_ && editController_.setNodeAttr(
+                    path, "VisibleForFrame",
+                    csdstudio::core::CsdEditorSession::formatBool(checked),
+                    "Toggle Visible")) {
                 emit propertyEdited();
             }
         });
-        auto* chkTouch = new QCheckBox(QStringLiteral("交互触摸 (Touch)"), flagsRow);
-        chkTouch->setChecked(node.touchEnabled);
-        connect(chkTouch, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && editController_.setNodeAttr(path, "TouchEnable",
-                                                    csdstudio::core::CsdEditorSession::formatBool(checked),
-                                                    "Toggle TouchEnable")) {
-                emit propertyEdited();
-            }
-        });
-        flagsLayout->addWidget(chkVis);
-        flagsLayout->addWidget(chkTouch);
-        flagsLayout->addStretch(1);
-        genForm->addRow(QStringLiteral("状态"), flagsRow);
+        genForm->addRow(QStringLiteral("可见性"), chkVis);
 
-        auto* cascadeRow = new QWidget(genBox);
-        auto* cascadeLayout = new QHBoxLayout(cascadeRow);
-        cascadeLayout->setContentsMargins(0, 0, 0, 0);
-        auto* chkCascadeColor = new QCheckBox(QStringLiteral("级联颜色"), cascadeRow);
-        chkCascadeColor->setChecked(node.cascadeColor);
-        chkCascadeColor->setToolTip(QStringLiteral("CascadeColorEnabled"));
-        connect(chkCascadeColor, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && editController_.setNodeAttr(
-                           path, "CascadeColorEnabled",
-                           csdstudio::core::CsdEditorSession::formatBool(checked),
-                           "Toggle CascadeColorEnabled")) {
-                emit propertyEdited();
-            }
-        });
-        auto* chkCascadeOpacity = new QCheckBox(QStringLiteral("级联透明度"), cascadeRow);
-        chkCascadeOpacity->setChecked(node.cascadeOpacity);
-        chkCascadeOpacity->setToolTip(QStringLiteral("CascadeOpacityEnabled"));
-        connect(chkCascadeOpacity, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && editController_.setNodeAttr(
-                           path, "CascadeOpacityEnabled",
-                           csdstudio::core::CsdEditorSession::formatBool(checked),
-                           "Toggle CascadeOpacityEnabled")) {
-                emit propertyEdited();
-            }
-        });
-        cascadeLayout->addWidget(chkCascadeColor);
-        cascadeLayout->addWidget(chkCascadeOpacity);
-        cascadeLayout->addStretch(1);
-        genForm->addRow(QStringLiteral("级联"), cascadeRow);
+        if (showTouch) {
+            auto* chkTouch = new QCheckBox(QStringLiteral("可交互"), genBox);
+            chkTouch->setChecked(node.touchEnabled);
+            connect(chkTouch, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && editController_.setNodeTouchEnabled(path, checked)) {
+                    emit propertyEdited();
+                }
+            });
+            genForm->addRow(QStringLiteral("交互性"), chkTouch);
+        }
     }
 
-    auto* userDataEdit = new QLineEdit(QString::fromStdString(node.userData), genBox);
-    userDataEdit->setPlaceholderText(QStringLiteral("自定义数据 UserData"));
-    connect(userDataEdit, &QLineEdit::editingFinished, this, [this, path, userDataEdit]() {
-        if (!doc_) return;
-        const std::string val = userDataEdit->text().toStdString();
-        bool changed = val.empty() ? editController_.removeNodeAttr(path, "UserData")
-                                   : editController_.setNodeAttr(path, "UserData", val);
-        if (changed) emit propertyEdited();
-    });
-    genForm->addRow(QStringLiteral("用户数据"), userDataEdit);
+    genForm->addRow(QStringLiteral("逻辑标签"), tagRow);
 
-    auto* customClassEdit = new QLineEdit(QString::fromStdString(node.customClassName), genBox);
-    customClassEdit->setPlaceholderText(QStringLiteral("自定义控件类名 CustomClassName（可留空）"));
-    connect(customClassEdit, &QLineEdit::editingFinished, this,
-            [this, path, customClassEdit]() {
-                if (!doc_) return;
-                const std::string value = customClassEdit->text().trimmed().toStdString();
-                const bool changed = value.empty()
-                                         ? editController_.removeNodeAttr(path, "CustomClassName",
-                                                                          "Clear CustomClassName")
-                                         : editController_.setNodeAttr(path, "CustomClassName", value,
-                                                                       "Set CustomClassName");
-                if (changed) emit propertyEdited();
-            });
-    genForm->addRow(QStringLiteral("自定义类 (CustomClass)"), customClassEdit);
+    if (!node.isSceneRoot) {
+        // Scale X / Y
+        auto* scRow = new QWidget(genBox);
+        auto* scLayout = new QHBoxLayout(scRow);
+        scLayout->setContentsMargins(0, 0, 0, 0);
+        scLayout->setSpacing(4);
+        auto* spSx = makeFloatSpin(-100.0, 100.0, 0.05, 4, node.scale.x, scRow);
+        spSx->setObjectName(QStringLiteral("spin_scale_x"));
+        auto* spSy = makeFloatSpin(-100.0, 100.0, 0.05, 4, node.scale.y, scRow);
+        spSy->setObjectName(QStringLiteral("spin_scale_y"));
+        auto* btnScaleLink = makeScaleLinkButton(scaleLinked_, scRow);
+        auto lastScale = std::make_shared<std::pair<double, double>>(spSx->value(), spSy->value());
+        connect(btnScaleLink, &QToolButton::toggled, this, [this](bool on) { scaleLinked_ = on; });
+        auto applyScale = [this, path, spSx, spSy, lastScale]() {
+            lastScale->first = spSx->value();
+            lastScale->second = spSy->value();
+            if (doc_ && editController_.setNodeScale(path,
+                                                     static_cast<float>(spSx->value()),
+                                                     static_cast<float>(spSy->value()),
+                                                     "insp-scale")) {
+                emit propertyEdited();
+            }
+        };
+        connect(spSx, &QDoubleSpinBox::valueChanged, this,
+                [this, spSy, lastScale, applyScale](double newX) {
+                    if (scaleLinked_) {
+                        const double oldX = lastScale->first;
+                        const double oldY = lastScale->second;
+                        const double newY = std::abs(oldX) > 1e-6 ? oldY * (newX / oldX) : newX;
+                        const QSignalBlocker b(spSy);
+                        spSy->setValue(std::clamp(newY, spSy->minimum(), spSy->maximum()));
+                    }
+                    applyScale();
+                });
+        connect(spSy, &QDoubleSpinBox::valueChanged, this,
+                [this, spSx, lastScale, applyScale](double newY) {
+                    if (scaleLinked_) {
+                        const double oldX = lastScale->first;
+                        const double oldY = lastScale->second;
+                        const double newX = std::abs(oldY) > 1e-6 ? oldX * (newY / oldY) : newY;
+                        const QSignalBlocker b(spSx);
+                        spSx->setValue(std::clamp(newX, spSx->minimum(), spSx->maximum()));
+                    }
+                    applyScale();
+                });
+        scLayout->addWidget(new QLabel(QStringLiteral("X"), scRow));
+        scLayout->addWidget(spSx, 1);
+        scLayout->addWidget(btnScaleLink);
+        scLayout->addWidget(new QLabel(QStringLiteral("Y"), scRow));
+        scLayout->addWidget(spSy, 1);
+
+        // Rotation (synchronized RotationSkewX == RotationSkewY to prevent native assertion!)
+        auto* rotRow = new QWidget(genBox);
+        auto* rotLayout = new QHBoxLayout(rotRow);
+        rotLayout->setContentsMargins(0, 0, 0, 0);
+        rotLayout->setSpacing(6);
+        auto* spRot = makeFloatSpin(-3600.0, 3600.0, 1.0, 2, node.rotationSkew.x, rotRow);
+        spRot->setToolTip(QStringLiteral(
+            "同时写入 RotationSkewX / RotationSkewY（常规 2D 旋转）；需要分别设置倾斜请用下方 Skew X/Y"));
+        rotLayout->addWidget(spRot, 1);
+
+        // FlipX / FlipY stay on their own row, shown only for Sprite / Image / Button.
+        flipRow = new QWidget(genBox);
+        auto* flipLayout = new QHBoxLayout(flipRow);
+        flipLayout->setContentsMargins(0, 0, 0, 0);
+        flipLayout->setSpacing(10);
+        auto* chkFx = new QCheckBox(QStringLiteral("水平翻转"), flipRow);
+        chkFx->setChecked(node.flipX);
+        connect(chkFx, &QCheckBox::toggled, this, [this, path](bool c) {
+            if (doc_ && editController_.setNodeAttr(path, "FlipX", csdstudio::core::CsdEditorSession::formatBool(c))) {
+                emit propertyEdited();
+            }
+        });
+        auto* chkFy = new QCheckBox(QStringLiteral("垂直翻转"), flipRow);
+        chkFy->setChecked(node.flipY);
+        connect(chkFy, &QCheckBox::toggled, this, [this, path](bool c) {
+            if (doc_ && editController_.setNodeAttr(path, "FlipY", csdstudio::core::CsdEditorSession::formatBool(c))) {
+                emit propertyEdited();
+            }
+        });
+        flipLayout->addWidget(chkFx);
+        flipLayout->addWidget(chkFy);
+        flipLayout->addStretch(1);
+        if (!showFlip) flipRow->hide();
+
+        // Skew X / Y (RotationSkewX / RotationSkewY). Legitimately editable as a skew pair, and
+        // legacy/imported CSDs often carry mismatched values that trip the native
+        // CCNode::getRotation() assertion — expose both so they can be inspected and aligned.
+        auto* skewRow = new QWidget(genBox);
+        auto* skewLayout = new QHBoxLayout(skewRow);
+        skewLayout->setContentsMargins(0, 0, 0, 0);
+        skewLayout->setSpacing(4);
+        auto* spSkewX = makeFloatSpin(-3600.0, 3600.0, 1.0, 4, node.rotationSkew.x, skewRow);
+        spSkewX->setObjectName(QStringLiteral("spin_skew_x"));
+        spSkewX->setToolTip(QStringLiteral("RotationSkewX"));
+        auto* spSkewY = makeFloatSpin(-3600.0, 3600.0, 1.0, 4, node.rotationSkew.y, skewRow);
+        spSkewY->setObjectName(QStringLiteral("spin_skew_y"));
+        spSkewY->setToolTip(QStringLiteral("RotationSkewY"));
+        skewLayout->addWidget(new QLabel(QStringLiteral("X"), skewRow));
+        skewLayout->addWidget(spSkewX, 1);
+        skewLayout->addWidget(new QLabel(QStringLiteral("Y"), skewRow));
+        skewLayout->addWidget(spSkewY, 1);
+
+        auto* skewLabel = new QLabel(genBox);
+        // Compare the raw session values so tiny residuals still raise the hint;
+        // falling back to the spins keeps this working before a document is bound.
+        auto updateSkewIndicator = [this, path, skewLabel, spSkewX, spSkewY]() {
+            float rx = static_cast<float>(spSkewX->value());
+            float ry = static_cast<float>(spSkewY->value());
+            if (doc_) {
+                if (const auto* skewNode = doc_->session().nodeAt(path)) {
+                    rx = skewNode->rotationSkew.x;
+                    ry = skewNode->rotationSkew.y;
+                }
+            }
+            const bool mismatch = rx != ry;
+            skewLabel->setText(mismatch ? QStringLiteral("倾斜 ⚠")
+                                        : QStringLiteral("倾斜"));
+            skewLabel->setToolTip(
+                mismatch
+                    ? QStringLiteral("RotationSkewX 与 RotationSkewY 不一致：native 下 "
+                                     "CCNode::getRotation() 可能断言，建议把 X/Y 调整为一致")
+                    : QStringLiteral("对应 CSD 的 RotationSkewX / RotationSkewY"));
+        };
+        updateSkewIndicator();
+
+        auto applySkew = [this, path, spSkewX, spSkewY, updateSkewIndicator]() {
+            if (doc_ && editController_.setNodeRotationSkew(path,
+                                                            static_cast<float>(spSkewX->value()),
+                                                            static_cast<float>(spSkewY->value()),
+                                                            "insp-skew")) {
+                emit propertyEdited();
+            }
+            updateSkewIndicator();
+        };
+        connect(spSkewX, &QDoubleSpinBox::valueChanged, this,
+                [spRot, applySkew](double v) {
+                    { QSignalBlocker blocker(spRot); spRot->setValue(v); }
+                    applySkew();
+                });
+        connect(spSkewY, &QDoubleSpinBox::valueChanged, this,
+                [applySkew](double) { applySkew(); });
+        connect(spRot, &QDoubleSpinBox::valueChanged, this,
+                [this, path, spSkewX, spSkewY, updateSkewIndicator](double deg) {
+                    const float f = static_cast<float>(deg);
+                    {
+                        QSignalBlocker bx(spSkewX);
+                        QSignalBlocker by(spSkewY);
+                        spSkewX->setValue(deg);
+                        spSkewY->setValue(deg);
+                    }
+                    if (doc_ && editController_.setNodeRotationSkew(path, f, f, "insp-rot")) {
+                        emit propertyEdited();
+                    }
+                    updateSkewIndicator();
+                });
+
+        genForm->addRow(QStringLiteral("缩放"), scRow);
+        genForm->addRow(QStringLiteral("旋转"), rotRow);
+        genForm->addRow(skewLabel, skewRow);
+    }
+    // 不透明度和颜色属于常规。文本 / 输入框的颜色放到特性里的字体风格。
+    if (showOpacity) {
+        auto* opRow = new QWidget(genBox);
+        auto* opLayout = new QHBoxLayout(opRow);
+        opLayout->setContentsMargins(0, 0, 0, 0);
+        opLayout->setSpacing(6);
+
+        auto* opacitySlider = makeOpacitySlider(node.alpha, opRow);
+        opacitySlider->setObjectName(QStringLiteral("slider_opacity"));
+        auto* spAlpha = makeIntSpin(0, 255, node.alpha, opRow);
+        spAlpha->setObjectName(QStringLiteral("spin_opacity"));
+        spAlpha->setFixedWidth(58);
+        auto applyAlpha = [this, path](int a) {
+            if (doc_ && editController_.setNodeAttr(path, "Alpha", std::to_string(a), "Change Alpha", "insp-alpha")) {
+                emit propertyEdited();
+            }
+        };
+        connect(opacitySlider, &QSlider::valueChanged, this, [spAlpha, applyAlpha](int a) {
+            {
+                const QSignalBlocker b(spAlpha);
+                spAlpha->setValue(a);
+            }
+            applyAlpha(a);
+        });
+        connect(spAlpha, &QSpinBox::valueChanged, this, [opacitySlider, applyAlpha](int a) {
+            {
+                const QSignalBlocker b(opacitySlider);
+                opacitySlider->setValue(a);
+            }
+            applyAlpha(a);
+        });
+
+        opLayout->addWidget(opacitySlider, 1);
+        opLayout->addWidget(spAlpha);
+        genForm->addRow(QStringLiteral("不透明度"), opRow);
+
+        if (showGeneralColor) addColorRow(genForm, QStringLiteral("颜色"), node);
+    }
+    if (showFlip && flipRow) {
+        genForm->addRow(QStringLiteral("翻转"), flipRow);
+    }
     mainLayout->addWidget(genBox);
+}
 
+void InspectorPanel::addColorRow(QFormLayout* form, const QString& label,
+                                 const csdstudio::core::SceneNode& node) {
+    const auto path = node.scenePath;
+    auto* color = new ColorEditWidget(node.color, form->parentWidget());
+    color->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+        if (doc_ && editController_.setNodeColor(path, "CColor", next, true)) {
+            emit propertyEdited();
+            scheduleInspectorRebuild();
+        }
+    };
+    form->addRow(label, color);
 }
 
 void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* mainLayout,
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
     const std::string ct = node.ctype;
-    // ==================== 2. 位置与尺寸 (Transform & Layout) ====================
+    // ==================== 位置与尺寸 ====================
     QFormLayout* xfForm = nullptr;
-    auto* xfBox = makeSectionBox(QStringLiteral("位置与尺寸 (Transform)"), xfForm, container);
+    auto* xfBox = makeSectionBox(QStringLiteral("位置与尺寸"), xfForm, container);
+    QWidget* posRow = nullptr;
+    QWidget* szWrapper = nullptr;
 
     // Built-in helper for rebuilding the Transform form after a unit toggle.
     auto rebuildTransformForm = [this]() { scheduleInspectorRebuild(); };
+    // 坐标和尺寸共用同一套列宽，只读的 W/H 才能和上面的 X/Y 左右对齐。
+    constexpr int kUnitWidth = 46;
+    const int kAxisWidth = static_cast<int>(std::ceil(
+                               QFontMetricsF(xfBox->font()).horizontalAdvance(QStringLiteral("W")))) +
+                           2;
+    auto makeAxisLabel = [kAxisWidth](const QString& text, QWidget* parent) {
+        auto* label = new QLabel(text, parent);
+        label->setFixedWidth(kAxisWidth);
+        label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        return label;
+    };
     // Unit selector (px / %) for a Transform row; keeps the panel mode in sync.
     auto makeUnitCombo = [](int mode, QWidget* parent) {
         auto* combo = new QComboBox(parent);
         combo->addItem(QStringLiteral("px"));
         combo->addItem(QStringLiteral("%"));
         combo->setCurrentIndex(mode == 0 ? 0 : 1);
-        combo->setFixedWidth(46);
+        combo->setFixedWidth(kUnitWidth);
         combo->setToolTip(QStringLiteral("像素 / 相对父容器的百分比"));
         return combo;
     };
@@ -430,7 +560,7 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
             }
         }
 
-        auto* posRow = new QWidget(xfBox);
+        posRow = new QWidget(xfBox);
         auto* posLayout = new QHBoxLayout(posRow);
         posLayout->setContentsMargins(0, 0, 0, 0);
         posLayout->setSpacing(4);
@@ -491,12 +621,11 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
                     rebuildTransformForm();
                 });
 
-        posLayout->addWidget(new QLabel(QStringLiteral("X"), posRow));
+        posLayout->addWidget(makeAxisLabel(QStringLiteral("X"), posRow));
         posLayout->addWidget(spPosX, 1);
-        posLayout->addWidget(new QLabel(QStringLiteral("Y"), posRow));
+        posLayout->addWidget(makeAxisLabel(QStringLiteral("Y"), posRow));
         posLayout->addWidget(spPosY, 1);
         posLayout->addWidget(unitPos);
-        xfForm->addRow(QStringLiteral("坐标 (Position)"), posRow);
     }
 
     // Size W / H
@@ -504,10 +633,9 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         const bool isSprite = (ct == "SpriteObjectData");
         const bool isTextBMFont = (ct == "TextBMFontObjectData");
         const bool isTextAtlas = (ct == "TextAtlasObjectData");
-        const bool isReadOnlySize = csdstudio::core::schema::hasTextureDrivenSize(ct);
+        const bool isReadOnlySize = core::schema::hasTextureDrivenSize(ct);
         const bool isTextLikeReset = (ct == "TextObjectData" || ct == "TextFieldObjectData");
-        const bool isTextureReset =
-            csdstudio::core::schema::resetsSizeOnTextureChange(ct);
+        const bool isTextureReset = core::schema::resetsSizeOnTextureChange(ct);
         const bool sizePercent = !isReadOnlySize && sizeUnitMode_ == 1;
         double sizeWValue = node.size.x;
         double sizeHValue = node.size.y;
@@ -554,7 +682,7 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
             }
         }
 
-        auto* szWrapper = new QWidget(xfBox);
+        szWrapper = new QWidget(xfBox);
         auto* szVLayout = new QVBoxLayout(szWrapper);
         szVLayout->setContentsMargins(0, 0, 0, 0);
         szVLayout->setSpacing(4);
@@ -563,78 +691,109 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         auto* szLayout = new QHBoxLayout(szRow);
         szLayout->setContentsMargins(0, 0, 0, 0);
         szLayout->setSpacing(4);
-        auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeWValue, szRow);
-        spW->setObjectName(QStringLiteral("spin_size_w"));
-        auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeHValue, szRow);
-        spH->setObjectName(QStringLiteral("spin_size_h"));
-        if (sizePercent) {
-            spW->setDecimals(2);
-            spH->setDecimals(2);
-            spW->setSuffix(QStringLiteral(" %"));
-            spH->setSuffix(QStringLiteral(" %"));
-        }
-
-        auto applySz = [this, path, spW, spH, sizePercent]() {
-            if (!doc_) return;
-            double w = spW->value();
-            double h = spH->value();
-            if (sizePercent) {
-                if (const auto* parent = doc_->session().parentOf(path)) {
-                    w = w / 100.0 * parent->size.x;
-                    h = h / 100.0 * parent->size.y;
-                } else {
-                    return;
-                }
-                bool ok = editController_.setNodeSize(path,
-                                                      static_cast<float>(w),
-                                                      static_cast<float>(h),
-                                                      "insp-size-percent");
-                if (ok) {
-                    editController_.setNodeAttr(path, "PercentWidthEnabled", "True",
-                                                "", "insp-size-percent");
-                    editController_.setNodeAttr(path, "PercentHeightEnabled", "True",
-                                                "", "insp-size-percent");
-                    editController_.setNodeAttr(path, "PercentWidthEnable", "True",
-                                                "", "insp-size-percent");
-                    editController_.setNodeAttr(path, "PercentHeightEnable", "True",
-                                                "", "insp-size-percent");
-                    emit propertyEdited();
-                }
-            } else {
-                if (editController_.setNodeSize(path,
-                                                static_cast<float>(w),
-                                                static_cast<float>(h),
-                                                "insp-size")) {
-                    emit propertyEdited();
-                }
-            }
-        };
-        connect(spW, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
-        connect(spH, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
-
-        auto* unitSz = makeUnitCombo(isReadOnlySize ? 0 : sizeUnitMode_, szRow);
-        connect(unitSz, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                [this, rebuildTransformForm](int idx) {
-                    sizeUnitMode_ = idx == 0 ? 0 : 1;
-                    rebuildTransformForm();
-                });
 
         if (isReadOnlySize) {
-            spW->setEnabled(false);
-            spH->setEnabled(false);
-            unitSz->setEnabled(false);
             const QString tip = isSprite
                                     ? QStringLiteral("Sprite 尺寸自动与当前贴图原始尺寸保持一致")
                                     : QStringLiteral("该控件尺寸由字体与文本内容自动计算");
-            spW->setToolTip(tip);
-            spH->setToolTip(tip);
-        }
+            const QString gray = QStringLiteral("color: #8b919d; background: transparent; border: none;");
+            int spinTextInset = 0;
+            {
+                QDoubleSpinBox probe(szRow);
+                probe.ensurePolished();
+                QStyleOptionSpinBox opt;
+                opt.initFrom(&probe);
+                const QRect edit = probe.style()->subControlRect(
+                    QStyle::CC_SpinBox, &opt, QStyle::SC_SpinBoxEditField, &probe);
+                spinTextInset = std::max(0, edit.x());
+                if (auto* line = probe.findChild<QLineEdit*>()) {
+                    QStyleOptionFrame frame;
+                    frame.initFrom(line);
+                    const QRect contents =
+                        line->style()->subElementRect(QStyle::SE_LineEditContents, &frame, line);
+                    spinTextInset += std::max(0, contents.x());
+                }
+            }
+            auto addGrayNumber = [&](const QString& caption, const QString& objectName, double value) {
+                auto* cap = makeAxisLabel(caption, szRow);
+                cap->setStyleSheet(gray);
+                auto* number = new QLabel(formatSizeNumber(value), szRow);
+                number->setObjectName(objectName);
+                number->setStyleSheet(gray);
+                number->setIndent(spinTextInset);
+                number->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+                number->setToolTip(tip);
+                szLayout->addWidget(cap);
+                szLayout->addWidget(number, 1);
+            };
+            addGrayNumber(QStringLiteral("W"), QStringLiteral("label_size_w"), sizeWValue);
+            addGrayNumber(QStringLiteral("H"), QStringLiteral("label_size_h"), sizeHValue);
+            auto* unitGap = new QWidget(szRow);
+            unitGap->setFixedWidth(kUnitWidth);
+            szLayout->addWidget(unitGap);
+        } else {
+            auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeWValue, szRow);
+            spW->setObjectName(QStringLiteral("spin_size_w"));
+            auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeHValue, szRow);
+            spH->setObjectName(QStringLiteral("spin_size_h"));
+            if (sizePercent) {
+                spW->setDecimals(2);
+                spH->setDecimals(2);
+                spW->setSuffix(QStringLiteral(" %"));
+                spH->setSuffix(QStringLiteral(" %"));
+            }
 
-        szLayout->addWidget(new QLabel(QStringLiteral("W"), szRow));
-        szLayout->addWidget(spW, 1);
-        szLayout->addWidget(new QLabel(QStringLiteral("H"), szRow));
-        szLayout->addWidget(spH, 1);
-        szLayout->addWidget(unitSz);
+            auto applySz = [this, path, spW, spH, sizePercent]() {
+                if (!doc_) return;
+                double w = spW->value();
+                double h = spH->value();
+                if (sizePercent) {
+                    if (const auto* parent = doc_->session().parentOf(path)) {
+                        w = w / 100.0 * parent->size.x;
+                        h = h / 100.0 * parent->size.y;
+                    } else {
+                        return;
+                    }
+                    bool ok = editController_.setNodeSize(path,
+                                                          static_cast<float>(w),
+                                                          static_cast<float>(h),
+                                                          "insp-size-percent");
+                    if (ok) {
+                        editController_.setNodeAttr(path, "PercentWidthEnabled", "True",
+                                                    "", "insp-size-percent");
+                        editController_.setNodeAttr(path, "PercentHeightEnabled", "True",
+                                                    "", "insp-size-percent");
+                        editController_.setNodeAttr(path, "PercentWidthEnable", "True",
+                                                    "", "insp-size-percent");
+                        editController_.setNodeAttr(path, "PercentHeightEnable", "True",
+                                                    "", "insp-size-percent");
+                        emit propertyEdited();
+                    }
+                } else {
+                    if (editController_.setNodeSize(path,
+                                                    static_cast<float>(w),
+                                                    static_cast<float>(h),
+                                                    "insp-size")) {
+                        emit propertyEdited();
+                    }
+                }
+            };
+            connect(spW, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
+            connect(spH, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
+
+            auto* unitSz = makeUnitCombo(sizeUnitMode_, szRow);
+            connect(unitSz, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this, rebuildTransformForm](int idx) {
+                        sizeUnitMode_ = idx == 0 ? 0 : 1;
+                        rebuildTransformForm();
+                    });
+
+            szLayout->addWidget(makeAxisLabel(QStringLiteral("W"), szRow));
+            szLayout->addWidget(spW, 1);
+            szLayout->addWidget(makeAxisLabel(QStringLiteral("H"), szRow));
+            szLayout->addWidget(spH, 1);
+            szLayout->addWidget(unitSz);
+        }
         szVLayout->addWidget(szRow);
 
         if (isTextureReset || isTextLikeReset) {
@@ -702,8 +861,6 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
             resetLayout->addStretch(1);
             szVLayout->addWidget(resetRow);
         }
-
-        xfForm->addRow(QStringLiteral("尺寸 (Size)"), szWrapper);
     }
 
     if (!node.isSceneRoot) {
@@ -737,7 +894,6 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         ancLayout->addWidget(new QLabel(QStringLiteral("Y"), ancRow));
         ancLayout->addWidget(spAy, 1);
         ancLayout->addWidget(btnCenterAnc);
-        xfForm->addRow(QStringLiteral("锚点 (Anchor)"), ancRow);
 
         // 锚点九宫格预设：三行三列对应「上中下 × 左中右」。
         // CSD 坐标系 Y 轴向上，因此 y=1 为节点顶部（视觉上方），y=0 为底部。
@@ -794,168 +950,11 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
             }
         }
         ancGridLayout->addLayout(ancGrid);
-        // 九宫各角（点到固定坐标位置）也允许输入任意值：仅作预设，不限制 X/Y 两根 Spin。
         xfForm->addRow(QStringLiteral("锚点预设"), ancGridRow);
+        xfForm->addRow(QStringLiteral("锚点"), ancRow);
+        if (posRow) xfForm->addRow(QStringLiteral("坐标"), posRow);
+        if (szWrapper) xfForm->addRow(QStringLiteral("尺寸"), szWrapper);
 
-        // Scale X / Y
-        auto* scRow = new QWidget(xfBox);
-        auto* scLayout = new QHBoxLayout(scRow);
-        scLayout->setContentsMargins(0, 0, 0, 0);
-        scLayout->setSpacing(4);
-        auto* spSx = makeFloatSpin(-100.0, 100.0, 0.05, 4, node.scale.x, scRow);
-        spSx->setObjectName(QStringLiteral("spin_scale_x"));
-        auto* spSy = makeFloatSpin(-100.0, 100.0, 0.05, 4, node.scale.y, scRow);
-        spSy->setObjectName(QStringLiteral("spin_scale_y"));
-        auto* btnScaleLink = makeScaleLinkButton(scaleLinked_, scRow);
-        auto lastScale = std::make_shared<std::pair<double, double>>(spSx->value(), spSy->value());
-        connect(btnScaleLink, &QToolButton::toggled, this, [this](bool on) { scaleLinked_ = on; });
-        auto applyScale = [this, path, spSx, spSy, lastScale]() {
-            lastScale->first = spSx->value();
-            lastScale->second = spSy->value();
-            if (doc_ && editController_.setNodeScale(path,
-                                                     static_cast<float>(spSx->value()),
-                                                     static_cast<float>(spSy->value()),
-                                                     "insp-scale")) {
-                emit propertyEdited();
-            }
-        };
-        connect(spSx, &QDoubleSpinBox::valueChanged, this,
-                [this, spSy, lastScale, applyScale](double newX) {
-                    if (scaleLinked_) {
-                        const double oldX = lastScale->first;
-                        const double oldY = lastScale->second;
-                        const double newY = std::abs(oldX) > 1e-6 ? oldY * (newX / oldX) : newX;
-                        const QSignalBlocker b(spSy);
-                        spSy->setValue(std::clamp(newY, spSy->minimum(), spSy->maximum()));
-                    }
-                    applyScale();
-                });
-        connect(spSy, &QDoubleSpinBox::valueChanged, this,
-                [this, spSx, lastScale, applyScale](double newY) {
-                    if (scaleLinked_) {
-                        const double oldX = lastScale->first;
-                        const double oldY = lastScale->second;
-                        const double newX = std::abs(oldY) > 1e-6 ? oldX * (newY / oldY) : newY;
-                        const QSignalBlocker b(spSx);
-                        spSx->setValue(std::clamp(newX, spSx->minimum(), spSx->maximum()));
-                    }
-                    applyScale();
-                });
-        scLayout->addWidget(new QLabel(QStringLiteral("X"), scRow));
-        scLayout->addWidget(spSx, 1);
-        scLayout->addWidget(btnScaleLink);
-        scLayout->addWidget(new QLabel(QStringLiteral("Y"), scRow));
-        scLayout->addWidget(spSy, 1);
-        xfForm->addRow(QStringLiteral("缩放 (Scale)"), scRow);
-
-        // Rotation (synchronized RotationSkewX == RotationSkewY to prevent native assertion!)
-        auto* rotRow = new QWidget(xfBox);
-        auto* rotLayout = new QHBoxLayout(rotRow);
-        rotLayout->setContentsMargins(0, 0, 0, 0);
-        rotLayout->setSpacing(6);
-        auto* spRot = makeFloatSpin(-3600.0, 3600.0, 1.0, 2, node.rotationSkew.x, rotRow);
-        spRot->setToolTip(QStringLiteral(
-            "同时写入 RotationSkewX / RotationSkewY（常规 2D 旋转）；需要分别设置倾斜请用下方 Skew X/Y"));
-        rotLayout->addWidget(spRot, 1);
-
-        // FlipX / FlipY kept on their own row so rotation is not crowded next to checkboxes.
-        auto* flipRow = new QWidget(xfBox);
-        auto* flipLayout = new QHBoxLayout(flipRow);
-        flipLayout->setContentsMargins(0, 0, 0, 0);
-        flipLayout->setSpacing(10);
-        auto* chkFx = new QCheckBox(QStringLiteral("水平翻转"), flipRow);
-        chkFx->setChecked(node.flipX);
-        connect(chkFx, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && editController_.setNodeAttr(path, "FlipX", csdstudio::core::CsdEditorSession::formatBool(c))) {
-                emit propertyEdited();
-            }
-        });
-        auto* chkFy = new QCheckBox(QStringLiteral("垂直翻转"), flipRow);
-        chkFy->setChecked(node.flipY);
-        connect(chkFy, &QCheckBox::toggled, this, [this, path](bool c) {
-            if (doc_ && editController_.setNodeAttr(path, "FlipY", csdstudio::core::CsdEditorSession::formatBool(c))) {
-                emit propertyEdited();
-            }
-        });
-        flipLayout->addWidget(chkFx);
-        flipLayout->addWidget(chkFy);
-        flipLayout->addStretch(1);
-
-        // Skew X / Y (RotationSkewX / RotationSkewY). Legitimately editable as a skew pair, and
-        // legacy/imported CSDs often carry mismatched values that trip the native
-        // CCNode::getRotation() assertion — expose both so they can be inspected and aligned.
-        auto* skewRow = new QWidget(xfBox);
-        auto* skewLayout = new QHBoxLayout(skewRow);
-        skewLayout->setContentsMargins(0, 0, 0, 0);
-        skewLayout->setSpacing(4);
-        auto* spSkewX = makeFloatSpin(-3600.0, 3600.0, 1.0, 4, node.rotationSkew.x, skewRow);
-        spSkewX->setObjectName(QStringLiteral("spin_skew_x"));
-        spSkewX->setToolTip(QStringLiteral("RotationSkewX"));
-        auto* spSkewY = makeFloatSpin(-3600.0, 3600.0, 1.0, 4, node.rotationSkew.y, skewRow);
-        spSkewY->setObjectName(QStringLiteral("spin_skew_y"));
-        spSkewY->setToolTip(QStringLiteral("RotationSkewY"));
-        skewLayout->addWidget(new QLabel(QStringLiteral("X"), skewRow));
-        skewLayout->addWidget(spSkewX, 1);
-        skewLayout->addWidget(new QLabel(QStringLiteral("Y"), skewRow));
-        skewLayout->addWidget(spSkewY, 1);
-
-        auto* skewLabel = new QLabel(xfBox);
-        // Compare the raw session values so tiny residuals still raise the hint;
-        // falling back to the spins keeps this working before a document is bound.
-        auto updateSkewIndicator = [this, path, skewLabel, spSkewX, spSkewY]() {
-            float rx = static_cast<float>(spSkewX->value());
-            float ry = static_cast<float>(spSkewY->value());
-            if (doc_) {
-                if (const auto* skewNode = doc_->session().nodeAt(path)) {
-                    rx = skewNode->rotationSkew.x;
-                    ry = skewNode->rotationSkew.y;
-                }
-            }
-            const bool mismatch = rx != ry;
-            skewLabel->setText(mismatch ? QStringLiteral("倾斜 (Skew) ⚠")
-                                        : QStringLiteral("倾斜 (Skew)"));
-            skewLabel->setToolTip(
-                mismatch
-                    ? QStringLiteral("RotationSkewX 与 RotationSkewY 不一致：native 下 "
-                                     "CCNode::getRotation() 可能断言，建议把 X/Y 调整为一致")
-                    : QStringLiteral("对应 CSD 的 RotationSkewX / RotationSkewY"));
-        };
-        updateSkewIndicator();
-
-        auto applySkew = [this, path, spSkewX, spSkewY, updateSkewIndicator]() {
-            if (doc_ && editController_.setNodeRotationSkew(path,
-                                                            static_cast<float>(spSkewX->value()),
-                                                            static_cast<float>(spSkewY->value()),
-                                                            "insp-skew")) {
-                emit propertyEdited();
-            }
-            updateSkewIndicator();
-        };
-        connect(spSkewX, &QDoubleSpinBox::valueChanged, this,
-                [spRot, applySkew](double v) {
-                    { QSignalBlocker blocker(spRot); spRot->setValue(v); }
-                    applySkew();
-                });
-        connect(spSkewY, &QDoubleSpinBox::valueChanged, this,
-                [applySkew](double) { applySkew(); });
-        connect(spRot, &QDoubleSpinBox::valueChanged, this,
-                [this, path, spSkewX, spSkewY, updateSkewIndicator](double deg) {
-                    const float f = static_cast<float>(deg);
-                    {
-                        QSignalBlocker bx(spSkewX);
-                        QSignalBlocker by(spSkewY);
-                        spSkewX->setValue(deg);
-                        spSkewY->setValue(deg);
-                    }
-                    if (doc_ && editController_.setNodeRotationSkew(path, f, f, "insp-rot")) {
-                        emit propertyEdited();
-                    }
-                    updateSkewIndicator();
-                });
-
-        xfForm->addRow(QStringLiteral("旋转 (Rotation)"), rotRow);
-        xfForm->addRow(QStringLiteral("翻转 (Flip)"), flipRow);
-        xfForm->addRow(skewLabel, skewRow);
 
         // Margins (L / R / T / B) — 3×3 边缘示意图：上=Top、下=Bottom、左=Left、右=Right，
         // 中心格子显示节点轮廓，直观对应四条边缘的吸附边距。
@@ -1016,21 +1015,31 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         chkStretchH->setChecked(node.stretchHeightEnabled);
         chkStretchH->setToolTip(QStringLiteral("StretchHeightEnable：高度随父容器等比例拉伸"));
 
+        // File values are the Cocos Studio 3.10 enum names. BottomEdge is the
+        // bottom pin; BothEdge pins both sides. The label is only for display.
         auto* edgeH = new QComboBox(adaptRow);
-        edgeH->addItems({QStringLiteral("不贴边"), QStringLiteral("LeftEdge"),
-                         QStringLiteral("RightEdge"), QStringLiteral("BothEdge")});
-        edgeH->setToolTip(QStringLiteral("HorizontalEdge：横向贴边方式"));
+        edgeH->addItem(QStringLiteral("不贴边"), QString());
+        edgeH->addItem(QStringLiteral("左边缘 (LeftEdge)"), QStringLiteral("LeftEdge"));
+        edgeH->addItem(QStringLiteral("右边缘 (RightEdge)"), QStringLiteral("RightEdge"));
+        edgeH->addItem(QStringLiteral("左右边缘 (BothEdge)"), QStringLiteral("BothEdge"));
+        edgeH->setToolTip(QStringLiteral("HorizontalEdge：LeftEdge / RightEdge / BothEdge"));
         const auto selectEdge = [](QComboBox* combo, const std::string& value) {
             const QString text = QString::fromStdString(value);
-            const int idx = text.isEmpty() ? 0 : combo->findText(text);
-            combo->setCurrentIndex(idx >= 0 ? idx : 0);
+            int idx = text.isEmpty() ? 0 : combo->findData(text);
+            if (idx < 0 && !text.isEmpty()) {
+                combo->addItem(text, text);
+                idx = combo->count() - 1;
+            }
+            combo->setCurrentIndex(std::max(0, idx));
         };
         selectEdge(edgeH, node.horizontalEdge);
 
         auto* edgeV = new QComboBox(adaptRow);
-        edgeV->addItems({QStringLiteral("不贴边"), QStringLiteral("BottomEdge"),
-                         QStringLiteral("TopEdge"), QStringLiteral("BothEdge")});
-        edgeV->setToolTip(QStringLiteral("VerticalEdge：纵向贴边方式"));
+        edgeV->addItem(QStringLiteral("不贴边"), QString());
+        edgeV->addItem(QStringLiteral("下边缘 (BottomEdge)"), QStringLiteral("BottomEdge"));
+        edgeV->addItem(QStringLiteral("上边缘 (TopEdge)"), QStringLiteral("TopEdge"));
+        edgeV->addItem(QStringLiteral("上下边缘 (BothEdge)"), QStringLiteral("BothEdge"));
+        edgeV->setToolTip(QStringLiteral("VerticalEdge：BottomEdge / TopEdge / BothEdge"));
         selectEdge(edgeV, node.verticalEdge);
 
         connect(chkStretchW, &QCheckBox::toggled, this, [this, path](bool on) {
@@ -1051,7 +1060,7 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         });
         connect(edgeH, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [this, path, edgeH](int) {
-                    const QString text = edgeH->currentIndex() == 0 ? QString() : edgeH->currentText();
+                    const QString text = edgeH->currentData().toString();
                     if (!doc_) return;
                     const bool changed = text.isEmpty()
                         ? editController_.removeNodeAttr(path, "HorizontalEdge")
@@ -1061,7 +1070,7 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
                 });
         connect(edgeV, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [this, path, edgeV](int) {
-                    const QString text = edgeV->currentIndex() == 0 ? QString() : edgeV->currentText();
+                    const QString text = edgeV->currentData().toString();
                     if (!doc_) return;
                     const bool changed = text.isEmpty()
                         ? editController_.removeNodeAttr(path, "VerticalEdge")
@@ -1078,76 +1087,90 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         adaptLayout->addWidget(edgeV, 2, 1);
         xfForm->addRow(QStringLiteral("适配 (拉伸/贴边)"), adaptRow);
     }
+    if (node.isSceneRoot && szWrapper) {
+        xfForm->addRow(QStringLiteral("尺寸"), szWrapper);
+    }
     mainLayout->addWidget(xfBox);
-
 }
 
-void InspectorPanel::buildColorSection(QWidget* container, QVBoxLayout* mainLayout,
+void InspectorPanel::buildAdvancedSection(QWidget* container, QVBoxLayout* mainLayout,
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
     const std::string ct = node.ctype;
-    // ==================== 3. 颜色与不透明度 (Color & Opacity) ====================
-    if (!node.isSceneRoot) {
-        QFormLayout* colForm = nullptr;
-        auto* colBox = makeSectionBox(QStringLiteral("颜色与透明度 (Appearance)"), colForm, container);
+    QFormLayout* advForm = nullptr;
+    auto* advBox = makeSectionBox(QStringLiteral("高级属性"), advForm, container);
+    auto* userDataEdit = new QLineEdit(QString::fromStdString(node.userData), advBox);
+    userDataEdit->setPlaceholderText(QStringLiteral("自定义数据 UserData"));
+    connect(userDataEdit, &QLineEdit::editingFinished, this, [this, path, userDataEdit]() {
+        if (!doc_) return;
+        const std::string val = userDataEdit->text().toStdString();
+        bool changed = val.empty() ? editController_.removeNodeAttr(path, "UserData")
+                                   : editController_.setNodeAttr(path, "UserData", val);
+        if (changed) emit propertyEdited();
+    });
+    const bool showCallback = !node.isSceneRoot && ct != "SingleNodeObjectData" &&
+                              ct != "SpriteObjectData" && ct != "ParticleObjectData";
+    if (showCallback) {
+        auto* cbType = new QComboBox(advBox);
+        cbType->addItem(QStringLiteral("无"), QString());
+        cbType->addItem(QStringLiteral("Click"), QStringLiteral("Click"));
+        cbType->addItem(QStringLiteral("Touch"), QStringLiteral("Touch"));
+        cbType->addItem(QStringLiteral("Event"), QStringLiteral("Event"));
+        const QString currentType = QString::fromStdString(node.callBackType);
+        int typeIndex = cbType->findData(currentType);
+        if (typeIndex < 0 && !currentType.isEmpty()) {
+            cbType->addItem(currentType, currentType);
+            typeIndex = cbType->count() - 1;
+        }
+        cbType->setCurrentIndex(std::max(0, typeIndex));
+        connect(cbType, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, path, cbType](int) {
+                    if (!doc_) return;
+                    const QString value = cbType->currentData().toString();
+                    const bool changed = value.isEmpty()
+                        ? editController_.removeNodeAttr(path, "CallBackType", "Clear CallBackType")
+                        : editController_.setNodeAttr(path, "CallBackType", value.toStdString(),
+                                                      "Change CallBackType");
+                    if (changed) emit propertyEdited();
+                });
+        advForm->addRow(QStringLiteral("回调类型"), cbType);
 
-        auto* opRow = new QWidget(colBox);
-        auto* opLayout = new QHBoxLayout(opRow);
-        opLayout->setContentsMargins(0, 0, 0, 0);
-        opLayout->setSpacing(6);
-
-        auto* opacitySlider = makeOpacitySlider(node.alpha, opRow);
-        opacitySlider->setObjectName(QStringLiteral("slider_opacity"));
-        auto* spAlpha = makeIntSpin(0, 255, node.alpha, opRow);
-        spAlpha->setObjectName(QStringLiteral("spin_opacity"));
-        spAlpha->setFixedWidth(58);
-        auto applyAlpha = [this, path](int a) {
-            if (doc_ && editController_.setNodeAttr(path, "Alpha", std::to_string(a), "Change Alpha", "insp-alpha")) {
-                emit propertyEdited();
-            }
-        };
-        connect(opacitySlider, &QSlider::valueChanged, this, [spAlpha, applyAlpha](int a) {
-            {
-                const QSignalBlocker b(spAlpha);
-                spAlpha->setValue(a);
-            }
-            applyAlpha(a);
+        auto* cbName = new QLineEdit(QString::fromStdString(node.callBackName), advBox);
+        cbName->setPlaceholderText(QStringLiteral("回调名称"));
+        connect(cbName, &QLineEdit::editingFinished, this, [this, path, cbName]() {
+            if (!doc_) return;
+            const std::string value = cbName->text().trimmed().toStdString();
+            const bool changed = value.empty()
+                ? editController_.removeNodeAttr(path, "CallBackName", "Clear CallBackName")
+                : editController_.setNodeAttr(path, "CallBackName", value, "Change CallBackName");
+            if (changed) emit propertyEdited();
         });
-        connect(spAlpha, &QSpinBox::valueChanged, this, [opacitySlider, applyAlpha](int a) {
-            {
-                const QSignalBlocker b(opacitySlider);
-                opacitySlider->setValue(a);
-            }
-            applyAlpha(a);
-        });
-
-        opLayout->addWidget(opacitySlider, 1);
-        opLayout->addWidget(spAlpha);
-        colForm->addRow(QStringLiteral("不透明度 (Opacity)"), opRow);
-
-        auto* colorEdit = new ColorEditWidget(node.color, colBox);
-        colorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
-            if (doc_ && editController_.setNodeColor(path, "CColor", next, true)) {
-                emit propertyEdited();
-                scheduleInspectorRebuild();
-            }
-        };
-        colForm->addRow(QStringLiteral("颜色 (Color)"), colorEdit);
-        mainLayout->addWidget(colBox);
+        advForm->addRow(QStringLiteral("回调名称"), cbName);
     }
-
-
+    auto* frameEdit = new QLineEdit(QString::fromStdString(node.frameEvent), advBox);
+    frameEdit->setPlaceholderText(QStringLiteral("帧事件"));
+    connect(frameEdit, &QLineEdit::editingFinished, this, [this, path, frameEdit]() {
+        if (!doc_) return;
+        const std::string value = frameEdit->text().toStdString();
+        const bool changed = value.empty()
+            ? editController_.removeNodeAttr(path, "FrameEvent", "Clear FrameEvent")
+            : editController_.setNodeAttr(path, "FrameEvent", value, "Change FrameEvent");
+        if (changed) emit propertyEdited();
+    });
+    advForm->addRow(QStringLiteral("帧事件"), frameEdit);
+    advForm->addRow(QStringLiteral("用户数据"), userDataEdit);
+    mainLayout->addWidget(advBox);
 }
 
 void InspectorPanel::buildScale9Section(QWidget* container, QVBoxLayout* mainLayout,
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
     const std::string ct = node.ctype;
-    // ==================== 4. 九宫格 (Scale9) ====================
+    // ==================== 4. 九宫格 ====================
     const bool supportsScale9 = csdstudio::core::schema::supportsScale9(ct);
     if (supportsScale9) {
         QFormLayout* s9Form = nullptr;
-        auto* s9Box = makeSectionBox(QStringLiteral("九宫格 (Scale9)"), s9Form, container);
+        auto* s9Box = makeSectionBox(QStringLiteral("九宫格"), s9Form, container);
         auto* chkS9 = new QCheckBox(QStringLiteral("启用九宫格拉伸 (Scale9Enable)"), s9Box);
         chkS9->setChecked(node.scale9Enabled);
         connect(chkS9, &QCheckBox::toggled, this, [this, path](bool c) {

@@ -597,6 +597,15 @@ std::unordered_map<long, NodeAnimSample> AnimationData::sample(int frame) const 
     return out;
 }
 
+int AnimationData::defaultStartFrame() const {
+    if (!activeName.empty()) {
+        for (const auto& clip : clips) {
+            if (clip.name == activeName) return std::max(0, clip.startIndex);
+        }
+    }
+    return 0;
+}
+
 std::vector<int> AnimationData::keyFrames() const {
     std::vector<int> keys;
     for (const auto& track : tracks) {

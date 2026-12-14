@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QTemporaryDir>
 #include <cassert>
 #include <cmath>
@@ -361,6 +362,64 @@ void testLayoutBounds(const QString& root) {
     assert(rects[1].isNull());
 }
 
+void testCanvasDrag(const QString& resourceDir, bool locked, float scaleX, float skewX,
+                    QPointF handle, float expectedScaleX) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+      <Content ctype="GameProjectContent"><Content>
+        <ObjectData Name="Root" ctype="GameNodeObjectData">
+          <Size X="600" Y="400" />
+          <Children>
+            <AbstractNodeData Name="Parent" ActionTag="3" ctype="PanelObjectData">
+              <Size X="200" Y="200" />
+              <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+              <Position X="300" Y="200" />
+              <Scale ScaleX="1" ScaleY="1" />
+              <Children>
+                <AbstractNodeData Name="Child" ActionTag="4" ctype="PanelObjectData">
+                  <Size X="60" Y="60" />
+                  <Position X="70" Y="70" />
+                </AbstractNodeData>
+              </Children>
+            </AbstractNodeData>
+          </Children>
+        </ObjectData>
+      </Content></Content>
+    </GameProjectFile>)"));
+    if (scaleX != 1) assert(doc.session().setNodeScale({0}, scaleX, 1));
+    if (skewX != 0) assert(doc.session().setNodeRotationSkew({0}, skewX, 0));
+    doc.setSelection({0});
+    doc.setNodeLocked({0}, locked);
+    core::WorkspacePaths paths(pathFromQString(resourceDir));
+    app::SceneViewport viewport(std::make_shared<renderer::AssetCache>(paths));
+    viewport.resize(600, 400);
+    viewport.setDocument(&doc);
+    viewport.setSnapToEdges(false);
+    viewport.show();
+    QApplication::processEvents();
+    doc.setZoom(1);
+    doc.setPanOffset({0, 400});
+    viewport.repaint();
+    QApplication::processEvents();
+
+    auto send = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent event(type, pt, viewport.mapToGlobal(pt),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(&viewport, &event);
+    };
+    send(QEvent::MouseButtonPress, handle);
+    handle.rx() += 10;
+    send(QEvent::MouseMove, handle);
+    send(QEvent::MouseButtonRelease, handle);
+    const auto* parent = doc.session().nodeAt({0});
+    assert(parent->position.x == 300 && parent->position.y == 200);
+    assert(std::abs(parent->scale.x - expectedScaleX) < 0.0001f);
+    assert(parent->scale.y == 1);
+    if (locked) assert(doc.session().nodeAt({0, 0})->position.x == 80);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -379,6 +438,11 @@ int main(int argc, char** argv) {
     text.write("hello");
     text.close();
 
+    // Drag an unlocked child of a locked panel, then resize mirrored, skewed and plain panels.
+    testCanvasDrag(dir.path(), true, 1, 0, {300, 200}, 1);
+    testCanvasDrag(dir.path(), false, -1, 0, {200, 200}, -0.9f);
+    testCanvasDrag(dir.path(), false, 1, 30, {450, 200 - 100 * std::sqrt(0.75)}, 1.1f);
+    testCanvasDrag(dir.path(), false, 1, 0, {400, 100}, 1.1f);
     testImageDropRequestsSprite(imagePath);
     testNonImageDropIgnored(textPath);
     testGrabViewportOverlayToggle(dir.path());

@@ -386,14 +386,11 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
                 if (!node) return;
 
                 if (column == 1 && !node->isSceneRoot) {
-                    const bool nextVis = !node->visibleForFrame;
-                    if (editController_.setNodeAttr(path,
-                                                    "VisibleForFrame",
-                                                    csdstudio::core::CsdEditorSession::formatBool(nextVis),
-                                                    "Toggle Visibility")) {
+                    const bool shown = node->visible;
+                    if (editController_.setNodeShown(path, !shown, "Toggle Visibility")) {
                         updatingUi_ = true;
-                        item->setIcon(1, makeEyeIcon(nextVis));
-                        item->setForeground(0, nextVis ? QColor(218, 222, 230) : QColor(120, 125, 135));
+                        item->setIcon(1, makeEyeIcon(!shown));
+                        item->setForeground(0, !shown ? QColor(218, 222, 230) : QColor(120, 125, 135));
                         updatingUi_ = false;
                         emit visibilityToggled();
                     }
@@ -768,14 +765,15 @@ void HierarchyPanel::populateItemRecursive(QTreeWidgetItem* parentItem,
     // toggles are meaningless.
     item->setFlags(item->flags() | Qt::ItemIsEditable);
     if (!node.isSceneRoot) {
-        item->setIcon(1, makeEyeIcon(node.visibleForFrame));
-        item->setToolTip(1, QStringLiteral("显隐开关 (VisibleForFrame)"));
+        const bool shown = node.visible;
+        item->setIcon(1, makeEyeIcon(shown));
+        item->setToolTip(1, QStringLiteral("显隐开关 (Visible)"));
 
         const bool locked = doc_ && doc_->isNodeLocked(node.scenePath);
         item->setIcon(2, makeLockIcon(locked));
         item->setToolTip(2, QStringLiteral("锁定画布拾取与拖拽"));
 
-        if (!node.visibleForFrame) {
+        if (!shown) {
             item->setForeground(0, QColor(120, 125, 135));
         }
     }

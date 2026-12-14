@@ -25,7 +25,8 @@ public:
                                    const std::string& relCsdPath = {},
                                    const std::string& csdRoot = {},
                                    const std::string& resRoot = {},
-                                   const std::string& sourceFileName = {}) const;
+                                   const std::string& sourceFileName = {},
+                                   const std::string& projectRootResource = {}) const;
 };
 
 } // namespace csd2csb

@@ -53,7 +53,8 @@ private:
                              const csdstudio::core::SceneNode& node);
     void buildTransformSection(QWidget* container, QVBoxLayout* mainLayout,
                                const csdstudio::core::SceneNode& node);
-    void buildColorSection(QWidget* container, QVBoxLayout* mainLayout,
+    void addColorRow(QFormLayout* form, const QString& label, const csdstudio::core::SceneNode& node);
+    void buildAdvancedSection(QWidget* container, QVBoxLayout* mainLayout,
                            const csdstudio::core::SceneNode& node);
     void buildScale9Section(QWidget* container, QVBoxLayout* mainLayout,
                             const csdstudio::core::SceneNode& node);

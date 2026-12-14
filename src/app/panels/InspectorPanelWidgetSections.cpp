@@ -206,6 +206,11 @@ void InspectorPanel::addResourcePickerRow(QFormLayout* form, const std::vector<i
         applyChosenResource(chosen);
     });
 
+    QImage previewImage;
+    if (assetCache_ && !spec.path.empty() && spec.type != "Default" &&
+        fileFilter.contains(QStringLiteral("*.png"), Qt::CaseInsensitive)) {
+        previewImage = assetCache_->getSpriteImage(spec);
+    }
     h->addWidget(edit, 1);
     if (allowAtlasPicker) {
         auto* btnAtlas = new QPushButton(QStringLiteral("图集"), row);
@@ -255,10 +260,32 @@ void InspectorPanel::addResourcePickerRow(QFormLayout* form, const std::vector<i
     }
     h->addWidget(btnBrowse);
     form->addRow(label, row);
-
+    // 已选中的图片单独占一行显示较大预览；未选或无法解码时不占位。
+    if (!previewImage.isNull()) {
+        constexpr int kPreview = 60;
+        const QPixmap pixmap = resourceThumbnail(previewImage, kPreview);
+        auto* thumb = new QLabel(parent);
+        thumb->setObjectName(QStringLiteral("label_resource_thumb"));
+        thumb->setFixedSize(kPreview, kPreview);
+        thumb->setAlignment(Qt::AlignCenter);
+        thumb->setPixmap(pixmap);
+        thumb->setToolTip(QStringLiteral("%1 × %2")
+                              .arg(previewImage.width())
+                              .arg(previewImage.height()));
+        thumb->setStyleSheet(QStringLiteral(
+            "QLabel { background: transparent; border: none; }"));
+        auto* previewRow = new QWidget(parent);
+        previewRow->setObjectName(QStringLiteral("resource_thumb_row"));
+        previewRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        auto* previewLayout = new QHBoxLayout(previewRow);
+        previewLayout->setContentsMargins(0, 0, 0, 0);
+        previewLayout->addStretch(1);
+        previewLayout->addWidget(thumb);
+        previewLayout->addStretch(1);
+        form->addRow(previewRow);
+    }
 }
 
-// Normal / disabled state radio row (Button, CheckBox, Slider).
 void InspectorPanel::addDisplayStateRow(QFormLayout* form, const std::vector<int>& path,
                                    QWidget* parent, bool displayState) {
     auto* row = new QWidget(parent);
@@ -749,10 +776,8 @@ void InspectorPanel::buildSpriteSection(QWidget* container, QVBoxLayout* mainLay
         QFormLayout* spForm = nullptr;
         // 只展示当前控件自己的属性；Sprite / ImageView 各自成组，不再合并成
         // 一个 "(Sprite / ImageView)" 分组把另一类型的设置混进来。
-        auto* spBox = makeSectionBox(isSprite ? QStringLiteral("图像特性 (Sprite)")
-                                              : QStringLiteral("图像特性 (ImageView)"),
-                                     spForm, container);
-        addResourcePickerRow(spForm, path, QStringLiteral("图片文件"), "FileData", node.fileData, kImgFilter, spBox, true);
+        auto* spBox = makeSectionBox(QStringLiteral("特性"), spForm, container);
+        addResourcePickerRow(spForm, path, QStringLiteral("图片资源"), "FileData", node.fileData, kImgFilter, spBox, true);
         if (!node.fileData.plist.empty()) {
             auto* plistLbl = new QLabel(QString::fromStdString(node.fileData.plist), spBox);
             plistLbl->setStyleSheet(QStringLiteral("color: #8b919d; font-size: 11px;"));
@@ -771,7 +796,7 @@ void InspectorPanel::buildButtonSection(QWidget* container, QVBoxLayout* mainLay
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* btnForm = nullptr;
-        auto* btnBox = makeSectionBox(QStringLiteral("按钮特性 (Button)"), btnForm, container);
+        auto* btnBox = makeSectionBox(QStringLiteral("特性"), btnForm, container);
         addResourcePickerRow(btnForm, path, QStringLiteral("正常态图片"), "NormalFileData", node.normalFileData, kImgFilter, btnBox, true);
         addResourcePickerRow(btnForm, path, QStringLiteral("按下态图片"), "PressedFileData", node.pressedFileData, kImgFilter, btnBox, true);
         addResourcePickerRow(btnForm, path, QStringLiteral("禁用态图片"), "DisabledFileData", node.disabledFileData, kImgFilter, btnBox, true);
@@ -797,10 +822,10 @@ void InspectorPanel::buildButtonSection(QWidget* container, QVBoxLayout* mainLay
                 scheduleInspectorRebuild();
             }
         };
-        fsh->addWidget(spFs, 1);
         fsh->addWidget(txtColorEdit, 1);
-        btnForm->addRow(QStringLiteral("字号 / 字色"), fsRow);
-        addResourcePickerRow(btnForm, path, QStringLiteral("字体文件"), "FontResource", node.fontResource, kFontFilter, btnBox, false, true);
+        fsh->addWidget(spFs, 1);
+        btnForm->addRow(QStringLiteral("字体风格"), fsRow);
+        addResourcePickerRow(btnForm, path, QStringLiteral("导入字体"), "FontResource", node.fontResource, kFontFilter, btnBox, false, true);
         mainLayout->addWidget(btnBox);
 }
 
@@ -808,7 +833,7 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* txForm = nullptr;
-        auto* txBox = makeSectionBox(QStringLiteral("文本特性 (Text)"), txForm, container);
+        auto* txBox = makeSectionBox(QStringLiteral("特性"), txForm, container);
 
         auto* textEdit = new QPlainTextEdit(QString::fromStdString(node.labelText), txBox);
         textEdit->setFixedHeight(58);
@@ -817,20 +842,13 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
                 emit propertyEdited();
             }
         });
-        txForm->addRow(QStringLiteral("文本内容"), textEdit);
-
-        addResourcePickerRow(txForm, path, QStringLiteral("字体文件"), "FontResource", node.fontResource, kFontFilter, txBox, false, true);
 
         auto* spFs = makeIntSpin(4, 250, node.fontSize, txBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && editController_.setNodeAttr(path, core::schema::text::kFontSize, std::to_string(v), "", "txt-fs")) emit propertyEdited();
         });
-        txForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
 
-        auto* alignRow = new QWidget(txBox);
-        auto* ah = new QHBoxLayout(alignRow);
-        ah->setContentsMargins(0, 0, 0, 0);
-        auto* cbH = new QComboBox(alignRow);
+        auto* cbH = new QComboBox(txBox);
         for (const auto& choice : core::schema::text::horizontalAlignments()) {
             cbH->addItem(alignmentLabel(true, choice.token),
                          QString::fromLatin1(choice.encoded));
@@ -842,7 +860,7 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
             }
         });
 
-        auto* cbV = new QComboBox(alignRow);
+        auto* cbV = new QComboBox(txBox);
         for (const auto& choice : core::schema::text::verticalAlignments()) {
             cbV->addItem(alignmentLabel(false, choice.token),
                          QString::fromLatin1(choice.encoded));
@@ -853,16 +871,12 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
                 emit propertyEdited();
             }
         });
-        ah->addWidget(cbH, 1);
-        ah->addWidget(cbV, 1);
-        txForm->addRow(QStringLiteral("对齐方式"), alignRow);
-
-        auto* chkCustomSz = new QCheckBox(QStringLiteral("自定义宽高自动换行 (IsCustomSize)"), txBox);
+        auto* chkCustomSz = new QCheckBox(QStringLiteral("自定义尺寸"), txBox);
         chkCustomSz->setChecked(node.isCustomSize);
+        chkCustomSz->setToolTip(QStringLiteral("IsCustomSize：按尺寸换行"));
         connect(chkCustomSz, &QCheckBox::toggled, this, [this, path](bool c) {
             if (doc_ && editController_.setNodeAttr(path, core::schema::text::kCustomSize, csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
-        txForm->addRow(chkCustomSz);
 
         // Outline & Shadow
         auto* outRow = new QWidget(txBox);
@@ -887,9 +901,9 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
             }
         };
         oh->addWidget(chkOut);
+        oh->addWidget(new QLabel(QStringLiteral("宽度"), outRow));
         oh->addWidget(spOutSz);
         oh->addWidget(outColorEdit, 1);
-        txForm->addRow(QStringLiteral("描边样式"), outRow);
 
         auto* shRow = new QWidget(txBox);
         auto* shh = new QHBoxLayout(shRow);
@@ -906,9 +920,40 @@ void InspectorPanel::buildTextSection(QWidget* container, QVBoxLayout* mainLayou
                 scheduleInspectorRebuild();
             }
         };
+        auto* spShX = makeFloatSpin(-999.0, 999.0, 0.5, 1, node.shadowOffset.x, shRow);
+        auto* spShY = makeFloatSpin(-999.0, 999.0, 0.5, 1, node.shadowOffset.y, shRow);
+        spShX->setToolTip(QStringLiteral("ShadowOffsetX"));
+        spShY->setToolTip(QStringLiteral("ShadowOffsetY"));
+        connect(spShX, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kShadowOffsetX,
+                                                    QString::number(v, 'f', 2).toStdString(),
+                                                    "Change ShadowOffsetX", "sh-x")) {
+                emit propertyEdited();
+            }
+        });
+        connect(spShY, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
+            if (doc_ && editController_.setNodeAttr(path, core::schema::text::kShadowOffsetY,
+                                                    QString::number(v, 'f', 2).toStdString(),
+                                                    "Change ShadowOffsetY", "sh-y")) {
+                emit propertyEdited();
+            }
+        });
         shh->addWidget(chkSh);
         shh->addWidget(shadowColorEdit, 1);
-        txForm->addRow(QStringLiteral("阴影样式"), shRow);
+        shh->addWidget(new QLabel(QStringLiteral("偏移"), shRow));
+        shh->addWidget(spShX);
+        shh->addWidget(spShY);
+
+        // 原版特性顺序：自定义尺寸、文本、水平/垂直对齐、字体风格、导入字体、阴影、描边。
+        txForm->addRow(chkCustomSz);
+        txForm->addRow(QStringLiteral("文本"), textEdit);
+        txForm->addRow(QStringLiteral("水平对齐"), cbH);
+        txForm->addRow(QStringLiteral("垂直对齐"), cbV);
+        addColorRow(txForm, QStringLiteral("字体颜色"), node);
+        txForm->addRow(QStringLiteral("字号"), spFs);
+        addResourcePickerRow(txForm, path, QStringLiteral("导入字体"), "FontResource", node.fontResource, kFontFilter, txBox, false, true);
+        txForm->addRow(QStringLiteral("阴影"), shRow);
+        txForm->addRow(QStringLiteral("描边"), outRow);
 
         auto* shOffRow = new QWidget(txBox);
         auto* shOffLayout = new QHBoxLayout(shOffRow);
@@ -949,14 +994,14 @@ void InspectorPanel::buildTextBMFontSection(QWidget* container, QVBoxLayout* mai
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* bmForm = nullptr;
-        auto* bmBox = makeSectionBox(QStringLiteral("位图字体特性 (TextBMFont)"), bmForm, container);
+        auto* bmBox = makeSectionBox(QStringLiteral("特性"), bmForm, container);
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), bmBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
             if (doc_ && editController_.setNodeAttr(path, core::schema::text::kLabelText, txtEdit->text().toStdString())) emit propertyEdited();
         });
-        bmForm->addRow(QStringLiteral("文本内容"), txtEdit);
-        addResourcePickerRow(bmForm, path, QStringLiteral("FNT 文件"), "LabelBMFontFile_CNB",
+        addResourcePickerRow(bmForm, path, QStringLiteral("字体资源"), "LabelBMFontFile_CNB",
                              node.bmFontFileData, QStringLiteral("BMFont (*.fnt)"), bmBox);
+        bmForm->addRow(QStringLiteral("文本"), txtEdit);
         mainLayout->addWidget(bmBox);
 }
 
@@ -964,7 +1009,7 @@ void InspectorPanel::buildTextFieldSection(QWidget* container, QVBoxLayout* main
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* tfForm = nullptr;
-        auto* tfBox = makeSectionBox(QStringLiteral("输入框特性 (TextField)"), tfForm, container);
+        auto* tfBox = makeSectionBox(QStringLiteral("特性"), tfForm, container);
         auto* phEdit = new QLineEdit(QString::fromStdString(node.placeHolderText), tfBox);
         connect(phEdit, &QLineEdit::editingFinished, this, [this, path, phEdit]() {
             if (doc_ && editController_.setNodeAttr(path, "PlaceHolderText", phEdit->text().toStdString())) emit propertyEdited();
@@ -974,13 +1019,14 @@ void InspectorPanel::buildTextFieldSection(QWidget* container, QVBoxLayout* main
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
             if (doc_ && editController_.setNodeAttr(path, core::schema::text::kLabelText, txtEdit->text().toStdString())) emit propertyEdited();
         });
-        tfForm->addRow(QStringLiteral("初始内容"), txtEdit);
+        tfForm->addRow(QStringLiteral("文本"), txtEdit);
         auto* spFs = makeIntSpin(4, 200, node.fontSize, tfBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && editController_.setNodeAttr(path, core::schema::text::kFontSize, std::to_string(v), "", "tf-fs")) emit propertyEdited();
         });
-        tfForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
-        addResourcePickerRow(tfForm, path, QStringLiteral("字体文件"), "FontResource", node.fontResource, kFontFilter, tfBox, false, true);
+        addColorRow(tfForm, QStringLiteral("字体颜色"), node);
+        tfForm->addRow(QStringLiteral("字号"), spFs);
+        addResourcePickerRow(tfForm, path, QStringLiteral("导入字体"), "FontResource", node.fontResource, kFontFilter, tfBox, false, true);
 
         auto* pwdRow = new QWidget(tfBox);
         auto* pwdH = new QHBoxLayout(pwdRow);
@@ -1010,7 +1056,7 @@ void InspectorPanel::buildTextFieldSection(QWidget* container, QVBoxLayout* main
         });
         pwdH->addWidget(chkPwd);
         pwdH->addWidget(pwdCharEdit, 1);
-        tfForm->addRow(QStringLiteral("密码模式 (Password)"), pwdRow);
+        tfForm->addRow(QStringLiteral("显示密文"), pwdRow);
 
         auto* lenRow = new QWidget(tfBox);
         auto* lenH = new QHBoxLayout(lenRow);
@@ -1039,7 +1085,7 @@ void InspectorPanel::buildTextFieldSection(QWidget* container, QVBoxLayout* main
         });
         lenH->addWidget(chkLen);
         lenH->addWidget(spMaxLen, 1);
-        tfForm->addRow(QStringLiteral("字数限制 (Max Length)"), lenRow);
+        tfForm->addRow(QStringLiteral("长度限制"), lenRow);
 
         mainLayout->addWidget(tfBox);
 }
@@ -1048,8 +1094,8 @@ void InspectorPanel::buildLoadingBarSection(QWidget* container, QVBoxLayout* mai
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* lbForm = nullptr;
-        auto* lbBox = makeSectionBox(QStringLiteral("进度条特性 (LoadingBar)"), lbForm, container);
-        addResourcePickerRow(lbForm, path, QStringLiteral("进度图片"), "ImageFileData", node.imageFileData, kImgFilter, lbBox, true);
+        auto* lbBox = makeSectionBox(QStringLiteral("特性"), lbForm, container);
+        addResourcePickerRow(lbForm, path, QStringLiteral("背景样式"), "ImageFileData", node.imageFileData, kImgFilter, lbBox, true);
 
         auto* progRow = new QWidget(lbBox);
         auto* progH = new QHBoxLayout(progRow);
@@ -1076,7 +1122,7 @@ void InspectorPanel::buildLoadingBarSection(QWidget* container, QVBoxLayout* mai
         });
         progH->addWidget(progSlider, 1);
         progH->addWidget(spProg);
-        lbForm->addRow(QStringLiteral("当前进度 (Progress)"), progRow);
+        lbForm->addRow(QStringLiteral("进度"), progRow);
 
         auto* cbProgDir = new QComboBox(lbBox);
         cbProgDir->setObjectName(QStringLiteral("combo_progress_type"));
@@ -1092,7 +1138,7 @@ void InspectorPanel::buildLoadingBarSection(QWidget* container, QVBoxLayout* mai
                 emit propertyEdited();
             }
         });
-        lbForm->addRow(QStringLiteral("进度方向 (Progress Type)"), cbProgDir);
+        lbForm->addRow(QStringLiteral("类型"), cbProgDir);
 
         mainLayout->addWidget(lbBox);
 }
@@ -1101,7 +1147,7 @@ void InspectorPanel::buildCheckBoxSection(QWidget* container, QVBoxLayout* mainL
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* cbForm = nullptr;
-        auto* cbBox = makeSectionBox(QStringLiteral("复选框特性 (CheckBox)"), cbForm, container);
+        auto* cbBox = makeSectionBox(QStringLiteral("特性"), cbForm, container);
         addResourcePickerRow(cbForm, path, QStringLiteral("正常态背景"), "NormalBackFileData",
                              node.normalBackFileData, kImgFilter, cbBox, true);
         addResourcePickerRow(cbForm, path, QStringLiteral("按下态背景"), "PressedBackFileData",
@@ -1132,7 +1178,7 @@ void InspectorPanel::buildSliderSection(QWidget* container, QVBoxLayout* mainLay
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* slForm = nullptr;
-        auto* slBox = makeSectionBox(QStringLiteral("滑动条特性 (Slider)"), slForm, container);
+        auto* slBox = makeSectionBox(QStringLiteral("特性"), slForm, container);
         addResourcePickerRow(slForm, path, QStringLiteral("背景条"), "BackGroundData",
                              node.barFileData, kImgFilter, slBox, true);
         addResourcePickerRow(slForm, path, QStringLiteral("进度条"), "ProgressBarData",
@@ -1171,7 +1217,7 @@ void InspectorPanel::buildSliderSection(QWidget* container, QVBoxLayout* mainLay
         });
         pctH->addWidget(pctSlider, 1);
         pctH->addWidget(spPercent);
-        slForm->addRow(QStringLiteral("当前进度 (Slider Progress)"), pctRow);
+        slForm->addRow(QStringLiteral("滑动进度"), pctRow);
         mainLayout->addWidget(slBox);
 }
 
@@ -1180,19 +1226,17 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
     const std::vector<int> path = node.scenePath;
     const std::string ct = node.ctype;
         QFormLayout* pnForm = nullptr;
-        const QString sectionTitle =
-            (ct == "ScrollViewObjectData") ? QStringLiteral("滚动视图特性 (ScrollView)") :
-            (ct == "ListViewObjectData")   ? QStringLiteral("列表视图特性 (ListView)") :
-            (ct == "PageViewObjectData")   ? QStringLiteral("分页视图特性 (PageView)") :
-                                             QStringLiteral("容器特性 (Panel)");
+        const QString sectionTitle = QStringLiteral("特性");
         auto* pnBox = makeSectionBox(sectionTitle, pnForm, container);
 
-        auto* chkClip = new QCheckBox(QStringLiteral("裁剪超出边界内容 (ClipAble)"), pnBox);
+        auto* chkClip = new QCheckBox(QStringLiteral("裁切"), pnBox);
+        chkClip->setToolTip(QStringLiteral("ClipAble：裁剪超出边界的内容"));
         chkClip->setChecked(node.clipAble);
         connect(chkClip, &QCheckBox::toggled, this, [this, path](bool c) {
             if (doc_ && editController_.setNodeAttr(path, "ClipAble", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
         pnForm->addRow(chkClip);
+        const int insertAfterClip = pnForm->rowCount();
 
         auto* cbBgType = new QComboBox(pnBox);
         cbBgType->addItem(QStringLiteral("无背景色"), 0);
@@ -1276,8 +1320,22 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
         }
 
         addResourcePickerRow(pnForm, path, QStringLiteral("背景图片"), "FileData", node.fileData, kImgFilter, pnBox, true);
+        const int extraStart = pnForm->rowCount();
 
         if (ct == "ScrollViewObjectData" || ct == "ListViewObjectData") {
+            auto* chkBounce = new QCheckBox(QStringLiteral("回弹"), pnBox);
+            chkBounce->setToolTip(QStringLiteral("IsBounceEnabled"));
+            chkBounce->setChecked(node.isBounceEnabled);
+            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && editController_.setNodeAttr(
+                               path, "IsBounceEnabled",
+                               csdstudio::core::CsdEditorSession::formatBool(checked),
+                               "Toggle IsBounceEnabled")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(chkBounce);
+
             // Integer-only SpinBoxes prevent the Cocos Studio 3.10 InnerNodeSize float crash!
             auto* innerRow = new QWidget(pnBox);
             auto* ih = new QHBoxLayout(innerRow);
@@ -1294,7 +1352,7 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
             ih->addWidget(spIW, 1);
             ih->addWidget(new QLabel(QStringLiteral("H"), innerRow));
             ih->addWidget(spIH, 1);
-            pnForm->addRow(QStringLiteral("滚动内尺寸"), innerRow);
+            pnForm->addRow(QStringLiteral("滚动区域"), innerRow);
         }
 
         if (ct == "ScrollViewObjectData") {
@@ -1318,19 +1376,7 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
                     emit propertyEdited();
                 }
             });
-            pnForm->addRow(QStringLiteral("滚动方向 (Scroll Direction)"), cbDir);
-
-            auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
-            chkBounce->setChecked(node.isBounceEnabled);
-            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && editController_.setNodeAttr(
-                               path, "IsBounceEnabled",
-                               csdstudio::core::CsdEditorSession::formatBool(checked),
-                               "Toggle IsBounceEnabled")) {
-                    emit propertyEdited();
-                }
-            });
-            pnForm->addRow(chkBounce);
+            pnForm->addRow(QStringLiteral("滚动方向"), cbDir);
 
             auto* barRow = new QWidget(pnBox);
             auto* barLayout = new QHBoxLayout(barRow);
@@ -1394,19 +1440,7 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
                     emit propertyEdited();
                 }
             });
-            pnForm->addRow(QStringLiteral("滚动方向 (Direction)"), cbDir);
-
-            auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
-            chkBounce->setChecked(node.isBounceEnabled);
-            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && editController_.setNodeAttr(
-                               path, "IsBounceEnabled",
-                               csdstudio::core::CsdEditorSession::formatBool(checked),
-                               "Toggle IsBounceEnabled")) {
-                    emit propertyEdited();
-                }
-            });
-            pnForm->addRow(chkBounce);
+            pnForm->addRow(QStringLiteral("滚动方向"), cbDir);
 
             auto* spMargin = makeIntSpin(0, 9999, node.itemMargin, pnBox);
             connect(spMargin, &QSpinBox::valueChanged, this, [this, path](int v) {
@@ -1416,7 +1450,6 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
                     emit propertyEdited();
                 }
             });
-            pnForm->addRow(QStringLiteral("项间距 (Item Margin)"), spMargin);
 
             auto addAlignRow = [this, path, pnBox, pnForm](const QString& label,
                                                            const QString& attr,
@@ -1449,14 +1482,15 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
                         });
                 pnForm->addRow(label, combo);
             };
-            addAlignRow(QStringLiteral("水平排列 (Horizontal Type)"), QStringLiteral("HorizontalType"),
+            addAlignRow(QStringLiteral("子控件水平对齐"), QStringLiteral("HorizontalType"),
                         QString::fromStdString(node.listHorizontalType),
                         {QStringLiteral("Align_Left"), QStringLiteral("Align_HorizontalCenter"),
                          QStringLiteral("Align_Right")});
-            addAlignRow(QStringLiteral("垂直排列 (Vertical Type)"), QStringLiteral("VerticalType"),
+            addAlignRow(QStringLiteral("子控件垂直对齐"), QStringLiteral("VerticalType"),
                         QString::fromStdString(node.listVerticalType),
                         {QStringLiteral("Align_Top"), QStringLiteral("Align_VerticalCenter"),
                          QStringLiteral("Align_Bottom")});
+            pnForm->addRow(QStringLiteral("子控件间隔"), spMargin);
         } else if (ct == "PageViewObjectData") {
             auto* cbDir = new QComboBox(pnBox);
             cbDir->addItem(QStringLiteral("水平 (Horizontal)"), QStringLiteral("0"));
@@ -1482,6 +1516,27 @@ void InspectorPanel::buildContainerWidgetSection(QWidget* container, QVBoxLayout
             });
             pnForm->addRow(QStringLiteral("滚动方向 (Scroll Direction)"), cbDir);
         }
+        if (ct == "ScrollViewObjectData" || ct == "ListViewObjectData") {
+            const int extraEnd = pnForm->rowCount();
+            std::vector<QFormLayout::TakeRowResult> moved;
+            moved.reserve(static_cast<size_t>(std::max(0, extraEnd - extraStart)));
+            while (pnForm->rowCount() > extraStart) {
+                moved.push_back(pnForm->takeRow(extraStart));
+            }
+            int at = insertAfterClip;
+            for (auto& taken : moved) {
+                QWidget* label = taken.labelItem ? taken.labelItem->widget() : nullptr;
+                QWidget* field = taken.fieldItem ? taken.fieldItem->widget() : nullptr;
+                delete taken.labelItem;
+                delete taken.fieldItem;
+                taken.labelItem = nullptr;
+                taken.fieldItem = nullptr;
+                if (label && field) pnForm->insertRow(at, label, field);
+                else if (field) pnForm->insertRow(at, field);
+                else if (label) pnForm->insertRow(at, label);
+                ++at;
+            }
+        }
         mainLayout->addWidget(pnBox);
 }
 
@@ -1489,7 +1544,7 @@ void InspectorPanel::buildProjectNodeSection(QWidget* container, QVBoxLayout* ma
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* pjForm = nullptr;
-        auto* pjBox = makeSectionBox(QStringLiteral("嵌套子界面 (ProjectNode)"), pjForm, container);
+        auto* pjBox = makeSectionBox(QStringLiteral("特性"), pjForm, container);
         addResourcePickerRow(pjForm, path, QStringLiteral("引用 CSD"), "FileData",
                              node.fileData, QStringLiteral("CSD Scene (*.csd)"), pjBox);
         if (!node.fileData.path.empty()) {
@@ -1509,7 +1564,7 @@ void InspectorPanel::buildParticleSection(QWidget* container, QVBoxLayout* mainL
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* ptForm = nullptr;
-        auto* ptBox = makeSectionBox(QStringLiteral("粒子特性 (Particle)"), ptForm, container);
+        auto* ptBox = makeSectionBox(QStringLiteral("特性"), ptForm, container);
         addResourcePickerRow(ptForm, path, QStringLiteral("数据来源 (.plist)"), "FileData",
                              node.fileData, QStringLiteral("粒子文件 (*.plist)"), ptBox, false, true);
         addBlendFuncRows(ptForm, path, ptBox, node.blendSrc, node.blendDst);
@@ -1544,7 +1599,7 @@ void InspectorPanel::buildTextAtlasSection(QWidget* container, QVBoxLayout* main
                                         const csdstudio::core::SceneNode& node) {
     const std::vector<int> path = node.scenePath;
         QFormLayout* taForm = nullptr;
-        auto* taBox = makeSectionBox(QStringLiteral("数字图集特性 (TextAtlas)"), taForm, container);
+        auto* taBox = makeSectionBox(QStringLiteral("特性"), taForm, container);
 
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), taBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
@@ -1553,17 +1608,24 @@ void InspectorPanel::buildTextAtlasSection(QWidget* container, QVBoxLayout* main
                 emit propertyEdited();
             }
         });
-        taForm->addRow(QStringLiteral("显示文本"), txtEdit);
 
-        addResourcePickerRow(taForm, path, QStringLiteral("字符图集图片"), "LabelAtlasFileImage_CNB",
+        addResourcePickerRow(taForm, path, QStringLiteral("标签图片"), "LabelAtlasFileImage_CNB",
                              node.labelAtlasFileData, kImgFilter, taBox, true);
 
-        auto* gridRow = new QWidget(taBox);
-        auto* gridLayout = new QHBoxLayout(gridRow);
-        gridLayout->setContentsMargins(0, 0, 0, 0);
-        gridLayout->setSpacing(4);
-        auto* spCw = makeIntSpin(1, 4096, node.charWidth, gridRow);
-        auto* spCh = makeIntSpin(1, 4096, node.charHeight, gridRow);
+        auto* startEdit = new QLineEdit(QString::fromStdString(node.startChar), taBox);
+        startEdit->setMaxLength(1);
+        startEdit->setToolTip(QStringLiteral("图集第一个字符（StartChar），后续字符按 Unicode 顺延"));
+        connect(startEdit, &QLineEdit::editingFinished, this, [this, path, startEdit]() {
+            if (doc_ && editController_.setNodeAttr(path, "StartChar",
+                                                    startEdit->text().toStdString(),
+                                                    "Change StartChar")) {
+                emit propertyEdited();
+            }
+        });
+        taForm->addRow(QStringLiteral("标签首字符"), startEdit);
+
+        auto* spCw = makeIntSpin(1, 4096, node.charWidth, taBox);
+        auto* spCh = makeIntSpin(1, 4096, node.charHeight, taBox);
         connect(spCw, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && editController_.setNodeAttr(path, "CharWidth", std::to_string(v),
                                                     "Change CharWidth", "ta-cw")) {
@@ -1576,23 +1638,9 @@ void InspectorPanel::buildTextAtlasSection(QWidget* container, QVBoxLayout* main
                 emit propertyEdited();
             }
         });
-        gridLayout->addWidget(new QLabel(QStringLiteral("字宽"), gridRow));
-        gridLayout->addWidget(spCw, 1);
-        gridLayout->addWidget(new QLabel(QStringLiteral("字高"), gridRow));
-        gridLayout->addWidget(spCh, 1);
-        taForm->addRow(QStringLiteral("字符格 CharWidth/Height"), gridRow);
-
-        auto* startEdit = new QLineEdit(QString::fromStdString(node.startChar), taBox);
-        startEdit->setMaxLength(1);
-        startEdit->setToolTip(QStringLiteral("图集第一个字符（StartChar），后续字符按 Unicode 顺延"));
-        connect(startEdit, &QLineEdit::editingFinished, this, [this, path, startEdit]() {
-            if (doc_ && editController_.setNodeAttr(path, "StartChar",
-                                                    startEdit->text().toStdString(),
-                                                    "Change StartChar")) {
-                emit propertyEdited();
-            }
-        });
-        taForm->addRow(QStringLiteral("起始字符 StartChar"), startEdit);
+        taForm->addRow(QStringLiteral("字宽"), spCw);
+        taForm->addRow(QStringLiteral("字高"), spCh);
+        taForm->addRow(QStringLiteral("文本"), txtEdit);
         mainLayout->addWidget(taBox);
 }
 

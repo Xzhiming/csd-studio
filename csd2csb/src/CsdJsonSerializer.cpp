@@ -555,9 +555,23 @@ JsonValue convertNode(const tinyxml2::XMLElement* elem, bool isRoot) {
         if (intAttrs.count(key)) {
             obj.set(key, JsonValue::makeInt(parseInt(val)));
         } else if (boolAttrs.count(key)) {
-            obj.set(key, JsonValue::makeBool(parseBool(val)));
+            const bool flag = parseBool(val);
+            // Old Cocos Studio omits these defaults. Missing VisibleForFrame is
+            // shown, and missing OutlineEnabled is off.
+            if (key == "VisibleForFrame" && flag) continue;
+            if (key == "OutlineEnabled" && !flag) continue;
+            obj.set(key, JsonValue::makeBool(flag));
         } else if (floatAttrs.count(key)) {
-            obj.set(key, JsonValue::makeDouble(parseDouble(val)));
+            const double number = parseDouble(val);
+            // A zero margin, and a zero skew component, are omitted. The other
+            // edge or axis on the same node is still written.
+            if ((key == "LeftMargin" || key == "RightMargin" ||
+                 key == "TopMargin" || key == "BottomMargin" ||
+                 key == "RotationSkewX" || key == "RotationSkewY") &&
+                number == 0.0) {
+                continue;
+            }
+            obj.set(key, JsonValue::makeDouble(number));
         } else {
             obj.set(key, JsonValue::makeString(val ? val : ""));
         }
@@ -587,7 +601,7 @@ JsonValue convertNode(const tinyxml2::XMLElement* elem, bool isRoot) {
         } else if (xys.count(tag)) {
             obj.set(tag, convertXyElem(child));
         } else if (scales.count(tag)) {
-            obj.set(tag, convertScaleElem(child, tag == "ColorVector"));
+            obj.set(tag, convertScaleElem(child, tag == "ColorVector" || tag == "AnchorPoint"));
         } else if (tag == "BlendFunc") {
             obj.set(tag, convertBlendFuncElem(child));
         } else if (files.count(tag)) {
@@ -801,7 +815,8 @@ void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
                                const std::string& csdRoot,
                                const std::string& resRoot,
                                std::set<std::string>& out,
-                               bool includeDependencyTextures) {
+                               bool includeDependencyTextures,
+                               bool& sawEmptyDefaultResource) {
     if (!elem) return;
 
     auto addPath = [&](const std::string& rawTarget) {
@@ -841,6 +856,10 @@ void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
                     }
                 }
             }
+        } else if (type == "Default" && path.empty()) {
+            // An empty default texture is recorded by Cocos Studio as the
+            // project directory, not as a file.
+            sawEmptyDefaultResource = true;
         } else if ((type == "Default" || type == "Image") && !path.empty()) {
             addPath(path);
         }
@@ -849,7 +868,7 @@ void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
     for (const tinyxml2::XMLElement* child = elem->FirstChildElement(); child;
          child = child->NextSiblingElement()) {
         collectResourcesRecursive(child, jsonDir, csdRoot, resRoot, out,
-                                  includeDependencyTextures);
+                                  includeDependencyTextures, sawEmptyDefaultResource);
     }
 }
 
@@ -888,7 +907,8 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
                                                   const std::string& relCsdPath,
                                                   const std::string& csdRoot,
                                                   const std::string& resRoot,
-                                                  const std::string& sourceFileName) const {
+                                                  const std::string& sourceFileName,
+                                                  const std::string& projectRootResource) const {
     if (!outJson) return "Output JSON pointer is null";
 
     tinyxml2::XMLDocument document;
@@ -967,8 +987,12 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
     // UsedResources
     const std::string jsonDir = dirnamePosix(normalizeSlashes(relCsdPath));
     std::set<std::string> resSet;
+    bool sawEmptyDefaultResource = false;
     collectResourcesRecursive(contentElem, jsonDir, csdRoot, resRoot, resSet,
-                              legacyContentFormat);
+                              legacyContentFormat, sawEmptyDefaultResource);
+    if (sawEmptyDefaultResource && !projectRootResource.empty()) {
+        resSet.insert(projectRootResource);
+    }
     // The editor sorts UsedResources case-insensitively with punctuation before
     // digits; a byte-wise sort would reorder mixed-case paths and such names as
     // "Buildings_feijizhizaochang" vs "Buildings1".
@@ -1024,9 +1048,19 @@ std::string CsdJsonSerializer::serializeFile(const std::string& xmlFileName,
         }
     }
 
+    std::string projectRootResource;
+    if (!csdRoot.empty() && !jsonFileName.empty()) {
+        const fs::path jsonDir = fs::u8path(jsonFileName).parent_path().lexically_normal();
+        const fs::path root = fs::u8path(csdRoot).lexically_normal();
+        const fs::path rel = root.lexically_relative(jsonDir);
+        const std::string relText = rel.generic_u8string();
+        if (!relText.empty() && relText != ".") projectRootResource = relText;
+    }
+
     std::string jsonOut;
     const std::string err = serializeXmlString(content, &jsonOut, relCsdPath, csdRoot, resRoot,
-                                               fs::u8path(xmlFileName).filename().u8string());
+                                               fs::u8path(xmlFileName).filename().u8string(),
+                                               projectRootResource);
     if (!err.empty()) {
         return err + " in: " + xmlFileName;
     }

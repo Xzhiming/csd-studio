@@ -239,7 +239,7 @@ void SceneViewport::zoomToFit() {
             bool hasBounds = false;
             std::function<void(const csdstudio::core::SceneNode&, const QTransform&)> walkBounds =
                 [&](const csdstudio::core::SceneNode& n, const QTransform& parentXf) {
-                    if (!n.isSceneRoot && !n.visibleForFrame) return;
+                    if (!n.isSceneRoot && (!n.visible || !n.visibleForFrame)) return;
                     const QSizeF sz = computeEffectiveNodeSize(n);
                     const QTransform worldXf = computeNodeToParent(n, sz) * parentXf;
                     if (!n.isSceneRoot && (sz.width() > 0.5 || sz.height() > 0.5)) {
@@ -341,6 +341,117 @@ QSizeF SceneViewport::computeEffectiveNodeSize(const csdstudio::core::SceneNode&
     return QSizeF(0.0, 0.0);
 }
 
+void SceneViewport::accumulateSceneBounds(const csdstudio::core::SceneNode& node,
+                                          const QTransform& parentWorld,
+                                          QSizeF parentLayoutSize,
+                                          int projectDepth,
+                                          QRectF* bounds,
+                                          bool* any) {
+    const auto* anim = animSampleFor(node.actionTag);
+    const bool nodeVisible =
+        node.visible && ((anim && anim->hasVisible) ? anim->visible : node.visibleForFrame);
+    if (!node.isSceneRoot && !nodeVisible) return;
+
+    QSizeF sz = computeEffectiveNodeSize(node);
+    QPointF layoutPosition(node.position.x, node.position.y);
+    bool layoutAdapted = false;
+    if (previewRes_.isValid() && parentLayoutSize.width() > 1.0 && parentLayoutSize.height() > 1.0) {
+        computeAdaptedNodeLayout(node, parentLayoutSize, &layoutPosition, &sz);
+        layoutAdapted = true;
+    }
+    const QTransform nodeWorld =
+        computeNodeToParent(node, sz, anim, layoutAdapted ? &layoutPosition : nullptr) * parentWorld;
+
+    if (!node.isSceneRoot) {
+        // A nested file is drawn in this node's local space, not as a Size box.
+        if (node.ctype == "ProjectNodeObjectData" && projectDepth < 6 &&
+            !node.fileData.path.empty() && assetCache_) {
+            if (const auto* sub = assetCache_->getProjectNodeCsd(node.fileData.path)) {
+                if (const auto* subRoot = sub->sceneRoot()) {
+                    NestedRestPose pose(*this, *sub);
+                    accumulateSceneBounds(*subRoot, nodeWorld, sz, projectDepth + 1, bounds, any);
+                }
+            }
+        } else if (sz.width() > 0.5 || sz.height() > 0.5) {
+            const QRectF mapped = nodeWorld.mapRect(QRectF(0, 0, sz.width(), sz.height()));
+            *bounds = *any ? bounds->united(mapped) : mapped;
+            *any = true;
+        }
+    }
+
+    for (const auto& child : node.children) {
+        accumulateSceneBounds(*child, nodeWorld, sz, projectDepth, bounds, any);
+    }
+}
+
+QRectF SceneViewport::projectNodeLocalBounds(const csdstudio::core::SceneNode& node) {
+    if (node.ctype != "ProjectNodeObjectData" || node.fileData.path.empty() || !assetCache_) {
+        return {};
+    }
+    const auto* sub = assetCache_->getProjectNodeCsd(node.fileData.path);
+    if (!sub || !sub->sceneRoot()) return {};
+
+    QRectF bounds;
+    bool any = false;
+    accumulateSceneBounds(*sub->sceneRoot(), QTransform(), computeEffectiveNodeSize(node), 1,
+                          &bounds, &any);
+    return any ? bounds.normalized() : QRectF();
+}
+
+QRectF SceneViewport::manipulatorLocalRect(const RenderedItem& item) const {
+    if (doc_) {
+        if (const auto* node = doc_->session().nodeAt(item.scenePath)) {
+            if (isIconSelectionNode(*node)) {
+                return nodeIconLocalRect(QPointF(node->anchorPoint.x * item.effectiveSize.width(),
+                                                 node->anchorPoint.y * item.effectiveSize.height()));
+            }
+        }
+    }
+    if (!item.contentRect.isNull()) {
+        const QRectF box = item.contentRect.normalized();
+        if (box.width() > 0.5 || box.height() > 0.5) return box;
+    }
+    return QRectF(0, 0, item.effectiveSize.width(), item.effectiveSize.height());
+}
+
+void SceneViewport::includeDescendantBounds(const csdstudio::core::SceneNode& node, QSizeF sz) {
+    if (node.children.empty()) return;
+    RenderedItem* self = nullptr;
+    for (auto& item : pickItems_) {
+        if (item.scenePath == node.scenePath) {
+            self = &item;
+            break;
+        }
+    }
+    if (!self) return;
+    bool invertible = false;
+    const QTransform inv = self->localToWorld.inverted(&invertible);
+    if (!invertible) return;
+
+    QRectF bounds;
+    bool any = false;
+    auto add = [&](const QRectF& rect) {
+        if (rect.width() <= 0.5 && rect.height() <= 0.5) return;
+        const QRectF normalized = rect.normalized();
+        bounds = any ? bounds.united(normalized) : normalized;
+        any = true;
+    };
+    if (sz.width() > 0.5 || sz.height() > 0.5) {
+        add(QRectF(0, 0, sz.width(), sz.height()));
+    }
+    if (!self->contentRect.isNull()) add(self->contentRect);
+
+    for (const auto& item : pickItems_) {
+        if (!pathIsDescendant(item.scenePath, node.scenePath)) continue;
+        const QRectF local = !item.contentRect.isNull()
+                                 ? item.contentRect
+                                 : QRectF(0, 0, item.effectiveSize.width(), item.effectiveSize.height());
+        if (local.width() <= 0.5 && local.height() <= 0.5) continue;
+        add(inv.mapRect(item.localToWorld.mapRect(local)));
+    }
+    if (any) self->contentRect = bounds;
+}
+
 QTransform SceneViewport::computeNodeToParent(const csdstudio::core::SceneNode& node, QSizeF nodeSize) const {
     return computeNodeToParent(node, nodeSize, nullptr);
 }
@@ -381,9 +492,28 @@ QTransform SceneViewport::computeNodeToParent(const csdstudio::core::SceneNode& 
 }
 
 const csdstudio::core::NodeAnimSample* SceneViewport::animSampleFor(long actionTag) const {
-    if (!animPreviewActive_) return nullptr;
-    const auto it = animSamples_.find(actionTag);
-    return it == animSamples_.end() ? nullptr : &it->second;
+    const std::unordered_map<long, csdstudio::core::NodeAnimSample>* samples = nullptr;
+    if (!nestedAnimSamples_.empty()) {
+        samples = nestedAnimSamples_.back();
+    } else if (animPreviewActive_) {
+        samples = &animSamples_;
+    }
+    if (!samples) return nullptr;
+    const auto it = samples->find(actionTag);
+    return it == samples->end() ? nullptr : &it->second;
+}
+
+SceneViewport::NestedRestPose::NestedRestPose(SceneViewport& view,
+                                             const csdstudio::core::CsdEditorSession& session)
+    : view_(view),
+      samples_(session.animation().sample(session.animation().defaultStartFrame())) {
+    view_.nestedAnimSamples_.push_back(&samples_);
+}
+
+SceneViewport::NestedRestPose::~NestedRestPose() {
+    if (!view_.nestedAnimSamples_.empty() && view_.nestedAnimSamples_.back() == &samples_) {
+        view_.nestedAnimSamples_.pop_back();
+    }
 }
 
 void SceneViewport::setAnimationPreview(

@@ -27,6 +27,8 @@ public:
     bool isLegalResourceSlot(const std::vector<int>& scenePath, const std::string& slot) const;
 
     // Attribute writes (all undoable through the session).
+    bool setNodeShown(const std::vector<int>& scenePath, bool shown, const std::string& label);
+    bool setNodeTouchEnabled(const std::vector<int>& scenePath, bool enabled);
     bool setAttr(const std::vector<int>& scenePath, const std::string& attrName,
                  const std::string& decodedValue, const std::string& label = "",
                  const std::string& mergeKey = "");
