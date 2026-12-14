@@ -5383,6 +5383,113 @@ int main(int argc, char** argv) {
         assert(host.document.session().animation().findKeyFrame(10, "Alpha", 20) != nullptr);
     }
 
+    // Per-node undo reverts one node's trailing steps, leaving an earlier node's
+    // changes in place. Only the trailing run is eligible; repeating is refused.
+    {
+        const AgentBridge::Turn editTurn = bridge.beginTurn(Profile::Edit);
+        const QString editSession = initSession(port, editTurn.token.toLatin1());
+        auto callEdit = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, editTurn.token.toLatin1(), editSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto revision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        auto positionOf = [&](const QString& nodeId) {
+            const QJsonObject structured = callEdit(
+                QStringLiteral("get_node"),
+                QJsonObject{{QStringLiteral("nodeId"), nodeId}});
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            return structured.value(QStringLiteral("data"))
+                .toObject()
+                .value(QStringLiteral("node"))
+                .toObject()
+                .value(QStringLiteral("position"))
+                .toObject();
+        };
+
+        const QJsonObject secondBefore = positionOf(QStringLiteral("tag:1002"));
+
+        QJsonObject firstMove;
+        firstMove.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        firstMove.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 55.0},
+                                     {QStringLiteral("y"), 66.0}});
+        firstMove.insert(QStringLiteral("expectedRevision"), revision());
+        assert(callEdit(QStringLiteral("set_node_transform"), firstMove)
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+
+        QJsonObject secondMove;
+        secondMove.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1002"));
+        secondMove.insert(QStringLiteral("position"),
+                          QJsonObject{{QStringLiteral("x"), 77.0},
+                                      {QStringLiteral("y"), 88.0}});
+        secondMove.insert(QStringLiteral("expectedRevision"), revision());
+        assert(callEdit(QStringLiteral("set_node_transform"), secondMove)
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+
+        assert(bridge.endTurn(editTurn.turnId));
+
+        // The revert runs in a later turn: the target turn's token is gone.
+        const AgentBridge::Turn undoTurn = bridge.beginTurn(Profile::Edit);
+        const QString undoSession = initSession(port, undoTurn.token.toLatin1());
+        auto callUndo = [&](QJsonObject arguments) {
+            return callTool(port, undoTurn.token.toLatin1(), undoSession,
+                            QStringLiteral("undo_node_changes"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto positionNow = [&](const QString& nodeId) {
+            const QJsonObject structured =
+                callTool(port, undoTurn.token.toLatin1(), undoSession,
+                         QStringLiteral("get_node"),
+                         QJsonObject{{QStringLiteral("nodeId"), nodeId}})
+                    .value(QStringLiteral("structuredContent"))
+                    .toObject();
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            return structured.value(QStringLiteral("data"))
+                .toObject()
+                .value(QStringLiteral("node"))
+                .toObject()
+                .value(QStringLiteral("position"))
+                .toObject();
+        };
+
+        const QString docId = bridge.docId(&host.document);
+        const QJsonObject arguments{
+            {QStringLiteral("turnId"), editTurn.turnId},
+            {QStringLiteral("docId"), docId},
+            {QStringLiteral("nodeId"), QStringLiteral("tag:1002")}};
+        // tag:1001 was changed before tag:1002, so it is not the trailing run.
+        const QJsonObject earlierNode{
+            {QStringLiteral("turnId"), editTurn.turnId},
+            {QStringLiteral("docId"), docId},
+            {QStringLiteral("nodeId"), QStringLiteral("tag:1001")}};
+        assert(!callUndo(earlierNode).value(QStringLiteral("ok")).toBool());
+        assert(callUndo(arguments).value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject secondAfter = positionNow(QStringLiteral("tag:1002"));
+        assert(secondAfter.value(QStringLiteral("x")).toDouble() ==
+               secondBefore.value(QStringLiteral("x")).toDouble());
+        assert(secondAfter.value(QStringLiteral("y")).toDouble() ==
+               secondBefore.value(QStringLiteral("y")).toDouble());
+        const QJsonObject firstAfter = positionNow(QStringLiteral("tag:1001"));
+        assert(firstAfter.value(QStringLiteral("x")).toDouble() == 55.0);
+        assert(firstAfter.value(QStringLiteral("y")).toDouble() == 66.0);
+
+        // The node's steps are no longer the trailing run after the revert.
+        assert(!callUndo(arguments).value(QStringLiteral("ok")).toBool());
+        assert(bridge.endTurn(undoTurn.turnId));
+
+        // Force rollback restores the pre-turn snapshot for later tests.
+        QString rollbackError;
+        assert(bridge.forceRollbackTurn(editTurn.turnId, &rollbackError));
+    }
+
     // save_document writes the document back to disk and no-ops when clean.
     {
         const std::string sourceBeforeSave =

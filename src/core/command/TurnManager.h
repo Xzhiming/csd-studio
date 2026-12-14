@@ -40,6 +40,10 @@ public:
         std::string filePath;
         std::uint64_t revisionBefore = 0;
         std::uint64_t revisionAfter = 0;
+        // Absolute undo-stack range owned by the turn in this document. The end is
+        // the stack size when the turn ended; steps added later sit above it.
+        std::size_t undoBegin = 0;
+        std::size_t undoEnd = 0;
         std::vector<std::string> stepIds;
         // Closed before endTurn(): its undo stack is gone, so neither the change
         // set nor a rollback can promise anything about this document.

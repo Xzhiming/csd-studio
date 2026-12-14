@@ -95,6 +95,13 @@ public:
     bool undoDocument(const QString& turnId, const QString& docId, QString* errorOut);
     bool canUndoDocument(const QString& turnId, const QString& docId,
                          QString* reasonOut = nullptr);
+    // Fine-grained revert of one node's changes in one document, when those steps
+    // are the trailing run of the turn's undo steps. Steps shared with another
+    // node (batch tools) or followed by other steps are refused.
+    bool undoNodeChanges(const QString& turnId, const QString& docId,
+                         const QString& nodeId, QString* errorOut);
+    bool canUndoNodeChanges(const QString& turnId, const QString& docId,
+                            const QString& nodeId, QString* reasonOut = nullptr);
     // Restores every changed document from its pre-turn snapshot, discarding any
     // user edits made after the turn. Intended for the panel's double-confirm path.
     // Documents that were closed before the turn ended cannot be restored; when
@@ -227,6 +234,14 @@ private:
     // was targeted.
     void logTurnRevert(const QString& turnId, const QString& event, bool ok,
                        const QString& detail, const QString& docId = QString());
+    // After a tool call, attaches the undo steps it produced to the node changes
+    // it recorded, so per-node revert can address a step subset.
+    void attachReviewStepIds(const Turn& turn, const QHash<QString, std::size_t>& before,
+                             int reviewStart);
+    // Resolves one node's trailing undo steps to an absolute stack range. Read-only.
+    bool nodeUndoRange(const QString& turnId, const QString& docId,
+                       const QString& nodeId, std::size_t* beginOut,
+                       std::size_t* endOut, QString* reasonOut);
 
     void refreshDocIds();
 

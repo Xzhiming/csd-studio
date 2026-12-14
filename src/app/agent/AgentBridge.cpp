@@ -576,9 +576,22 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
     } timeoutSuspension{http_};
     if (http_) http_->beginRequestTimeoutSuspension();
 
+    // Per-node revert needs to know which undo steps a tool call produced. The
+    // counts are taken before the handler runs and diffed in finish(), so this
+    // covers both the MCP and built-in runtimes.
+    QHash<QString, std::size_t> stepsBefore;
+    for (const auto& document : turnDocuments()) {
+        if (document.session) {
+            stepsBefore.insert(QString::fromStdString(document.key),
+                               document.session->undoStepCount());
+        }
+    }
+    const int reviewStart = reviews_[turn.turnId].nodeChanges.size();
+
     // Every outcome, including unknown/permission-denied tools, is audited and
     // surfaced to the UI. Otherwise probes and denied calls leave no trace.
     auto finish = [&](const ToolResult& result) {
+        attachReviewStepIds(turn, stepsBefore, reviewStart);
         const qint64 durationMs = timer.elapsed();
         logToolCall(turn, name, callId, arguments, result, durationMs);
         // The Review panel reads this record, not the agent's narrative (7.3).

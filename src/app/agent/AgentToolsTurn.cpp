@@ -149,6 +149,87 @@ void registerTurnTools(ToolRegistry& registry, AgentBridge& bridge) {
 
     {
         QJsonObject properties;
+        properties.insert(QStringLiteral("turnId"),
+                          stringProp(QStringLiteral("Turn ID whose node change should "
+                                                    "be reverted.")));
+        properties.insert(QStringLiteral("docId"),
+                          stringProp(QStringLiteral("Document ID owning the node.")));
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID from the Review "
+                                                    "panel or get_hierarchy.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("undo_node_changes"), QStringLiteral("撤销节点改动"),
+            QStringLiteral("Revert one node's document changes from an earlier turn when "
+                           "they are the turn's trailing undo steps. Steps shared with "
+                           "other nodes are refused. The user is asked to approve."),
+            {ToolEffect::UndoRedo}, QStringLiteral("node"),
+            objectSchema(properties,
+                         {QStringLiteral("turnId"), QStringLiteral("docId"),
+                          QStringLiteral("nodeId")}),
+            false);
+        meta.minProfile = Profile::Edit;
+        meta.destructive = true;
+        meta.requiresConfirmation = true;
+
+        auto validate = [&bridge](const QJsonObject& arguments,
+                                  const ToolContext& context) -> ToolResult {
+            const QString turnId = arguments.value(QStringLiteral("turnId")).toString();
+            const QString docId = arguments.value(QStringLiteral("docId")).toString();
+            const QString nodeId = arguments.value(QStringLiteral("nodeId")).toString();
+            if (turnId.isEmpty() || docId.isEmpty() || nodeId.isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 turnId / docId / nodeId。"));
+            }
+            if (turnId == context.turnId || bridge.isTurnActive(turnId)) {
+                return ToolResult::failure(
+                    QStringLiteral("BUSY"),
+                    QStringLiteral("该轮次仍在进行中，不能撤销。"),
+                    QStringLiteral("等该轮结束后再撤销。"));
+            }
+            QString reason;
+            if (!bridge.canUndoNodeChanges(turnId, docId, nodeId, &reason)) {
+                return ToolResult::failure(
+                    QStringLiteral("CONFLICT"),
+                    reason.isEmpty() ? QStringLiteral("无法撤销该节点的改动。") : reason,
+                    QStringLiteral("只有该节点是本轮最后的改动时才能单独撤销。"));
+            }
+            return ToolResult{};
+        };
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            const QString turnId = arguments.value(QStringLiteral("turnId")).toString();
+            const QString docId = arguments.value(QStringLiteral("docId")).toString();
+            const QString nodeId = arguments.value(QStringLiteral("nodeId")).toString();
+            if (turnId.isEmpty() || docId.isEmpty() || nodeId.isEmpty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("缺少 turnId / docId / nodeId。"));
+            }
+            if (turnId == context.turnId || bridge.isTurnActive(turnId)) {
+                return ToolResult::failure(
+                    QStringLiteral("BUSY"),
+                    QStringLiteral("该轮次仍在进行中，不能撤销。"));
+            }
+            QString error;
+            if (!bridge.undoNodeChanges(turnId, docId, nodeId, &error)) {
+                return ToolResult::failure(
+                    QStringLiteral("CONFLICT"),
+                    error.isEmpty() ? QStringLiteral("无法撤销该节点的改动。") : error,
+                    QStringLiteral("只有该节点是本轮最后的改动时才能单独撤销。"));
+            }
+            ToolResult result;
+            result.summary = QStringLiteral("已撤销节点 %1 在轮次 %2 的改动。")
+                                 .arg(nodeId, turnId);
+            result.data.insert(QStringLiteral("turnId"), turnId);
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("undone"), true);
+            return result;
+        }, validate);
+    }
+
+    {
+        QJsonObject properties;
         properties.insert(
             QStringLiteral("turnId"),
             stringProp(QStringLiteral("Turn ID to re-apply after an undo_turn, as "

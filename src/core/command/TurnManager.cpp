@@ -157,10 +157,12 @@ TurnManager::TurnChangeSet TurnManager::endTurn(const std::string& turnId,
             continue;
         }
         change.revisionAfter = session->revision();
+        change.undoBegin = snap.undoBegin;
+        change.undoEnd = session->undoStepCount();
         // "Changed" means this turn pushed agent steps here; undo/redo performed
         // during the turn bumps the revision but is not a write by this turn.
         change.stepIds = session->undoStepIdsForTurn(turnId, snap.undoBegin,
-                                                     session->undoStepCount());
+                                                     change.undoEnd);
         if (change.changed()) {
             anyChange = true;
             // Only a still-contiguous top range is safe to revert.

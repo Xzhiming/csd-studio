@@ -35,8 +35,8 @@ Agent 功能本身已经比较完整，当前真正值得先做的不是「补�
 | --- | --- | --- |
 | 全量测试 | `ctest --test-dir build-debug` | **39/39 通过**，约 33s |
 | 工具面（Read） | `toolsJson(Profile::Read)` | 23 个工具，17.6 KB，约 **4.4k tokens** |
-| 工具面（Edit） | `toolsJson(Profile::Edit)` | 55 个工具，53.3 KB，约 **13.3k tokens** |
-| 工具面（Export/Full） | `toolsJson(Profile::Export/Full)` | 56 个工具，54.3 KB，约 **13.6k tokens** |
+| 工具面（Edit） | `toolsJson(Profile::Edit)` | 56 个工具，54.1 KB，约 **13.5k tokens** |
+| 工具面（Export/Full） | `toolsJson(Profile::Export/Full)` | 57 个工具，55.1 KB，约 **13.8k tokens** |
 | transcript 写入/读取 | 临时基准（已还原） | 1000 条 1ms/2ms；5000 条 **8ms/10ms** |
 | 长会话视图构建 | 临时基准（已还原） | 100 轮 15ms；500 轮 82ms；1000 轮 **178ms** |
 | 流式增量渲染 | 临时基准（已还原） | 节流前 100 delta **86ms**；300 delta **774ms**；500 delta **2176ms**；节流后 500 delta **约 850ms** |
@@ -365,3 +365,7 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   `prompts/get`（Skill 作为 Prompt，可选 `task` 参数），initialize 增加 resources /
   prompts 能力声明；新增 `DELETE /mcp` 终止会话（保留 token，可重新 initialize），
   `GET /mcp` 返回 405 + `Allow: POST, DELETE`。39/39 测试通过。
+- 2026-12-14：Review 逐节点撤销。工具调用产生的 undo step id 写入节点变更，新增
+  `undo_node_changes` 工具与 Review「撤销此节点」按钮；只允许节点步骤构成本轮末尾
+  连续区间，共享步骤、后续改动、关闭或已撤销文档均拒绝。工具面 23/56/57 个，
+  39/39 测试通过。

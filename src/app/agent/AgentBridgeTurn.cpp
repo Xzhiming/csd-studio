@@ -239,6 +239,175 @@ bool AgentBridge::undoDocument(const QString& turnId, const QString& docId,
     return ok;
 }
 
+void AgentBridge::attachReviewStepIds(const Turn& turn,
+                                     const QHash<QString, std::size_t>& before,
+                                     int reviewStart) {
+    if (reviewStart < 0) return;
+    QHash<QString, QJsonArray> added;
+    for (const auto& document : turnDocuments()) {
+        if (!document.session) continue;
+        const QString docId = QString::fromStdString(document.key);
+        const auto it = before.constFind(docId);
+        if (it == before.constEnd()) continue;
+        const std::size_t after = document.session->undoStepCount();
+        if (after <= it.value()) continue;
+        const std::vector<std::string> ids = document.session->undoStepIdsForTurn(
+            turn.turnId.toStdString(), it.value(), after);
+        if (ids.empty()) continue;
+        QJsonArray steps;
+        for (const std::string& id : ids) steps.append(QString::fromStdString(id));
+        added.insert(docId, steps);
+    }
+    if (added.isEmpty()) return;
+    QJsonArray& changes = reviews_[turn.turnId].nodeChanges;
+    for (int i = reviewStart; i < changes.size(); ++i) {
+        QJsonObject change = changes.at(i).toObject();
+        const QJsonArray existing = change.value(QStringLiteral("stepIds")).toArray();
+        if (!existing.isEmpty()) continue;
+        const QJsonArray steps =
+            added.value(change.value(QStringLiteral("docId")).toString());
+        if (steps.isEmpty()) continue;
+        change.insert(QStringLiteral("stepIds"), steps);
+        changes.replace(i, change);
+    }
+}
+
+bool AgentBridge::nodeUndoRange(const QString& turnId, const QString& docId,
+                                const QString& nodeId, std::size_t* beginOut,
+                                std::size_t* endOut, QString* reasonOut) {
+    auto fail = [reasonOut](const QString& why) {
+        if (reasonOut) *reasonOut = why;
+        return false;
+    };
+    if (turnId.isEmpty()) return fail(QStringLiteral("缺少 turnId。"));
+    if (docId.isEmpty()) return fail(QStringLiteral("缺少 docId。"));
+    if (nodeId.isEmpty()) return fail(QStringLiteral("缺少 nodeId。"));
+    if (isTurnActive(turnId)) return fail(QStringLiteral("本轮仍在进行中，无法撤销。"));
+
+    const TurnReview review = turnReview(turnId);
+    QSet<QString> selected;
+    QSet<QString> others;
+    for (const QJsonValue& value : review.nodeChanges) {
+        const QJsonObject change = value.toObject();
+        if (change.value(QStringLiteral("docId")).toString() != docId) continue;
+        const bool sameNode =
+            change.value(QStringLiteral("nodeId")).toString() == nodeId;
+        for (const QJsonValue& step :
+             change.value(QStringLiteral("stepIds")).toArray()) {
+            const QString id = step.toString();
+            if (id.isEmpty()) continue;
+            (sameNode ? selected : others).insert(id);
+        }
+    }
+    if (selected.isEmpty()) {
+        return fail(QStringLiteral("该节点在本轮没有可撤销的步骤记录。"));
+    }
+    for (const QString& id : selected) {
+        if (others.contains(id)) {
+            return fail(QStringLiteral("该步骤同时修改了其他节点，无法单独撤销。"));
+        }
+    }
+
+    const core::TurnManager::TurnChangeSet& set = changeSet(turnId);
+    const core::TurnManager::DocumentChange* target = nullptr;
+    for (const auto& change : set.documents) {
+        if (change.key == docId.toStdString()) {
+            target = &change;
+            break;
+        }
+    }
+    if (!target) return fail(QStringLiteral("未知的 Turn 或文档。"));
+    if (target->closed) return fail(QStringLiteral("文档已关闭，无法撤销。"));
+    if (target->undone) return fail(QStringLiteral("该文档在本轮的改动已经撤销。"));
+    if (!target->changed()) return fail(QStringLiteral("该文档在本轮没有改动。"));
+
+    const std::vector<std::string>& steps = target->stepIds;
+    int first = -1;
+    for (int i = 0; i < static_cast<int>(steps.size()); ++i) {
+        if (selected.contains(QString::fromStdString(steps.at(i)))) {
+            first = i;
+            break;
+        }
+    }
+    if (first < 0) return fail(QStringLiteral("该节点的步骤已不在本轮记录中。"));
+    for (int i = first; i < static_cast<int>(steps.size()); ++i) {
+        if (!selected.contains(QString::fromStdString(steps.at(i)))) {
+            return fail(QStringLiteral("该节点之后还有其它改动，无法单独撤销。"));
+        }
+    }
+
+    core::CsdEditorSession* session = nullptr;
+    for (const auto& document : turnDocuments()) {
+        if (document.key == docId.toStdString()) {
+            session = document.session;
+            break;
+        }
+    }
+    if (!session) return fail(QStringLiteral("文档已关闭，无法撤销。"));
+    if (session->undoStepCount() < target->undoEnd) {
+        return fail(QStringLiteral("撤销栈已回退，该节点的改动可能已经撤销。"));
+    }
+    if (session->undoStepCount() > target->undoEnd) {
+        return fail(QStringLiteral("本轮之后文档又有修改，无法单独撤销该节点。"));
+    }
+    const std::size_t begin = target->undoBegin + static_cast<std::size_t>(first);
+    const std::size_t end = target->undoEnd;
+    const std::vector<std::string> rangeIds =
+        session->undoStepIdsForTurn(turnId.toStdString(), begin, end);
+    if (rangeIds.size() != end - begin) {
+        return fail(QStringLiteral("撤销范围内还有其它来源的步骤。"));
+    }
+    std::string conflict;
+    if (!session->canUndoRange(begin, end, &conflict)) {
+        return fail(QString::fromStdString(
+            conflict.empty() ? "撤销栈已被后续修改覆盖。" : conflict));
+    }
+    if (beginOut) *beginOut = begin;
+    if (endOut) *endOut = end;
+    if (reasonOut) reasonOut->clear();
+    return true;
+}
+
+bool AgentBridge::canUndoNodeChanges(const QString& turnId, const QString& docId,
+                                     const QString& nodeId, QString* reasonOut) {
+    return nodeUndoRange(turnId, docId, nodeId, nullptr, nullptr, reasonOut);
+}
+
+bool AgentBridge::undoNodeChanges(const QString& turnId, const QString& docId,
+                                  const QString& nodeId, QString* errorOut) {
+    std::size_t begin = 0;
+    std::size_t end = 0;
+    QString reason;
+    if (!nodeUndoRange(turnId, docId, nodeId, &begin, &end, &reason)) {
+        if (errorOut) *errorOut = reason;
+        logTurnRevert(turnId, QStringLiteral("turn.undo_node"), false, reason, docId);
+        return false;
+    }
+    core::CsdEditorSession* session = nullptr;
+    for (const auto& document : turnDocuments()) {
+        if (document.key == docId.toStdString()) {
+            session = document.session;
+            break;
+        }
+    }
+    if (!session) {
+        if (errorOut) *errorOut = QStringLiteral("文档已关闭，无法撤销。");
+        return false;
+    }
+    std::string error;
+    if (!session->undoRangeTo(begin, end, &error)) {
+        const QString why = error.empty()
+                                ? QStringLiteral("无法撤销该节点的改动。")
+                                : QString::fromStdString(error);
+        if (errorOut) *errorOut = why;
+        logTurnRevert(turnId, QStringLiteral("turn.undo_node"), false, why, docId);
+        return false;
+    }
+    logTurnRevert(turnId, QStringLiteral("turn.undo_node"), true, nodeId, docId);
+    emit documentsEdited();
+    return true;
+}
+
 bool AgentBridge::forceRollbackTurn(const QString& turnId, QString* errorOut,
                                     QString* warningOut) {
     auto fail = [&](const QString& reason) {

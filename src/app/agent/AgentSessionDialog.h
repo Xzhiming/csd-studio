@@ -194,6 +194,8 @@ private:
     // Reverts only the document under the current Review selection, leaving the
     // rest of the turn in place (design doc 7.3 fine-grained undo).
     void undoReviewedDocument();
+    void undoReviewedNode(const QString& turnId, const QString& docId,
+                          const QString& nodeId);
     void updateUndoDocumentButton();
     QString selectedReviewDocId() const;
     void undoReviewedTurn();

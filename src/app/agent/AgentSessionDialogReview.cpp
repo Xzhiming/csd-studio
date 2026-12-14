@@ -267,6 +267,19 @@ void AgentSessionDialog::refreshReview() {
         nodeItem->setData(0, kRoleDocId, docId);
         nodeItem->setData(0, kRoleNodeId, nodeId);
         nodeItem->setToolTip(0, QStringLiteral("双击定位到该节点"));
+        if (!turnId.isEmpty() && !docId.isEmpty() && !nodeId.isEmpty() &&
+            !bridge_->isTurnActive(turnId)) {
+            auto* undoNode = new QPushButton(QStringLiteral("撤销此节点"), reviewTree_);
+            undoNode->setToolTip(
+                QStringLiteral("只撤销该节点在本轮的末尾改动；同一撤销步骤涉及其他节点时不可用。"));
+            undoNode->setEnabled(
+                bridge_->canUndoNodeChanges(turnId, docId, nodeId));
+            connect(undoNode, &QPushButton::clicked, this,
+                    [this, turnId, docId, nodeId]() {
+                        undoReviewedNode(turnId, docId, nodeId);
+                    });
+            reviewTree_->setItemWidget(nodeItem, 2, undoNode);
+        }
 
         for (const QJsonValue& changeValue :
              change.value(QStringLiteral("changes")).toArray()) {
@@ -396,6 +409,23 @@ void AgentSessionDialog::undoReviewedDocument() {
     }
     appendLog(QStringLiteral("[%1] 已撤销文档 %2 在轮次 %3 的改动。")
                   .arg(timestamp(), docId, turnId.left(18)));
+    refreshReview();
+}
+
+void AgentSessionDialog::undoReviewedNode(const QString& turnId,
+                                         const QString& docId,
+                                         const QString& nodeId) {
+    if (!bridge_ || turnId.isEmpty() || docId.isEmpty() || nodeId.isEmpty()) return;
+    if (bridge_->isTurnActive(turnId)) return;
+    QString error;
+    if (!bridge_->undoNodeChanges(turnId, docId, nodeId, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法撤销该节点的变更"),
+                             error.isEmpty() ? QStringLiteral("撤销失败。") : error);
+        refreshReview();
+        return;
+    }
+    appendLog(QStringLiteral("[%1] 已撤销节点 %2 在轮次 %3 的改动。")
+                  .arg(timestamp(), nodeId, turnId.left(18)));
     refreshReview();
 }
 
