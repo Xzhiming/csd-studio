@@ -5057,6 +5057,73 @@ int main(int argc, char** argv) {
         assert(host.document.session().animation().findTrack(10, "Alpha") != nullptr);
     }
 
+    // Moving key frames shifts frame indices and is undoable.
+    {
+        const AgentBridge::Turn moveTurn = bridge.beginTurn(Profile::Edit);
+        const QString moveSession = initSession(port, moveTurn.token.toLatin1());
+        auto callMove = [&](QJsonObject arguments) {
+            return callTool(port, moveTurn.token.toLatin1(), moveSession,
+                            QStringLiteral("move_timeline_keyframes"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto revision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        auto codeOf = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        QJsonObject move;
+        move.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        move.insert(QStringLiteral("property"), QStringLiteral("Alpha"));
+        move.insert(QStringLiteral("frames"), QJsonArray{0});
+        move.insert(QStringLiteral("delta"), 10);
+        move.insert(QStringLiteral("expectedRevision"), revision());
+        const QJsonObject moved = callMove(move);
+        assert(moved.value(QStringLiteral("ok")).toBool());
+        assert(moved.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("movedCount"))
+                   .toInt() == 1);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 10) != nullptr);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 0) == nullptr);
+
+        // Omitting frames moves every key on the track.
+        QJsonObject all;
+        all.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        all.insert(QStringLiteral("property"), QStringLiteral("Alpha"));
+        all.insert(QStringLiteral("delta"), -10);
+        all.insert(QStringLiteral("expectedRevision"), revision());
+        const QJsonObject movedAll = callMove(all);
+        assert(movedAll.value(QStringLiteral("ok")).toBool());
+        assert(movedAll.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("movedCount"))
+                   .toInt() == 2);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 20) == nullptr);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 10) != nullptr);
+
+        QJsonObject missingFrame = move;
+        missingFrame.insert(QStringLiteral("frames"), QJsonArray{999});
+        missingFrame.insert(QStringLiteral("expectedRevision"), revision());
+        assert(codeOf(callMove(missingFrame)) == QStringLiteral("INVALID_ARGS"));
+
+        QJsonObject zeroDelta = all;
+        zeroDelta.insert(QStringLiteral("delta"), 0);
+        zeroDelta.insert(QStringLiteral("expectedRevision"), revision());
+        assert(codeOf(callMove(zeroDelta)) == QStringLiteral("INVALID_ARGS"));
+
+        assert(bridge.endTurn(moveTurn.turnId));
+        QString moveUndoError;
+        assert(bridge.undoTurn(moveTurn.turnId, &moveUndoError));
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 0) != nullptr);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 20) != nullptr);
+    }
+
     // save_document writes the document back to disk and no-ops when clean.
     {
         const std::string sourceBeforeSave =

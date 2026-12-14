@@ -550,7 +550,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 >
 > `set_layout` 的 `margins` / `percent` / `edge` / `stretch` 均已开放（P2 补齐 percent / edge / stretch）：`percent` 分别写 `PositionPercentXEnabled` / `PositionPercentYEnabled` 与 `PrePosition`，`size` 写 `PercentWidth` / `PercentHeight` 与 `PreSize`；`edge` 写 `HorizontalEdge` / `VerticalEdge`；`stretch` 写 `StretchWidthEnable` / `StretchHeightEnable`。先校验参数再写入，失败回退本轮已应用的改动；不支持的组合返回 `UNSUPPORTED`，不要用直接改属性的方式绕开联动规则。
 >
-> 时间轴写入已开放：`set_timeline_keyframes` 按 `property` 的取值类型 upsert 关键帧（`{x,y}` / 数字 / 布尔 / `{r,g,b,a}`，可选 `tween` 与 `easing`），一次调用写成一个 undo step，`keys` 传空数组表示删除整条属性轨道；`set_animation_events` 整体替换 FrameEvent 轨道（空数组表示删除）；`set_animation_clip` 处理片段的 create/rename/remove 以及文档级 `duration` / `speed`。节点没有 `ActionTag` 时由前两个工具分配唯一正值并返回 `assignedActionTag=true`，Review 记录该属性变化。支持的属性轨道为 Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor；重复写入相同值不产生修改。
+> 时间轴写入已开放：`set_timeline_keyframes` 按 `property` 的取值类型 upsert 关键帧（`{x,y}` / 数字 / 布尔 / `{r,g,b,a}`，可选 `tween` 与 `easing`），一次调用写成一个 undo step，`keys` 传空数组表示删除整条属性轨道；`move_timeline_keyframes` 按 `delta` 平移整条或 `frames` 指定的关键帧（`overwrite` 控制目标帧覆盖），同样一次 undo step；`set_animation_events` 整体替换 FrameEvent 轨道（空数组表示删除）；`set_animation_clip` 处理片段的 create/rename/remove 以及文档级 `duration` / `speed`。节点没有 `ActionTag` 时由前两个工具分配唯一正值并返回 `assignedActionTag=true`，Review 记录该属性变化。支持的属性轨道为 Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder / VisibleForFrame / CColor；重复写入相同值不产生修改。
 >
 > `open_document` 只允许打开项目内的 `.csd`（P1）；`create_document` 用与「文件 → 新建」
 > 相同的模板写入 csdRoot 内（已存在则 `CONFLICT`，不覆盖），默认打开并返回 docId，供

@@ -266,7 +266,7 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 
 - [x] 工具定义裁剪：12.8k tokens（Edit/Full），有 prompt caching 兜底；暂不做复杂度。
   已加「工具面字节数」回归断言：`test_agent_bridge` 固化 Read/Edit/Full 的工具数与
-  紧凑 JSON 字节上限（当前 23/53/54 个，17780/51782/52779 字节；上限
+  紧凑 JSON 字节上限（当前 23/54/55 个，17841/53377/54374 字节；上限
   26/58/58 个、20000/56000/57000 字节），继续膨胀会直接失败。
 - MCP `resources` / `prompts`、session `DELETE`、SSE：对当前 CLI 主路径收益低。
 - 逐节点撤销（`undoStepIds` 子集）：依赖检查复杂，等真实需求。
@@ -343,3 +343,6 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 - 2026-12-14：`set_timeline_keyframes` 支持空 `keys` 删除整条属性轨道（与
   `set_animation_events` 空数组语义一致），一次调用一个 undo step，Review 逐帧记录
   删除前值。39/39 测试通过。
+- 2026-12-14：新增 `move_timeline_keyframes`。按 `delta` 平移整条或指定 `frames`
+  的关键帧，`overwrite` 控制目标帧覆盖，一次 undo step；Review 用 `属性[旧→新]`
+  记录移动。工具面 23/54/55 个，39/39 测试通过。

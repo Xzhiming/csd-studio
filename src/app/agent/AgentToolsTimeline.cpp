@@ -525,6 +525,233 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
         });
     }
 
+    // Shift key frames of one property track (retiming). Moves every frame when
+    // `frames` is omitted, otherwise only the listed ones, as one undo step.
+    {
+        QJsonObject properties = docIdSchema();
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Stable node ID, e.g. tag:1001.")));
+        properties.insert(
+            QStringLiteral("property"),
+            enumProp(keyFrameProperties(),
+                     QStringLiteral("Track property whose key frames should move.")));
+        properties.insert(
+            QStringLiteral("frames"),
+            arrayProp(QStringLiteral("integer"),
+                      QStringLiteral("Frame indices to move. Omit to move every key frame "
+                                     "on the track.")));
+        properties.insert(
+            QStringLiteral("delta"),
+            schemaProp(QStringLiteral("integer"),
+                       QStringLiteral("Frame offset, positive or negative. 0 is rejected.")));
+        properties.insert(
+            QStringLiteral("overwrite"),
+            boolProp(true, QStringLiteral("Replace a key already at the destination frame. "
+                                          "Default true.")));
+        properties.insert(QStringLiteral("expectedRevision"),
+                          schemaProp(QStringLiteral("integer"),
+                                     QStringLiteral("Document revision the caller last saw. "
+                                                    "Mismatch is rejected with STALE_REVISION.")));
+        ToolMeta meta = makeMeta(
+            QStringLiteral("move_timeline_keyframes"), QStringLiteral("平移时间轴关键帧"),
+            QStringLiteral("Shift key frames on one property track by a frame delta, "
+                           "optionally only the listed frames. One undo step."),
+            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite},
+            QStringLiteral("animation"),
+            objectSchema(properties,
+                         {QStringLiteral("nodeId"), QStringLiteral("property"),
+                          QStringLiteral("delta"), QStringLiteral("expectedRevision")}),
+            false);
+        meta.minProfile = Profile::Edit;
+
+        registry.add(meta, [&bridge](const QJsonObject& arguments,
+                                     const ToolContext& context) {
+            EditorDocument* document = nullptr;
+            QString docId;
+            ToolResult error;
+            if (!resolveDoc(bridge, arguments, &document, &docId, &error)) return error;
+
+            QString nodeId;
+            if (!requireNodeId(arguments, &nodeId, &error)) return error;
+
+            core::CsdEditorSession& session = document->session();
+            if (!requireExpectedRevision(arguments, session, &error)) return error;
+
+            const QString propertyName = arguments.value(QStringLiteral("property")).toString();
+            if (!keyFrameProperties().contains(propertyName)) {
+                return ToolResult::failure(
+                    QStringLiteral("INVALID_ARGS"),
+                    QStringLiteral("不支持的属性轨道：%1。").arg(propertyName),
+                    QStringLiteral("支持 Position/Scale/RotationSkew/AnchorPoint/Alpha/"
+                                   "ZOrder/VisibleForFrame/CColor。"));
+            }
+            const std::string property = propertyName.toStdString();
+
+            int delta = 0;
+            if (!readInteger(arguments.value(QStringLiteral("delta")), -100000, 100000,
+                             &delta, &error, QStringLiteral("delta"))) {
+                return error;
+            }
+            if (delta == 0) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("delta 不能为 0。"));
+            }
+            bool overwrite = true;
+            const QJsonValue overwriteValue = arguments.value(QStringLiteral("overwrite"));
+            if (!overwriteValue.isUndefined()) {
+                if (!overwriteValue.isBool()) {
+                    return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                               QStringLiteral("overwrite 应为布尔值。"));
+                }
+                overwrite = overwriteValue.toBool();
+            }
+
+            std::vector<int> requestedFrames;
+            const QJsonValue framesValue = arguments.value(QStringLiteral("frames"));
+            if (!framesValue.isUndefined()) {
+                if (!framesValue.isArray() || framesValue.toArray().isEmpty() ||
+                    framesValue.toArray().size() > 500) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("frames 应为 1-500 项的整数数组。"));
+                }
+                for (const QJsonValue& value : framesValue.toArray()) {
+                    if (!value.isDouble() || value.toDouble() < 0 ||
+                        value.toDouble() > 100000 ||
+                        std::floor(value.toDouble()) != value.toDouble()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("frames 的每一项应为 0-100000 的整数。"));
+                    }
+                    const int frame = static_cast<int>(value.toDouble());
+                    if (std::find(requestedFrames.begin(), requestedFrames.end(), frame) !=
+                        requestedFrames.end()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("frames 重复：%1。").arg(frame));
+                    }
+                    requestedFrames.push_back(frame);
+                }
+            }
+
+            const core::SceneNode* treeRoot = session.sceneRoot();
+            if (!treeRoot) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("文档没有场景根节点。"));
+            }
+            const AgentBridge::NodeIndex index = bridge.buildNodeIndex(*treeRoot);
+            std::vector<int> path;
+            if (!bridge.resolveNodeId(index, nodeId, &path)) {
+                return ToolResult::failure(
+                    QStringLiteral("STALE_NODE"),
+                    QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                    QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+            }
+            if (path.empty()) {
+                return ToolResult::failure(QStringLiteral("INVALID_ARGS"),
+                                           QStringLiteral("场景根节点没有时间轴。"));
+            }
+            const core::SceneNode* node = session.nodeAt(path);
+            if (!node) {
+                return ToolResult::failure(QStringLiteral("NOT_FOUND"),
+                                           QStringLiteral("节点不存在。"));
+            }
+            const QString nodeName = QString::fromStdString(node->name);
+            const long actionTag = node->actionTag;
+            const core::AnimTrack* track =
+                actionTag == 0 ? nullptr
+                               : session.animation().findTrack(actionTag, property);
+            if (!track || track->frames.empty()) {
+                ToolResult result;
+                result.summary = QStringLiteral("节点 %1 没有 %2 关键帧轨道。")
+                                     .arg(nodeName, propertyName);
+                result.warnings.append(QStringLiteral("没有需要移动的关键帧。"));
+                result.data.insert(QStringLiteral("docId"), docId);
+                result.data.insert(QStringLiteral("nodeId"), nodeId);
+                result.data.insert(QStringLiteral("actionTag"),
+                                   static_cast<qint64>(node->actionTag));
+                result.data.insert(QStringLiteral("changed"), false);
+                result.data.insert(QStringLiteral("revision"),
+                                   static_cast<qint64>(session.revision()));
+                return result;
+            }
+
+            std::vector<int> movingFrames = requestedFrames;
+            if (movingFrames.empty()) {
+                for (const core::AnimKeyFrame& frame : track->frames) {
+                    movingFrames.push_back(frame.frameIndex);
+                }
+            }
+
+            std::vector<core::AnimKeyRef> refs;
+            QJsonArray changes;
+            for (const int frame : movingFrames) {
+                const core::AnimKeyFrame* existing =
+                    session.animation().findKeyFrame(actionTag, property, frame);
+                if (!existing) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("关键帧不存在：%1[%2]。").arg(propertyName).arg(frame));
+                }
+                const int toFrame = frame + delta;
+                if (toFrame < 0 || toFrame > 100000) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("关键帧 %1[%2] 移动后超出 0-100000：%3。")
+                            .arg(propertyName)
+                            .arg(frame)
+                            .arg(toFrame));
+                }
+                refs.push_back(core::AnimKeyRef{actionTag, property, frame});
+
+                QJsonObject change;
+                change.insert(QStringLiteral("property"),
+                              QStringLiteral("%1[%2→%3]")
+                                  .arg(propertyName)
+                                  .arg(frame)
+                                  .arg(toFrame));
+                change.insert(QStringLiteral("before"), keyValueJson(*existing, property));
+                change.insert(QStringLiteral("after"), keyValueJson(*existing, property));
+                changes.append(change);
+            }
+
+            session.setEditContext("agent", context.turnId.toStdString());
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
+                session.clearEditContext();
+            });
+            if (!session.moveAnimationKeyFrames(refs, delta, overwrite)) {
+                return ToolResult::failure(QStringLiteral("CONFLICT"),
+                                           QStringLiteral("移动关键帧失败。"));
+            }
+
+            QJsonObject review;
+            review.insert(QStringLiteral("docId"), docId);
+            review.insert(QStringLiteral("nodeId"), nodeId);
+            review.insert(QStringLiteral("nodeName"), nodeName);
+            review.insert(QStringLiteral("action"),
+                          QStringLiteral("move_timeline_keyframes"));
+            review.insert(QStringLiteral("changes"), changes);
+            bridge.recordNodeChange(context.turnId, review);
+
+            ToolResult result;
+            result.summary = QStringLiteral("已移动节点 %1 的 %2 关键帧（%3 个，偏移 %4）。")
+                                 .arg(nodeName, propertyName)
+                                 .arg(static_cast<int>(refs.size()))
+                                 .arg(delta);
+            result.data.insert(QStringLiteral("docId"), docId);
+            result.data.insert(QStringLiteral("nodeId"), nodeId);
+            result.data.insert(QStringLiteral("actionTag"),
+                               static_cast<qint64>(actionTag));
+            result.data.insert(QStringLiteral("movedCount"),
+                               static_cast<int>(refs.size()));
+            result.data.insert(QStringLiteral("delta"), delta);
+            result.data.insert(QStringLiteral("changed"), true);
+            result.data.insert(QStringLiteral("revision"),
+                               static_cast<qint64>(session.revision()));
+            return result;
+        });
+    }
+
     // Replace the FrameEvent timeline of the node's ActionTag.
     {
         QJsonObject properties = docIdSchema();
