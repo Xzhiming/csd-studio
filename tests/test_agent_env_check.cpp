@@ -9,29 +9,13 @@
 #include <cassert>
 #include <iostream>
 
+#include "agent_fake_cli.h"
 #include "app/agent/AgentEnvCheck.h"
 #include "app/agent/AgentLauncher.h"
 
 using namespace csdstudio::app::agent;
 
-#ifndef Q_OS_WIN
 namespace {
-
-QString shellQuote(const QString& value) {
-    QString quoted = value;
-    quoted.replace(QStringLiteral("'"), QStringLiteral("'\\''"));
-    return QStringLiteral("'") + quoted + QStringLiteral("'");
-}
-
-bool writeExecutable(const QString& path, const QByteArray& body) {
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
-    file.write("#!/bin/sh\n");
-    file.write(body);
-    file.close();
-    return file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                               QFileDevice::ExeOwner);
-}
 
 bool writeFile(const QString& path, const QByteArray& body) {
     QFile file(path);
@@ -78,8 +62,8 @@ void testHealthy(const QString& dir) {
     QTcpServer server;
     assert(server.listen(QHostAddress::LocalHost, 0));
 
-    const QString exePath = dir + QStringLiteral("/fake-claude-env");
-    assert(writeExecutable(exePath, "printf '2.1.99 (Claude Code)\\n'\nexit 0\n"));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("version"));
+    assert(!exePath.isEmpty());
     const QString settingsPath = dir + QStringLiteral("/settings-healthy.json");
     // One raw literal keeps %1 as the only placeholder: concatenated
     // QStringLiterals renumber the second literal's %1 to %2.
@@ -127,7 +111,8 @@ void testDeadProxy(const QString& dir) {
     const quint16 deadPort = server.serverPort();
     server.close(); // nothing accepts on this port now
 
-    const QString exePath = dir + QStringLiteral("/fake-claude-env");
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("version"));
+    assert(!exePath.isEmpty());
     const QString settingsPath = dir + QStringLiteral("/settings-dead.json");
     const QByteArray settings =
         QStringLiteral(R"({"model":"m","env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:%1"}})")
@@ -151,7 +136,8 @@ void testDeadProxy(const QString& dir) {
 // Missing settings file: Warn (the CLI has its own defaults), dependent steps
 // skipped, no proxy configured means direct connection.
 void testMissingSettings(const QString& dir) {
-    const QString exePath = dir + QStringLiteral("/fake-claude-env");
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("version"));
+    assert(!exePath.isEmpty());
     qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
     bool timedOut = false;
     const auto items =
@@ -176,9 +162,8 @@ void testMissingSettings(const QString& dir) {
 void testBrokenInputs(const QString& dir) {
     const QString settingsPath = dir + QStringLiteral("/settings-broken.json");
     assert(writeFile(settingsPath, "{ not json"));
-    const QString exePath = dir + QStringLiteral("/fake-claude-broken");
-    assert(writeExecutable(exePath,
-                           "printf 'boom\\n' >&2\nexit 3\n"));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("versionfail"));
+    assert(!exePath.isEmpty());
 
     qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
     bool timedOut = false;
@@ -196,8 +181,8 @@ void testBrokenInputs(const QString& dir) {
 // A CLI that hangs on --version must be killed at the timeout and reported,
 // and the remaining steps still run.
 void testVersionTimeout(const QString& dir) {
-    const QString exePath = dir + QStringLiteral("/fake-claude-hang");
-    assert(writeExecutable(exePath, "sleep 30\n"));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("hang"));
+    assert(!exePath.isEmpty());
     const QString settingsPath = dir + QStringLiteral("/settings-hang.json");
     assert(writeFile(settingsPath, R"({"model":"m"})"));
 
@@ -216,7 +201,8 @@ void testVersionTimeout(const QString& dir) {
 // Cancel mid-run still emits exactly one report; the panel relies on that to
 // re-enable its button when the session ends.
 void testCancel(const QString& dir) {
-    const QString exePath = dir + QStringLiteral("/fake-claude-hang");
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("hang"));
+    assert(!exePath.isEmpty());
     const QString settingsPath = dir + QStringLiteral("/settings-hang.json");
     qputenv("CSDSTUDIO_CLAUDE_EXECUTABLE", exePath.toUtf8());
 
@@ -251,11 +237,14 @@ void testCancel(const QString& dir) {
 }
 
 } // namespace
-#endif
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
-#ifndef Q_OS_WIN
+
+    // When this binary was copied to a `fake-claude-*` name it acts as the CLI.
+    const int fakeRc = agent_fake_cli::runIfFake();
+    if (fakeRc >= 0) return fakeRc;
+
     QTemporaryDir dir;
     assert(dir.isValid());
     testHealthy(dir.path());
@@ -265,8 +254,5 @@ int main(int argc, char* argv[]) {
     testVersionTimeout(dir.path());
     testCancel(dir.path());
     std::cout << "test_agent_env_check: all passed\n";
-#else
-    std::cout << "test_agent_env_check: skipped on Windows\n";
-#endif
     return 0;
 }

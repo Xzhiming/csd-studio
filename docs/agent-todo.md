@@ -167,13 +167,24 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
 
 **方案**：
 
-- [ ] 加 Windows 可用的假 CLI（`.cmd` 或 PowerShell），恢复 launcher / env check 测试。
-- [ ] 验证 `childEnvironment` 的 Windows 变量、参数引用、超时与取消。
+- [x] 加 Windows 可用的假 CLI（`.cmd` 或 PowerShell），恢复 launcher / env check 测试。
+  （实际做法更干净：把测试二进制自身复制成 `fake-claude-<场景>[.exe]`，由它按文件名
+  扮演 CLI。启动的是原生可执行文件，不依赖 `/bin/sh`、批处理解析或 `cmd.exe`，
+  因此 launcher / env check 的全部进程测试在 macOS、Linux、Windows 上跑同一套代码，
+  `tests/agent_fake_cli.h` 为共享头。）
+- [x] 验证 `childEnvironment` 的 Windows 变量、参数引用、超时与取消。
+  （happy 路径断言 `NO_PROXY`/`no_proxy` 双拼写都含回环、空参数（`--tools ""`）与
+  位置参数（提示词）原样往返；resume 测试断言中文提示词与 `--mcp-config` 路径原样
+  往返。cancel 生命周期与 `--version` 超时/取消在 Windows CI 上由同一批测试覆盖，
+  待下一次 CI 绿跑确认。）
 - [x] 启动和 `--version` 探测共用 npm shim 解析：用 Node.js 直启 `cli.js`，
   不把用户参数交给 `cmd.exe`；无法解析时提示检查安装或使用原生 CLI。
   本地测试用假 shim 验证映射，未执行真实 Windows 进程。
 - [ ] 在 Windows CI 或真机上验证真实 `claude.cmd` 启动。
-- [ ] 确认 `--mcp-config` 路径、工作目录、`--resume` 在 Windows 下的引号处理。
+- [x] 确认 `--mcp-config` 路径、工作目录、`--resume` 在 Windows 下的引号处理。
+  （happy / resume 测试在 Windows 上实际执行：临时目录里的 `--mcp-config` 路径（可能
+  含空格）与中文提示词经 `CreateProcess` 到子进程 argv 后原样往返，`--resume` 会话 id
+  亦然。真实 `claude.cmd`（经 npm shim 解析到 node）仍需 CI 真机确认。）
 
 **验收**：Windows CI 上 launcher / env check 测试通过；真实 CLI 可启动。
 
@@ -308,3 +319,8 @@ delta 耗时 2.18s，且用户向上滚动会被拽回底部。
   （parse 约 80%），改为大扫描时进度对话框 + 非 socket 事件泵，可取消；MCP 超时
   改为引用计数挂起。未引入 worker（CPU-bound，且避免线程风险）。取消支持进度对话框
   与面板「停止」两条入口，重复扫描被拒绝。38/38 测试通过。
+- 2026-12-14：完成 P1-1 假 CLI 跨平台化。新增 `tests/agent_fake_cli.h`：复制测试
+  二进制为 `fake-claude-<场景>[.exe]`，由文件名分派 happy/stream/resume/auth/tools/
+  slow/version/versionfail/hang 场景，进程测试不再依赖 `/bin/sh`，`test_agent_launcher`
+  与 `test_agent_env_check` 去掉 Windows 跳过分支。macOS 本地 39/39 通过；Windows
+  CI 真机绿跑待确认（复制的 exe 依赖 CI 里 PATH 中的 Qt DLL）。

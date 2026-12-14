@@ -11,28 +11,12 @@
 #include <iostream>
 #include <string>
 
+#include "agent_fake_cli.h"
 #include "app/agent/AgentLauncher.h"
 
 using namespace csdstudio::app::agent;
 
-#ifndef Q_OS_WIN
 namespace {
-
-QString shellQuote(const QString& value) {
-    QString quoted = value;
-    quoted.replace(QStringLiteral("'"), QStringLiteral("'\\''"));
-    return QStringLiteral("'") + quoted + QStringLiteral("'");
-}
-
-bool writeExecutable(const QString& path, const QByteArray& body) {
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
-    file.write("#!/bin/sh\n");
-    file.write(body);
-    file.close();
-    return file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                               QFileDevice::ExeOwner);
-}
 
 QStringList readDump(const QString& path) {
     QFile file(path);
@@ -128,27 +112,10 @@ RunResult runLauncher(const QString& configPath) {
 }
 
 void testHappyPath(const QString& dir) {
-    const QString dumpPath = dir + QStringLiteral("/args.txt");
-    const QString envPath = dir + QStringLiteral("/env.txt");
-    const QString exePath = dir + QStringLiteral("/fake-claude");
-    const QByteArray body =
-        "{ for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done; } > " +
-        shellQuote(dumpPath).toUtf8() +
-        "\n"
-        "{ printf '%s\\n' \"$NO_PROXY\"; printf '%s\\n' \"$no_proxy\"; } > " +
-        shellQuote(envPath).toUtf8() +
-        "\n"
-        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_1\","
-        "\"mcp_servers\":[{\"name\":\"csdstudio\",\"status\":\"connected\"}]}'\n"
-        "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
-        "{\"type\":\"text\",\"text\":\"已读取工程\"}]}}'\n"
-        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
-        "\"result\":\"完成\",\"duration_ms\":12,"
-        "\"usage\":{\"input_tokens\":100,\"output_tokens\":20,"
-        "\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3},"
-        "\"total_cost_usd\":0.0123}'\n"
-        "exit 0\n";
-    assert(writeExecutable(exePath, body));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("happy"));
+    assert(!exePath.isEmpty());
+    const QString dumpPath = agent_fake_cli::argsDumpPath(exePath);
+    const QString envPath = agent_fake_cli::envDumpPath(exePath);
 
     const QString configPath = dir + QStringLiteral("/mcp.json");
     writeConfig(configPath);
@@ -184,6 +151,10 @@ void testHappyPath(const QString& dir) {
     const int toolsIndex = args.indexOf(QStringLiteral("--tools"));
     assert(toolsIndex >= 0 && toolsIndex + 1 < args.size());
     assert(args.at(toolsIndex + 1).isEmpty());
+
+    // The positional prompt is the last argument and must survive the process
+    // boundary byte-for-byte (including on Windows, where CreateProcess quotes).
+    assert(args.last() == QStringLiteral("读取当前工程"));
 
     for (const QString& arg : args) {
         assert(!arg.contains(QStringLiteral("SECRET_TOKEN")));
@@ -280,29 +251,8 @@ void testArgumentsForModel() {
 // With --include-partial-messages the CLI emits text deltas before the
 // aggregated assistant message; the launcher must surface both, in order.
 void testStreamingText(const QString& dir) {
-    const QString exePath = dir + QStringLiteral("/fake-claude-stream");
-    assert(writeExecutable(
-        exePath,
-        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_stream\"}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\","
-        "\"message\":{\"id\":\"msg_1\"}}}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\","
-        "\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
-        "\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考中\"}}}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_stop\","
-        "\"index\":0}}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\","
-        "\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
-        "\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"你\"}}}'\n"
-        "printf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
-        "\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"好\"}}}'\n"
-        "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
-        "{\"type\":\"text\",\"text\":\"你好\"}]}}'\n"
-        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
-        "\"result\":\"你好\",\"duration_ms\":9}'\n"
-        "exit 0\n"));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("stream"));
+    assert(!exePath.isEmpty());
 
     const QString configPath = dir + QStringLiteral("/mcp-stream.json");
     writeConfig(configPath);
@@ -358,19 +308,9 @@ void testStreamingText(const QString& dir) {
 // Two launches against one fake CLI: the second must pass --resume with the
 // first turn's session id, and the current turn's config path (never the old one).
 void testResumeLifecycle(const QString& dir) {
-    const QString dumpPath = dir + QStringLiteral("/args-resume.txt");
-    const QString exePath = dir + QStringLiteral("/fake-claude-resume");
-    const QByteArray body =
-        "{ for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done; } >> " +
-        shellQuote(dumpPath).toUtf8() +
-        "\n"
-        "printf '%s\\n' '---' >> " + shellQuote(dumpPath).toUtf8() + "\n"
-        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_resume_1\","
-        "\"mcp_servers\":[{\"name\":\"csdstudio\",\"status\":\"connected\"}]}'\n"
-        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
-        "\"result\":\"完成\",\"duration_ms\":5}'\n"
-        "exit 0\n";
-    assert(writeExecutable(exePath, body));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("resume"));
+    assert(!exePath.isEmpty());
+    const QString dumpPath = agent_fake_cli::argsDumpPath(exePath);
 
     const QString config1 = dir + QStringLiteral("/mcp-resume-1.json");
     const QString config2 = dir + QStringLiteral("/mcp-resume-2.json");
@@ -472,10 +412,8 @@ void testCliModelCatalog(const QString& dir) {
 }
 
 void testAuthFailure(const QString& dir) {
-    const QString exePath = dir + QStringLiteral("/fake-claude-auth");
-    assert(writeExecutable(exePath,
-                           "printf '%s\\n' 'Invalid API key · Please run /login' >&2\n"
-                           "exit 1\n"));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("auth"));
+    assert(!exePath.isEmpty());
 
     const QString configPath = dir + QStringLiteral("/mcp-auth.json");
     writeConfig(configPath);
@@ -491,20 +429,8 @@ void testAuthFailure(const QString& dir) {
 }
 
 void testToolCallLifecycle(const QString& dir) {
-    const QString exePath = dir + QStringLiteral("/fake-claude-tools");
-    assert(writeExecutable(
-        exePath,
-        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_tools\"}'\n"
-        "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":["
-        "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"mcp__csdstudio__get_project_info\","
-        "\"input\":{\"path\":\"SeaViewScene.csd\"}}]}}'\n"
-        "sleep 0.15\n"
-        "printf '%s\\n' '{\"type\":\"user\",\"message\":{\"content\":["
-        "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"is_error\":false,"
-        "\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}}'\n"
-        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,"
-        "\"result\":\"完成\",\"duration_ms\":20}'\n"
-        "exit 0\n"));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("tools"));
+    assert(!exePath.isEmpty());
 
     const QString configPath = dir + QStringLiteral("/mcp-tools.json");
     writeConfig(configPath);
@@ -554,12 +480,8 @@ void testToolCallLifecycle(const QString& dir) {
 }
 
 void testCancelLifecycle(const QString& dir) {
-    const QString exePath = dir + QStringLiteral("/fake-claude-slow");
-    assert(writeExecutable(
-        exePath,
-        "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake_slow\"}'\n"
-        // exec so SIGTERM from cancel() reaches sleep itself, leaving no orphan.
-        "exec sleep 30\n"));
+    const QString exePath = agent_fake_cli::install(dir, QStringLiteral("slow"));
+    assert(!exePath.isEmpty());
 
     const QString configPath = dir + QStringLiteral("/mcp-slow.json");
     writeConfig(configPath);
@@ -595,10 +517,13 @@ void testCancelLifecycle(const QString& dir) {
 }
 
 } // namespace
-#endif
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
+
+    // When this binary was copied to a `fake-claude-*` name it acts as the CLI.
+    const int fakeRc = agent_fake_cli::runIfFake();
+    if (fakeRc >= 0) return fakeRc;
 
     // Native executables pass through; unrecognized batch shims never invoke a shell.
     {
@@ -661,12 +586,6 @@ int main(int argc, char* argv[]) {
         assert(spec.arguments.last() == prompt);
     }
 
-#ifdef Q_OS_WIN
-    Q_UNUSED(app)
-    std::cout << "test_agent_launcher: launch spec checked; process tests skipped on "
-                 "Windows (fake CLI requires /bin/sh)\n";
-    return 0;
-#else
     QTemporaryDir dir;
     assert(dir.isValid());
 
@@ -682,5 +601,4 @@ int main(int argc, char* argv[]) {
 
     std::cout << "test_agent_launcher passed\n";
     return 0;
-#endif
 }
