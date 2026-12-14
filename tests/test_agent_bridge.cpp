@@ -5107,6 +5107,28 @@ int main(int argc, char** argv) {
         assert(host.document.session().animation().findKeyFrame(10, "Alpha", 20) == nullptr);
         assert(host.document.session().animation().findKeyFrame(10, "Alpha", 10) != nullptr);
 
+        // Moving onto an occupied frame is rejected without overwrite, then
+        // overwrites it and reports the deleted key.
+        QJsonObject overwriteMove;
+        overwriteMove.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+        overwriteMove.insert(QStringLiteral("property"), QStringLiteral("Alpha"));
+        overwriteMove.insert(QStringLiteral("frames"), QJsonArray{0});
+        overwriteMove.insert(QStringLiteral("delta"), 10);
+        overwriteMove.insert(QStringLiteral("expectedRevision"), revision());
+
+        QJsonObject noOverwrite = overwriteMove;
+        noOverwrite.insert(QStringLiteral("overwrite"), false);
+        assert(codeOf(callMove(noOverwrite)) == QStringLiteral("INVALID_ARGS"));
+
+        const QJsonObject overwritten = callMove(overwriteMove);
+        assert(overwritten.value(QStringLiteral("ok")).toBool());
+        assert(overwritten.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("overwrittenCount"))
+                   .toInt() == 1);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 0) == nullptr);
+        assert(host.document.session().animation().findKeyFrame(10, "Alpha", 10) != nullptr);
+
         QJsonObject missingFrame = move;
         missingFrame.insert(QStringLiteral("frames"), QJsonArray{999});
         missingFrame.insert(QStringLiteral("expectedRevision"), revision());

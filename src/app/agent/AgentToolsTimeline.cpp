@@ -685,6 +685,7 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             std::vector<core::AnimKeyRef> refs;
             QJsonArray changes;
+            QJsonArray overwrittenChanges;
             for (const int frame : movingFrames) {
                 const core::AnimKeyFrame* existing =
                     session.animation().findKeyFrame(actionTag, property, frame);
@@ -702,6 +703,32 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
                             .arg(frame)
                             .arg(toFrame));
                 }
+                // A key already at the destination is deleted unless that key is
+                // itself moving away later in this same batch.
+                const bool destMoves =
+                    std::find(movingFrames.begin(), movingFrames.end(), toFrame) !=
+                    movingFrames.end();
+                if (const core::AnimKeyFrame* occupied =
+                        session.animation().findKeyFrame(actionTag, property, toFrame)) {
+                    if (!destMoves) {
+                        if (!overwrite) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("目标帧已有关键帧：%1[%2]，且 overwrite=false。")
+                                    .arg(propertyName)
+                                    .arg(toFrame));
+                        }
+                        QJsonObject removed;
+                        removed.insert(QStringLiteral("property"),
+                                       QStringLiteral("%1[%2]")
+                                           .arg(propertyName)
+                                           .arg(toFrame));
+                        removed.insert(QStringLiteral("before"),
+                                       keyValueJson(*occupied, property));
+                        removed.insert(QStringLiteral("after"), QJsonValue());
+                        overwrittenChanges.append(removed);
+                    }
+                }
                 refs.push_back(core::AnimKeyRef{actionTag, property, frame});
 
                 QJsonObject change;
@@ -713,6 +740,10 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
                 change.insert(QStringLiteral("before"), keyValueJson(*existing, property));
                 change.insert(QStringLiteral("after"), keyValueJson(*existing, property));
                 changes.append(change);
+            }
+            // Deletions caused by overwrite are part of this turn's document change.
+            for (const QJsonValue& removed : overwrittenChanges) {
+                changes.append(removed);
             }
 
             session.setEditContext("agent", context.turnId.toStdString());
@@ -744,6 +775,8 @@ void registerTimelineTools(ToolRegistry& registry, AgentBridge& bridge) {
                                static_cast<qint64>(actionTag));
             result.data.insert(QStringLiteral("movedCount"),
                                static_cast<int>(refs.size()));
+            result.data.insert(QStringLiteral("overwrittenCount"),
+                               static_cast<int>(overwrittenChanges.size()));
             result.data.insert(QStringLiteral("delta"), delta);
             result.data.insert(QStringLiteral("changed"), true);
             result.data.insert(QStringLiteral("revision"),
