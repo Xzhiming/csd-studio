@@ -46,7 +46,12 @@ Offset<WidgetOptions> NodeOptionsReader::createBaseWidgetOptions(const tinyxml2:
     bool flipX = false;
     bool flipY = false;
     bool ignoreSize = false;
-    bool touchEnabled = false;
+    const char* ctypeAttr = objectData->Attribute("ctype");
+    const std::string ctype = ctypeAttr ? ctypeAttr : "";
+    // These controls omit TouchEnable while interactive, so a missing attribute is on.
+    // ImageView is the opposite: missing means off, TouchEnable="True" means on.
+    bool touchEnabled = ctype == "TextObjectData" || ctype == "TextAtlasObjectData" ||
+                        ctype == "TextBMFontObjectData" || ctype == "LoadingBarObjectData";
     std::string frameEvent;
     std::string customProperty;
     std::string callbackType;

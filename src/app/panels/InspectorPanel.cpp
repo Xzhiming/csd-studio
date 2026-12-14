@@ -37,11 +37,14 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStyleOption>
+#include <QWheelEvent>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -67,6 +70,21 @@ QDoubleSpinBox* makeFloatSpin(double minVal, double maxVal, double step, int dec
     sb->setKeyboardTracking(false);
     sb->setMinimumWidth(48);
     return sb;
+}
+
+QString formatSizeNumber(double value) {
+    QString text = QString::number(value, 'f', 2);
+    if (text.contains(QLatin1Char('.'))) {
+        while (text.endsWith(QLatin1Char('0'))) text.chop(1);
+        if (text.endsWith(QLatin1Char('.'))) text.chop(1);
+    }
+    return text;
+}
+
+// Scales a selected image so it fits inside a `side` × `side` box.
+QPixmap resourceThumbnail(const QImage& image, int side) {
+    return QPixmap::fromImage(image).scaled(
+        side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
 QSpinBox* makeIntSpin(int minVal, int maxVal, int val, QWidget* parent) {
@@ -561,6 +579,14 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
         syncDouble(QStringLiteral("spin_pos_y"), posY);
         syncDouble(QStringLiteral("spin_size_w"), sizeW);
         syncDouble(QStringLiteral("spin_size_h"), sizeH);
+        auto syncSizeLabel = [&](const QString& objName, double val) {
+            if (auto* label = formContainer_->findChild<QLabel*>(objName)) {
+                const QString text = formatSizeNumber(val);
+                if (label->text() != text) label->setText(text);
+            }
+        };
+        syncSizeLabel(QStringLiteral("label_size_w"), node->size.x);
+        syncSizeLabel(QStringLiteral("label_size_h"), node->size.y);
         syncDouble(QStringLiteral("spin_margin_l"), node->leftMargin);
         syncDouble(QStringLiteral("spin_margin_r"), node->rightMargin);
         syncDouble(QStringLiteral("spin_margin_t"), node->topMargin);
@@ -569,6 +595,8 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
         // inspector fields in sync instead of showing the pre-drag angle.
         syncDouble(QStringLiteral("spin_skew_x"), node->rotationSkew.x);
         syncDouble(QStringLiteral("spin_skew_y"), node->rotationSkew.y);
+        syncDouble(QStringLiteral("spin_scale_x"), node->scale.x);
+        syncDouble(QStringLiteral("spin_scale_y"), node->scale.y);
         return;
     }
 
@@ -591,17 +619,27 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     mainLayout->setContentsMargins(6, 6, 6, 12);
     mainLayout->setSpacing(8);
 
-    // Header badge bar (Cocos Studio style)
+    // Header: type, then the editable name. Cocos Studio puts 名称 above 位置与尺寸.
+    auto* nameEdit = new QLineEdit(QString::fromStdString(node.name), container);
+    nameEdit->setPlaceholderText(QStringLiteral("名称"));
+    connect(nameEdit, &QLineEdit::editingFinished, this, [this, path, nameEdit]() {
+        if (!doc_) return;
+        if (doc_->session().setNodeAttr(path, "Name", nameEdit->text().toStdString(), "Rename Node")) {
+            emit propertyEdited();
+        }
+    });
+
     auto* headerFrame = new QFrame(container);
     headerFrame->setStyleSheet(QStringLiteral("background: #2f323b; border: 1px solid #414552; border-radius: 4px;"));
     auto* headerLayout = new QHBoxLayout(headerFrame);
     headerLayout->setContentsMargins(8, 6, 8, 6);
     auto* typeTag = new QLabel(QString::fromStdString(node.shortTypeName()), headerFrame);
     typeTag->setStyleSheet(QStringLiteral("background: #3d6cb9; color: #fff; font-weight: bold; padding: 2px 6px; border-radius: 3px; border: none;"));
-    auto* titleLbl = new QLabel(QString::fromStdString(node.name.empty() ? "<Unnamed>" : node.name), headerFrame);
-    titleLbl->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; border: none;"));
+    auto* nameCaption = new QLabel(QStringLiteral("名称"), headerFrame);
+    nameCaption->setStyleSheet(QStringLiteral("border: none; color: #b7bcc6;"));
     headerLayout->addWidget(typeTag);
-    headerLayout->addWidget(titleLbl, 1);
+    headerLayout->addWidget(nameCaption);
+    headerLayout->addWidget(nameEdit, 1);
     const size_t selectedCount = doc_ ? doc_->selectionPaths().size() : 1;
     if (selectedCount > 1) {
         auto* multiTag = new QLabel(QStringLiteral("已选中 %1 个节点").arg(selectedCount), headerFrame);
@@ -755,43 +793,26 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
             applyBatchAlpha(v);
         });
-        auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, alphaRow);
-        connect(zSpin, &QSpinBox::valueChanged, this, [this, selection](int v) {
-            if (doc_ && doc_->session().setNodesAttr(
-                           selection, "ZOrder", std::to_string(v), "Change ZOrder", "batch-z")) {
-                emit propertyEdited();
-            }
-        });
         alphaLayout->addWidget(alphaSlider, 1);
         alphaLayout->addWidget(alphaSpin);
-        alphaLayout->addWidget(new QLabel(QStringLiteral("层级Z"), alphaRow));
-        alphaLayout->addWidget(zSpin);
         batchLayout->addWidget(alphaRow);
 
         auto* flagsRow = new QWidget(batchBox);
         auto* flagsLayout = new QHBoxLayout(flagsRow);
         flagsLayout->setContentsMargins(0, 0, 0, 0);
         flagsLayout->setSpacing(10);
-        auto makeBatchCheck = [&](const QString& text, bool checked, const char* attr,
-                                  const std::string& mergeKey) {
-            auto* check = new QCheckBox(text, flagsRow);
-            check->setChecked(checked);
-            connect(check, &QCheckBox::toggled, this,
-                    [this, selection, attr, mergeKey](bool value) {
-                        if (doc_ && doc_->session().setNodesAttr(
-                                       selection, attr,
-                                       csdstudio::core::CsdEditorSession::formatBool(value),
-                                       "Toggle " + std::string(attr), mergeKey)) {
-                            emit propertyEdited();
-                        }
-                    });
-            flagsLayout->addWidget(check);
-        };
-        makeBatchCheck(QStringLiteral("可见"), node.visibleForFrame, "VisibleForFrame", "batch-vis");
-        makeBatchCheck(QStringLiteral("级联颜色"), node.cascadeColor, "CascadeColorEnabled",
-                       "batch-cascade-color");
-        makeBatchCheck(QStringLiteral("级联透明度"), node.cascadeOpacity, "CascadeOpacityEnabled",
-                       "batch-cascade-opacity");
+        auto* visCheck = new QCheckBox(QStringLiteral("可见"), flagsRow);
+        visCheck->setObjectName(QStringLiteral("chk_batch_visible"));
+        visCheck->setChecked(node.visibleForFrame);
+        connect(visCheck, &QCheckBox::toggled, this, [this, selection](bool value) {
+            if (doc_ && doc_->session().setNodesAttr(
+                           selection, "VisibleForFrame",
+                           csdstudio::core::CsdEditorSession::formatBool(value),
+                           "Toggle Visible", "batch-vis")) {
+                emit propertyEdited();
+            }
+        });
+        flagsLayout->addWidget(visCheck);
         flagsLayout->addStretch(1);
         batchLayout->addWidget(flagsRow);
 
@@ -803,18 +824,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         return;
     }
 
-    // ==================== 1. 常规 (General) ====================
+    // 常规 is filled as fields are built, then inserted under 位置与尺寸.
+    // Cocos Studio order: 可见性, 交互性, 逻辑标签, 缩放, 旋转, 倾斜, 不透明度, 颜色, 翻转.
     QFormLayout* genForm = nullptr;
-    auto* genBox = makeSectionBox(QStringLiteral("常规 (General)"), genForm, container);
-
-    auto* nameEdit = new QLineEdit(QString::fromStdString(node.name), genBox);
-    connect(nameEdit, &QLineEdit::editingFinished, this, [this, path, nameEdit]() {
-        if (!doc_) return;
-        if (doc_->session().setNodeAttr(path, "Name", nameEdit->text().toStdString(), "Rename Node")) {
-            emit propertyEdited();
-        }
-    });
-    genForm->addRow(QStringLiteral("名称 (Name)"), nameEdit);
+    auto* genBox = makeSectionBox(QStringLiteral("常规"), genForm, container);
+    QWidget* flipRow = nullptr;
+    ColorEditWidget* sharedColorEdit = nullptr;
 
     auto* tagRow = new QWidget(genBox);
     auto* tagLayout = new QHBoxLayout(tagRow);
@@ -826,88 +841,43 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             emit propertyEdited();
         }
     });
-    auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, tagRow);
-    connect(zSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
-        if (doc_ && doc_->session().setNodeAttr(path, "ZOrder", std::to_string(v), "Change ZOrder", "spin-z")) {
-            emit propertyEdited();
-        }
-    });
     tagLayout->addWidget(tagSpin, 1);
-    tagLayout->addWidget(new QLabel(QStringLiteral("层级Z:"), tagRow));
-    tagLayout->addWidget(zSpin, 1);
-    genForm->addRow(QStringLiteral("逻辑标签 (Tag)"), tagRow);
 
-    auto* actionTagSpin = makeIntSpin(-2147483647, 2147483647,
-                                      static_cast<int>(std::clamp<long>(
-                                          node.actionTag, -2147483647L, 2147483647L)),
-                                      genBox);
-    actionTagSpin->setToolTip(
-        QStringLiteral("动画/动作索引 ActionTag（与 Tag 一起用于 getActionByTag）"));
-    connect(actionTagSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
-        if (doc_ && doc_->session().setNodeAttr(path, "ActionTag", std::to_string(v),
-                                                "Change ActionTag", "spin-action-tag")) {
-            emit propertyEdited();
-        }
-    });
-    genForm->addRow(QStringLiteral("动作标签 (ActionTag)"), actionTagSpin);
+    const bool showTouch = !node.isSceneRoot && ct != "SingleNodeObjectData" &&
+                           ct != "SpriteObjectData" && ct != "ParticleObjectData";
+    const bool showFlip = ct == "SpriteObjectData" || ct == "ImageViewObjectData" ||
+                          ct == "ButtonObjectData";
+    const bool showOpacity = !node.isSceneRoot && ct != "ParticleObjectData";
+    // Text color lives in 特性 → 字体风格, matching the original panels.
+    const bool showGeneralColor = showOpacity && ct != "TextObjectData" && ct != "TextFieldObjectData";
 
     if (!node.isSceneRoot) {
-        auto* flagsRow = new QWidget(genBox);
-        auto* flagsLayout = new QHBoxLayout(flagsRow);
-        flagsLayout->setContentsMargins(0, 0, 0, 0);
-        auto* chkVis = new QCheckBox(QStringLiteral("可见"), flagsRow);
+        auto* chkVis = new QCheckBox(QStringLiteral("显示"), genBox);
+        chkVis->setObjectName(QStringLiteral("chk_visible"));
         chkVis->setChecked(node.visibleForFrame);
         connect(chkVis, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(path, "VisibleForFrame",
-                                                    csdstudio::core::CsdEditorSession::formatBool(checked),
-                                                    "Toggle Visible")) {
+            if (doc_ && doc_->session().setNodeAttr(
+                    path, "VisibleForFrame",
+                    csdstudio::core::CsdEditorSession::formatBool(checked),
+                    "Toggle Visible")) {
                 emit propertyEdited();
             }
         });
-        auto* chkTouch = new QCheckBox(QStringLiteral("交互触摸 (Touch)"), flagsRow);
-        chkTouch->setChecked(node.touchEnabled);
-        connect(chkTouch, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(path, "TouchEnable",
-                                                    csdstudio::core::CsdEditorSession::formatBool(checked),
-                                                    "Toggle TouchEnable")) {
-                emit propertyEdited();
-            }
-        });
-        flagsLayout->addWidget(chkVis);
-        flagsLayout->addWidget(chkTouch);
-        flagsLayout->addStretch(1);
-        genForm->addRow(QStringLiteral("状态"), flagsRow);
+        genForm->addRow(QStringLiteral("可见性"), chkVis);
 
-        auto* cascadeRow = new QWidget(genBox);
-        auto* cascadeLayout = new QHBoxLayout(cascadeRow);
-        cascadeLayout->setContentsMargins(0, 0, 0, 0);
-        auto* chkCascadeColor = new QCheckBox(QStringLiteral("级联颜色"), cascadeRow);
-        chkCascadeColor->setChecked(node.cascadeColor);
-        chkCascadeColor->setToolTip(QStringLiteral("CascadeColorEnabled"));
-        connect(chkCascadeColor, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(
-                           path, "CascadeColorEnabled",
-                           csdstudio::core::CsdEditorSession::formatBool(checked),
-                           "Toggle CascadeColorEnabled")) {
-                emit propertyEdited();
-            }
-        });
-        auto* chkCascadeOpacity = new QCheckBox(QStringLiteral("级联透明度"), cascadeRow);
-        chkCascadeOpacity->setChecked(node.cascadeOpacity);
-        chkCascadeOpacity->setToolTip(QStringLiteral("CascadeOpacityEnabled"));
-        connect(chkCascadeOpacity, &QCheckBox::toggled, this, [this, path](bool checked) {
-            if (doc_ && doc_->session().setNodeAttr(
-                           path, "CascadeOpacityEnabled",
-                           csdstudio::core::CsdEditorSession::formatBool(checked),
-                           "Toggle CascadeOpacityEnabled")) {
-                emit propertyEdited();
-            }
-        });
-        cascadeLayout->addWidget(chkCascadeColor);
-        cascadeLayout->addWidget(chkCascadeOpacity);
-        cascadeLayout->addStretch(1);
-        genForm->addRow(QStringLiteral("级联"), cascadeRow);
+        if (showTouch) {
+            auto* chkTouch = new QCheckBox(QStringLiteral("可交互"), genBox);
+            chkTouch->setChecked(node.touchEnabled);
+            connect(chkTouch, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && doc_->session().setNodeTouchEnabled(path, checked)) {
+                    emit propertyEdited();
+                }
+            });
+            genForm->addRow(QStringLiteral("交互性"), chkTouch);
+        }
     }
+
+    genForm->addRow(QStringLiteral("逻辑标签"), tagRow);
 
     auto* userDataEdit = new QLineEdit(QString::fromStdString(node.userData), genBox);
     userDataEdit->setPlaceholderText(QStringLiteral("自定义数据 UserData"));
@@ -918,37 +888,32 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                    : doc_->session().setNodeAttr(path, "UserData", val);
         if (changed) emit propertyEdited();
     });
-    genForm->addRow(QStringLiteral("用户数据"), userDataEdit);
-
-    auto* customClassEdit = new QLineEdit(QString::fromStdString(node.customClassName), genBox);
-    customClassEdit->setPlaceholderText(QStringLiteral("自定义控件类名 CustomClassName（可留空）"));
-    connect(customClassEdit, &QLineEdit::editingFinished, this,
-            [this, path, customClassEdit]() {
-                if (!doc_) return;
-                const std::string value = customClassEdit->text().trimmed().toStdString();
-                const bool changed = value.empty()
-                                         ? doc_->session().removeNodeAttr(path, "CustomClassName",
-                                                                          "Clear CustomClassName")
-                                         : doc_->session().setNodeAttr(path, "CustomClassName", value,
-                                                                       "Set CustomClassName");
-                if (changed) emit propertyEdited();
-            });
-    genForm->addRow(QStringLiteral("自定义类 (CustomClass)"), customClassEdit);
-    mainLayout->addWidget(genBox);
-
-    // ==================== 2. 位置与尺寸 (Transform & Layout) ====================
+    // ==================== 位置与尺寸 ====================
     QFormLayout* xfForm = nullptr;
-    auto* xfBox = makeSectionBox(QStringLiteral("位置与尺寸 (Transform)"), xfForm, container);
+    auto* xfBox = makeSectionBox(QStringLiteral("位置与尺寸"), xfForm, container);
+    QWidget* posRow = nullptr;
+    QWidget* szWrapper = nullptr;
 
     // Built-in helper for rebuilding the Transform form after a unit toggle.
     auto rebuildTransformForm = [this]() { scheduleInspectorRebuild(); };
+    // 坐标和尺寸共用同一套列宽，只读的 W/H 才能和上面的 X/Y 左右对齐。
+    constexpr int kUnitWidth = 46;
+    const int kAxisWidth = static_cast<int>(std::ceil(
+                               QFontMetricsF(xfBox->font()).horizontalAdvance(QStringLiteral("W")))) +
+                           2;
+    auto makeAxisLabel = [kAxisWidth](const QString& text, QWidget* parent) {
+        auto* label = new QLabel(text, parent);
+        label->setFixedWidth(kAxisWidth);
+        label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        return label;
+    };
     // Unit selector (px / %) for a Transform row; keeps the panel mode in sync.
     auto makeUnitCombo = [](int mode, QWidget* parent) {
         auto* combo = new QComboBox(parent);
         combo->addItem(QStringLiteral("px"));
         combo->addItem(QStringLiteral("%"));
         combo->setCurrentIndex(mode == 0 ? 0 : 1);
-        combo->setFixedWidth(46);
+        combo->setFixedWidth(kUnitWidth);
         combo->setToolTip(QStringLiteral("像素 / 相对父容器的百分比"));
         return combo;
     };
@@ -967,7 +932,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         }
 
-        auto* posRow = new QWidget(xfBox);
+        posRow = new QWidget(xfBox);
         auto* posLayout = new QHBoxLayout(posRow);
         posLayout->setContentsMargins(0, 0, 0, 0);
         posLayout->setSpacing(4);
@@ -1028,12 +993,11 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     rebuildTransformForm();
                 });
 
-        posLayout->addWidget(new QLabel(QStringLiteral("X"), posRow));
+        posLayout->addWidget(makeAxisLabel(QStringLiteral("X"), posRow));
         posLayout->addWidget(spPosX, 1);
-        posLayout->addWidget(new QLabel(QStringLiteral("Y"), posRow));
+        posLayout->addWidget(makeAxisLabel(QStringLiteral("Y"), posRow));
         posLayout->addWidget(spPosY, 1);
         posLayout->addWidget(unitPos);
-        xfForm->addRow(QStringLiteral("坐标 (Position)"), posRow);
     }
 
     // Size W / H
@@ -1092,7 +1056,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         }
 
-        auto* szWrapper = new QWidget(xfBox);
+        szWrapper = new QWidget(xfBox);
         auto* szVLayout = new QVBoxLayout(szWrapper);
         szVLayout->setContentsMargins(0, 0, 0, 0);
         szVLayout->setSpacing(4);
@@ -1101,78 +1065,109 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* szLayout = new QHBoxLayout(szRow);
         szLayout->setContentsMargins(0, 0, 0, 0);
         szLayout->setSpacing(4);
-        auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeWValue, szRow);
-        spW->setObjectName(QStringLiteral("spin_size_w"));
-        auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeHValue, szRow);
-        spH->setObjectName(QStringLiteral("spin_size_h"));
-        if (sizePercent) {
-            spW->setDecimals(2);
-            spH->setDecimals(2);
-            spW->setSuffix(QStringLiteral(" %"));
-            spH->setSuffix(QStringLiteral(" %"));
-        }
-
-        auto applySz = [this, path, spW, spH, sizePercent]() {
-            if (!doc_) return;
-            double w = spW->value();
-            double h = spH->value();
-            if (sizePercent) {
-                if (const auto* parent = doc_->session().parentOf(path)) {
-                    w = w / 100.0 * parent->size.x;
-                    h = h / 100.0 * parent->size.y;
-                } else {
-                    return;
-                }
-                bool ok = doc_->session().setNodeSize(path,
-                                                      static_cast<float>(w),
-                                                      static_cast<float>(h),
-                                                      "insp-size-percent");
-                if (ok) {
-                    doc_->session().setNodeAttr(path, "PercentWidthEnabled", "True",
-                                                "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentHeightEnabled", "True",
-                                                "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentWidthEnable", "True",
-                                                "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentHeightEnable", "True",
-                                                "", "insp-size-percent");
-                    emit propertyEdited();
-                }
-            } else {
-                if (doc_->session().setNodeSize(path,
-                                                static_cast<float>(w),
-                                                static_cast<float>(h),
-                                                "insp-size")) {
-                    emit propertyEdited();
-                }
-            }
-        };
-        connect(spW, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
-        connect(spH, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
-
-        auto* unitSz = makeUnitCombo(isReadOnlySize ? 0 : sizeUnitMode_, szRow);
-        connect(unitSz, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                [this, rebuildTransformForm](int idx) {
-                    sizeUnitMode_ = idx == 0 ? 0 : 1;
-                    rebuildTransformForm();
-                });
 
         if (isReadOnlySize) {
-            spW->setEnabled(false);
-            spH->setEnabled(false);
-            unitSz->setEnabled(false);
             const QString tip = isSprite
                                     ? QStringLiteral("Sprite 尺寸自动与当前贴图原始尺寸保持一致")
                                     : QStringLiteral("该控件尺寸由字体与文本内容自动计算");
-            spW->setToolTip(tip);
-            spH->setToolTip(tip);
-        }
+            const QString gray = QStringLiteral("color: #8b919d; background: transparent; border: none;");
+            int spinTextInset = 0;
+            {
+                QDoubleSpinBox probe(szRow);
+                probe.ensurePolished();
+                QStyleOptionSpinBox opt;
+                opt.initFrom(&probe);
+                const QRect edit = probe.style()->subControlRect(
+                    QStyle::CC_SpinBox, &opt, QStyle::SC_SpinBoxEditField, &probe);
+                spinTextInset = std::max(0, edit.x());
+                if (auto* line = probe.findChild<QLineEdit*>()) {
+                    QStyleOptionFrame frame;
+                    frame.initFrom(line);
+                    const QRect contents =
+                        line->style()->subElementRect(QStyle::SE_LineEditContents, &frame, line);
+                    spinTextInset += std::max(0, contents.x());
+                }
+            }
+            auto addGrayNumber = [&](const QString& caption, const QString& objectName, double value) {
+                auto* cap = makeAxisLabel(caption, szRow);
+                cap->setStyleSheet(gray);
+                auto* number = new QLabel(formatSizeNumber(value), szRow);
+                number->setObjectName(objectName);
+                number->setStyleSheet(gray);
+                number->setIndent(spinTextInset);
+                number->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+                number->setToolTip(tip);
+                szLayout->addWidget(cap);
+                szLayout->addWidget(number, 1);
+            };
+            addGrayNumber(QStringLiteral("W"), QStringLiteral("label_size_w"), sizeWValue);
+            addGrayNumber(QStringLiteral("H"), QStringLiteral("label_size_h"), sizeHValue);
+            auto* unitGap = new QWidget(szRow);
+            unitGap->setFixedWidth(kUnitWidth);
+            szLayout->addWidget(unitGap);
+        } else {
+            auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeWValue, szRow);
+            spW->setObjectName(QStringLiteral("spin_size_w"));
+            auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeHValue, szRow);
+            spH->setObjectName(QStringLiteral("spin_size_h"));
+            if (sizePercent) {
+                spW->setDecimals(2);
+                spH->setDecimals(2);
+                spW->setSuffix(QStringLiteral(" %"));
+                spH->setSuffix(QStringLiteral(" %"));
+            }
 
-        szLayout->addWidget(new QLabel(QStringLiteral("W"), szRow));
-        szLayout->addWidget(spW, 1);
-        szLayout->addWidget(new QLabel(QStringLiteral("H"), szRow));
-        szLayout->addWidget(spH, 1);
-        szLayout->addWidget(unitSz);
+            auto applySz = [this, path, spW, spH, sizePercent]() {
+                if (!doc_) return;
+                double w = spW->value();
+                double h = spH->value();
+                if (sizePercent) {
+                    if (const auto* parent = doc_->session().parentOf(path)) {
+                        w = w / 100.0 * parent->size.x;
+                        h = h / 100.0 * parent->size.y;
+                    } else {
+                        return;
+                    }
+                    bool ok = doc_->session().setNodeSize(path,
+                                                          static_cast<float>(w),
+                                                          static_cast<float>(h),
+                                                          "insp-size-percent");
+                    if (ok) {
+                        doc_->session().setNodeAttr(path, "PercentWidthEnabled", "True",
+                                                    "", "insp-size-percent");
+                        doc_->session().setNodeAttr(path, "PercentHeightEnabled", "True",
+                                                    "", "insp-size-percent");
+                        doc_->session().setNodeAttr(path, "PercentWidthEnable", "True",
+                                                    "", "insp-size-percent");
+                        doc_->session().setNodeAttr(path, "PercentHeightEnable", "True",
+                                                    "", "insp-size-percent");
+                        emit propertyEdited();
+                    }
+                } else {
+                    if (doc_->session().setNodeSize(path,
+                                                    static_cast<float>(w),
+                                                    static_cast<float>(h),
+                                                    "insp-size")) {
+                        emit propertyEdited();
+                    }
+                }
+            };
+            connect(spW, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
+            connect(spH, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
+
+            auto* unitSz = makeUnitCombo(sizeUnitMode_, szRow);
+            connect(unitSz, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this, rebuildTransformForm](int idx) {
+                        sizeUnitMode_ = idx == 0 ? 0 : 1;
+                        rebuildTransformForm();
+                    });
+
+            szLayout->addWidget(makeAxisLabel(QStringLiteral("W"), szRow));
+            szLayout->addWidget(spW, 1);
+            szLayout->addWidget(makeAxisLabel(QStringLiteral("H"), szRow));
+            szLayout->addWidget(spH, 1);
+            szLayout->addWidget(unitSz);
+        }
         szVLayout->addWidget(szRow);
 
         if (isTextureReset || isTextLikeReset) {
@@ -1240,8 +1235,6 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             resetLayout->addStretch(1);
             szVLayout->addWidget(resetRow);
         }
-
-        xfForm->addRow(QStringLiteral("尺寸 (Size)"), szWrapper);
     }
 
     if (!node.isSceneRoot) {
@@ -1275,7 +1268,6 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         ancLayout->addWidget(new QLabel(QStringLiteral("Y"), ancRow));
         ancLayout->addWidget(spAy, 1);
         ancLayout->addWidget(btnCenterAnc);
-        xfForm->addRow(QStringLiteral("锚点 (Anchor)"), ancRow);
 
         // 锚点九宫格预设：三行三列对应「上中下 × 左中右」。
         // CSD 坐标系 Y 轴向上，因此 y=1 为节点顶部（视觉上方），y=0 为底部。
@@ -1332,8 +1324,10 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         }
         ancGridLayout->addLayout(ancGrid);
-        // 九宫各角（点到固定坐标位置）也允许输入任意值：仅作预设，不限制 X/Y 两根 Spin。
         xfForm->addRow(QStringLiteral("锚点预设"), ancGridRow);
+        xfForm->addRow(QStringLiteral("锚点"), ancRow);
+        if (posRow) xfForm->addRow(QStringLiteral("坐标"), posRow);
+        if (szWrapper) xfForm->addRow(QStringLiteral("尺寸"), szWrapper);
 
         // Scale X / Y
         auto* scRow = new QWidget(xfBox);
@@ -1384,7 +1378,6 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         scLayout->addWidget(btnScaleLink);
         scLayout->addWidget(new QLabel(QStringLiteral("Y"), scRow));
         scLayout->addWidget(spSy, 1);
-        xfForm->addRow(QStringLiteral("缩放 (Scale)"), scRow);
 
         // Rotation (synchronized RotationSkewX == RotationSkewY to prevent native assertion!)
         auto* rotRow = new QWidget(xfBox);
@@ -1396,8 +1389,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             "同时写入 RotationSkewX / RotationSkewY（常规 2D 旋转）；需要分别设置倾斜请用下方 Skew X/Y"));
         rotLayout->addWidget(spRot, 1);
 
-        // FlipX / FlipY kept on their own row so rotation is not crowded next to checkboxes.
-        auto* flipRow = new QWidget(xfBox);
+        // FlipX / FlipY stay on their own row, shown only for Sprite / Image / Button.
+        flipRow = new QWidget(xfBox);
         auto* flipLayout = new QHBoxLayout(flipRow);
         flipLayout->setContentsMargins(0, 0, 0, 0);
         flipLayout->setSpacing(10);
@@ -1418,6 +1411,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         flipLayout->addWidget(chkFx);
         flipLayout->addWidget(chkFy);
         flipLayout->addStretch(1);
+        if (!showFlip) flipRow->hide();
 
         // Skew X / Y (RotationSkewX / RotationSkewY). Legitimately editable as a skew pair, and
         // legacy/imported CSDs often carry mismatched values that trip the native
@@ -1450,8 +1444,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 }
             }
             const bool mismatch = rx != ry;
-            skewLabel->setText(mismatch ? QStringLiteral("倾斜 (Skew) ⚠")
-                                        : QStringLiteral("倾斜 (Skew)"));
+            skewLabel->setText(mismatch ? QStringLiteral("倾斜 ⚠")
+                                        : QStringLiteral("倾斜"));
             skewLabel->setToolTip(
                 mismatch
                     ? QStringLiteral("RotationSkewX 与 RotationSkewY 不一致：native 下 "
@@ -1491,9 +1485,9 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     updateSkewIndicator();
                 });
 
-        xfForm->addRow(QStringLiteral("旋转 (Rotation)"), rotRow);
-        xfForm->addRow(QStringLiteral("翻转 (Flip)"), flipRow);
-        xfForm->addRow(skewLabel, skewRow);
+        genForm->addRow(QStringLiteral("缩放"), scRow);
+        genForm->addRow(QStringLiteral("旋转"), rotRow);
+        genForm->addRow(skewLabel, skewRow);
 
         // Margins (L / R / T / B) — 3×3 边缘示意图：上=Top、下=Bottom、左=Left、右=Right，
         // 中心格子显示节点轮廓，直观对应四条边缘的吸附边距。
@@ -1554,21 +1548,31 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         chkStretchH->setChecked(node.stretchHeightEnabled);
         chkStretchH->setToolTip(QStringLiteral("StretchHeightEnable：高度随父容器等比例拉伸"));
 
+        // File values are the Cocos Studio 3.10 enum names. BottomEdge is the
+        // bottom pin; BothEdge pins both sides. The label is only for display.
         auto* edgeH = new QComboBox(adaptRow);
-        edgeH->addItems({QStringLiteral("不贴边"), QStringLiteral("LeftEdge"),
-                         QStringLiteral("RightEdge"), QStringLiteral("BothEdge")});
-        edgeH->setToolTip(QStringLiteral("HorizontalEdge：横向贴边方式"));
+        edgeH->addItem(QStringLiteral("不贴边"), QString());
+        edgeH->addItem(QStringLiteral("左边缘 (LeftEdge)"), QStringLiteral("LeftEdge"));
+        edgeH->addItem(QStringLiteral("右边缘 (RightEdge)"), QStringLiteral("RightEdge"));
+        edgeH->addItem(QStringLiteral("左右边缘 (BothEdge)"), QStringLiteral("BothEdge"));
+        edgeH->setToolTip(QStringLiteral("HorizontalEdge：LeftEdge / RightEdge / BothEdge"));
         const auto selectEdge = [](QComboBox* combo, const std::string& value) {
             const QString text = QString::fromStdString(value);
-            const int idx = text.isEmpty() ? 0 : combo->findText(text);
-            combo->setCurrentIndex(idx >= 0 ? idx : 0);
+            int idx = text.isEmpty() ? 0 : combo->findData(text);
+            if (idx < 0 && !text.isEmpty()) {
+                combo->addItem(text, text);
+                idx = combo->count() - 1;
+            }
+            combo->setCurrentIndex(std::max(0, idx));
         };
         selectEdge(edgeH, node.horizontalEdge);
 
         auto* edgeV = new QComboBox(adaptRow);
-        edgeV->addItems({QStringLiteral("不贴边"), QStringLiteral("BottomEdge"),
-                         QStringLiteral("TopEdge"), QStringLiteral("BothEdge")});
-        edgeV->setToolTip(QStringLiteral("VerticalEdge：纵向贴边方式"));
+        edgeV->addItem(QStringLiteral("不贴边"), QString());
+        edgeV->addItem(QStringLiteral("下边缘 (BottomEdge)"), QStringLiteral("BottomEdge"));
+        edgeV->addItem(QStringLiteral("上边缘 (TopEdge)"), QStringLiteral("TopEdge"));
+        edgeV->addItem(QStringLiteral("上下边缘 (BothEdge)"), QStringLiteral("BothEdge"));
+        edgeV->setToolTip(QStringLiteral("VerticalEdge：BottomEdge / TopEdge / BothEdge"));
         selectEdge(edgeV, node.verticalEdge);
 
         connect(chkStretchW, &QCheckBox::toggled, this, [this, path](bool on) {
@@ -1589,7 +1593,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         connect(edgeH, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [this, path, edgeH](int) {
-                    const QString text = edgeH->currentIndex() == 0 ? QString() : edgeH->currentText();
+                    const QString text = edgeH->currentData().toString();
                     if (!doc_) return;
                     const bool changed = text.isEmpty()
                         ? doc_->session().removeNodeAttr(path, "HorizontalEdge")
@@ -1599,7 +1603,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 });
         connect(edgeV, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [this, path, edgeV](int) {
-                    const QString text = edgeV->currentIndex() == 0 ? QString() : edgeV->currentText();
+                    const QString text = edgeV->currentData().toString();
                     if (!doc_) return;
                     const bool changed = text.isEmpty()
                         ? doc_->session().removeNodeAttr(path, "VerticalEdge")
@@ -1616,14 +1620,14 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         adaptLayout->addWidget(edgeV, 2, 1);
         xfForm->addRow(QStringLiteral("适配 (拉伸/贴边)"), adaptRow);
     }
+    if (node.isSceneRoot && szWrapper) {
+        xfForm->addRow(QStringLiteral("尺寸"), szWrapper);
+    }
     mainLayout->addWidget(xfBox);
 
-    // ==================== 3. 颜色与不透明度 (Color & Opacity) ====================
-    if (!node.isSceneRoot) {
-        QFormLayout* colForm = nullptr;
-        auto* colBox = makeSectionBox(QStringLiteral("颜色与透明度 (Appearance)"), colForm, container);
-
-        auto* opRow = new QWidget(colBox);
+    // 不透明度和颜色属于常规。文本 / 输入框的颜色放到特性里的字体风格。
+    if (showOpacity) {
+        auto* opRow = new QWidget(genBox);
         auto* opLayout = new QHBoxLayout(opRow);
         opLayout->setContentsMargins(0, 0, 0, 0);
         opLayout->setSpacing(6);
@@ -1655,18 +1659,23 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         opLayout->addWidget(opacitySlider, 1);
         opLayout->addWidget(spAlpha);
-        colForm->addRow(QStringLiteral("不透明度 (Opacity)"), opRow);
+        genForm->addRow(QStringLiteral("不透明度"), opRow);
 
-        auto* colorEdit = new ColorEditWidget(node.color, colBox);
-        colorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+        sharedColorEdit = new ColorEditWidget(node.color, genBox);
+        sharedColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
             if (doc_ && doc_->session().setNodeColor(path, "CColor", next, true)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
         };
-        colForm->addRow(QStringLiteral("颜色 (Color)"), colorEdit);
-        mainLayout->addWidget(colBox);
+        if (showGeneralColor) {
+            genForm->addRow(QStringLiteral("颜色"), sharedColorEdit);
+        }
     }
+    if (showFlip && flipRow) {
+        genForm->addRow(QStringLiteral("翻转"), flipRow);
+    }
+    mainLayout->addWidget(genBox);
 
     // Helper lambda to add a ResourceSpec picker row
     auto addResourcePickerRow = [this, path](QFormLayout* form,
@@ -1798,6 +1807,11 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             applyChosenResource(chosen);
         });
 
+        QImage previewImage;
+        if (assetCache_ && !spec.path.empty() && spec.type != "Default" &&
+            fileFilter.contains(QStringLiteral("*.png"), Qt::CaseInsensitive)) {
+            previewImage = assetCache_->getSpriteImage(spec);
+        }
         h->addWidget(edit, 1);
         if (allowAtlasPicker) {
             auto* btnAtlas = new QPushButton(QStringLiteral("图集"), row);
@@ -1847,6 +1861,30 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         }
         h->addWidget(btnBrowse);
         form->addRow(label, row);
+        // 已选中的图片单独占一行显示较大预览；未选或无法解码时不占位。
+        if (!previewImage.isNull()) {
+            constexpr int kPreview = 60;
+            const QPixmap pixmap = resourceThumbnail(previewImage, kPreview);
+            auto* thumb = new QLabel(parent);
+            thumb->setObjectName(QStringLiteral("label_resource_thumb"));
+            thumb->setFixedSize(kPreview, kPreview);
+            thumb->setAlignment(Qt::AlignCenter);
+            thumb->setPixmap(pixmap);
+            thumb->setToolTip(QStringLiteral("%1 × %2")
+                                  .arg(previewImage.width())
+                                  .arg(previewImage.height()));
+            thumb->setStyleSheet(QStringLiteral(
+                "QLabel { background: transparent; border: none; }"));
+            auto* previewRow = new QWidget(parent);
+            previewRow->setObjectName(QStringLiteral("resource_thumb_row"));
+            previewRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            auto* previewLayout = new QHBoxLayout(previewRow);
+            previewLayout->setContentsMargins(0, 0, 0, 0);
+            previewLayout->addStretch(1);
+            previewLayout->addWidget(thumb);
+            previewLayout->addStretch(1);
+            form->addRow(previewRow);
+        }
     };
 
     auto addDisplayStateRow = [this, path](QFormLayout* form, QWidget* parent, bool displayState) {
@@ -1964,7 +2002,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                  ct == "ListViewObjectData" || ct == "PageViewObjectData");
     if (supportsScale9) {
         QFormLayout* s9Form = nullptr;
-        auto* s9Box = makeSectionBox(QStringLiteral("九宫格 (Scale9)"), s9Form, container);
+        auto* s9Box = makeSectionBox(QStringLiteral("九宫格"), s9Form, container);
         auto* chkS9 = new QCheckBox(QStringLiteral("启用九宫格拉伸 (Scale9Enable)"), s9Box);
         chkS9->setChecked(node.scale9Enabled);
         connect(chkS9, &QCheckBox::toggled, this, [this, path](bool c) {
@@ -2393,10 +2431,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         QFormLayout* spForm = nullptr;
         // 只展示当前控件自己的属性；Sprite / ImageView 各自成组，不再合并成
         // 一个 "(Sprite / ImageView)" 分组把另一类型的设置混进来。
-        auto* spBox = makeSectionBox(isSprite ? QStringLiteral("图像特性 (Sprite)")
-                                              : QStringLiteral("图像特性 (ImageView)"),
-                                     spForm, container);
-        addResourcePickerRow(spForm, QStringLiteral("图片文件"), "FileData", node.fileData, imgFilter, spBox, true);
+        auto* spBox = makeSectionBox(QStringLiteral("特性"), spForm, container);
+        addResourcePickerRow(spForm, QStringLiteral("图片资源"), "FileData", node.fileData, imgFilter, spBox, true);
         if (!node.fileData.plist.empty()) {
             auto* plistLbl = new QLabel(QString::fromStdString(node.fileData.plist), spBox);
             plistLbl->setStyleSheet(QStringLiteral("color: #8b919d; font-size: 11px;"));
@@ -2411,7 +2447,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         mainLayout->addWidget(spBox);
     } else if (ct == "ButtonObjectData") {
         QFormLayout* btnForm = nullptr;
-        auto* btnBox = makeSectionBox(QStringLiteral("按钮特性 (Button)"), btnForm, container);
+        auto* btnBox = makeSectionBox(QStringLiteral("特性"), btnForm, container);
         addResourcePickerRow(btnForm, QStringLiteral("正常态图片"), "NormalFileData", node.normalFileData, imgFilter, btnBox, true);
         addResourcePickerRow(btnForm, QStringLiteral("按下态图片"), "PressedFileData", node.pressedFileData, imgFilter, btnBox, true);
         addResourcePickerRow(btnForm, QStringLiteral("禁用态图片"), "DisabledFileData", node.disabledFileData, imgFilter, btnBox, true);
@@ -2437,14 +2473,14 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 scheduleInspectorRebuild();
             }
         };
-        fsh->addWidget(spFs, 1);
         fsh->addWidget(txtColorEdit, 1);
-        btnForm->addRow(QStringLiteral("字号 / 字色"), fsRow);
-        addResourcePickerRow(btnForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, btnBox, false, true);
+        fsh->addWidget(spFs, 1);
+        btnForm->addRow(QStringLiteral("字体风格"), fsRow);
+        addResourcePickerRow(btnForm, QStringLiteral("导入字体"), "FontResource", node.fontResource, fontFilter, btnBox, false, true);
         mainLayout->addWidget(btnBox);
     } else if (ct == "TextObjectData") {
         QFormLayout* txForm = nullptr;
-        auto* txBox = makeSectionBox(QStringLiteral("文本特性 (Text)"), txForm, container);
+        auto* txBox = makeSectionBox(QStringLiteral("特性"), txForm, container);
 
         auto* textEdit = new QPlainTextEdit(QString::fromStdString(node.labelText), txBox);
         textEdit->setFixedHeight(58);
@@ -2453,20 +2489,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 emit propertyEdited();
             }
         });
-        txForm->addRow(QStringLiteral("文本内容"), textEdit);
-
-        addResourcePickerRow(txForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, txBox, false, true);
 
         auto* spFs = makeIntSpin(4, 250, node.fontSize, txBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "FontSize", std::to_string(v), "", "txt-fs")) emit propertyEdited();
         });
-        txForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
 
-        auto* alignRow = new QWidget(txBox);
-        auto* ah = new QHBoxLayout(alignRow);
-        ah->setContentsMargins(0, 0, 0, 0);
-        auto* cbH = new QComboBox(alignRow);
+        auto* cbH = new QComboBox(txBox);
         cbH->addItem(QStringLiteral("左对齐"), QStringLiteral("HT_Left"));
         cbH->addItem(QStringLiteral("水平居中"), QStringLiteral("HT_Center"));
         cbH->addItem(QStringLiteral("右对齐"), QStringLiteral("HT_Right"));
@@ -2477,7 +2506,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         });
 
-        auto* cbV = new QComboBox(alignRow);
+        auto* cbV = new QComboBox(txBox);
         cbV->addItem(QStringLiteral("顶对齐"), QStringLiteral("VT_Top"));
         cbV->addItem(QStringLiteral("垂直居中"), QStringLiteral("VT_Center"));
         cbV->addItem(QStringLiteral("底对齐"), QStringLiteral("VT_Bottom"));
@@ -2487,16 +2516,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 emit propertyEdited();
             }
         });
-        ah->addWidget(cbH, 1);
-        ah->addWidget(cbV, 1);
-        txForm->addRow(QStringLiteral("对齐方式"), alignRow);
-
-        auto* chkCustomSz = new QCheckBox(QStringLiteral("自定义宽高自动换行 (IsCustomSize)"), txBox);
+        auto* chkCustomSz = new QCheckBox(QStringLiteral("自定义尺寸"), txBox);
         chkCustomSz->setChecked(node.isCustomSize);
+        chkCustomSz->setToolTip(QStringLiteral("IsCustomSize：按尺寸换行"));
         connect(chkCustomSz, &QCheckBox::toggled, this, [this, path](bool c) {
             if (doc_ && doc_->session().setNodeAttr(path, "IsCustomSize", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
-        txForm->addRow(chkCustomSz);
 
         // Outline & Shadow
         auto* outRow = new QWidget(txBox);
@@ -2521,9 +2546,9 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         };
         oh->addWidget(chkOut);
+        oh->addWidget(new QLabel(QStringLiteral("宽度"), outRow));
         oh->addWidget(spOutSz);
         oh->addWidget(outColorEdit, 1);
-        txForm->addRow(QStringLiteral("描边样式"), outRow);
 
         auto* shRow = new QWidget(txBox);
         auto* shh = new QHBoxLayout(shRow);
@@ -2540,9 +2565,40 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 scheduleInspectorRebuild();
             }
         };
+        auto* spShX = makeFloatSpin(-999.0, 999.0, 0.5, 1, node.shadowOffset.x, shRow);
+        auto* spShY = makeFloatSpin(-999.0, 999.0, 0.5, 1, node.shadowOffset.y, shRow);
+        spShX->setToolTip(QStringLiteral("ShadowOffsetX"));
+        spShY->setToolTip(QStringLiteral("ShadowOffsetY"));
+        connect(spShX, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
+            if (doc_ && doc_->session().setNodeAttr(path, "ShadowOffsetX",
+                                                    QString::number(v, 'f', 2).toStdString(),
+                                                    "Change ShadowOffsetX", "sh-x")) {
+                emit propertyEdited();
+            }
+        });
+        connect(spShY, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
+            if (doc_ && doc_->session().setNodeAttr(path, "ShadowOffsetY",
+                                                    QString::number(v, 'f', 2).toStdString(),
+                                                    "Change ShadowOffsetY", "sh-y")) {
+                emit propertyEdited();
+            }
+        });
         shh->addWidget(chkSh);
         shh->addWidget(shadowColorEdit, 1);
-        txForm->addRow(QStringLiteral("阴影样式"), shRow);
+        shh->addWidget(new QLabel(QStringLiteral("偏移"), shRow));
+        shh->addWidget(spShX);
+        shh->addWidget(spShY);
+
+        // 原版特性顺序：自定义尺寸、文本、水平/垂直对齐、字体风格、导入字体、阴影、描边。
+        txForm->addRow(chkCustomSz);
+        txForm->addRow(QStringLiteral("文本"), textEdit);
+        txForm->addRow(QStringLiteral("水平对齐"), cbH);
+        txForm->addRow(QStringLiteral("垂直对齐"), cbV);
+        if (sharedColorEdit) txForm->addRow(QStringLiteral("字体颜色"), sharedColorEdit);
+        txForm->addRow(QStringLiteral("字号"), spFs);
+        addResourcePickerRow(txForm, QStringLiteral("导入字体"), "FontResource", node.fontResource, fontFilter, txBox, false, true);
+        txForm->addRow(QStringLiteral("阴影"), shRow);
+        txForm->addRow(QStringLiteral("描边"), outRow);
 
         auto* shOffRow = new QWidget(txBox);
         auto* shOffLayout = new QHBoxLayout(shOffRow);
@@ -2579,18 +2635,18 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         mainLayout->addWidget(txBox);
     } else if (ct == "TextBMFontObjectData") {
         QFormLayout* bmForm = nullptr;
-        auto* bmBox = makeSectionBox(QStringLiteral("位图字体特性 (TextBMFont)"), bmForm, container);
+        auto* bmBox = makeSectionBox(QStringLiteral("特性"), bmForm, container);
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), bmBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
             if (doc_ && doc_->session().setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
         });
-        bmForm->addRow(QStringLiteral("文本内容"), txtEdit);
-        addResourcePickerRow(bmForm, QStringLiteral("FNT 文件"), "LabelBMFontFile_CNB",
+        addResourcePickerRow(bmForm, QStringLiteral("字体资源"), "LabelBMFontFile_CNB",
                              node.bmFontFileData, QStringLiteral("BMFont (*.fnt)"), bmBox);
+        bmForm->addRow(QStringLiteral("文本"), txtEdit);
         mainLayout->addWidget(bmBox);
     } else if (ct == "TextFieldObjectData") {
         QFormLayout* tfForm = nullptr;
-        auto* tfBox = makeSectionBox(QStringLiteral("输入框特性 (TextField)"), tfForm, container);
+        auto* tfBox = makeSectionBox(QStringLiteral("特性"), tfForm, container);
         auto* phEdit = new QLineEdit(QString::fromStdString(node.placeHolderText), tfBox);
         connect(phEdit, &QLineEdit::editingFinished, this, [this, path, phEdit]() {
             if (doc_ && doc_->session().setNodeAttr(path, "PlaceHolderText", phEdit->text().toStdString())) emit propertyEdited();
@@ -2600,13 +2656,14 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
             if (doc_ && doc_->session().setNodeAttr(path, "LabelText", txtEdit->text().toStdString())) emit propertyEdited();
         });
-        tfForm->addRow(QStringLiteral("初始内容"), txtEdit);
+        tfForm->addRow(QStringLiteral("文本"), txtEdit);
         auto* spFs = makeIntSpin(4, 200, node.fontSize, tfBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "FontSize", std::to_string(v), "", "tf-fs")) emit propertyEdited();
         });
-        tfForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
-        addResourcePickerRow(tfForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, tfBox, false, true);
+        if (sharedColorEdit) tfForm->addRow(QStringLiteral("字体颜色"), sharedColorEdit);
+        tfForm->addRow(QStringLiteral("字号"), spFs);
+        addResourcePickerRow(tfForm, QStringLiteral("导入字体"), "FontResource", node.fontResource, fontFilter, tfBox, false, true);
 
         auto* pwdRow = new QWidget(tfBox);
         auto* pwdH = new QHBoxLayout(pwdRow);
@@ -2636,7 +2693,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         pwdH->addWidget(chkPwd);
         pwdH->addWidget(pwdCharEdit, 1);
-        tfForm->addRow(QStringLiteral("密码模式 (Password)"), pwdRow);
+        tfForm->addRow(QStringLiteral("显示密文"), pwdRow);
 
         auto* lenRow = new QWidget(tfBox);
         auto* lenH = new QHBoxLayout(lenRow);
@@ -2665,13 +2722,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         lenH->addWidget(chkLen);
         lenH->addWidget(spMaxLen, 1);
-        tfForm->addRow(QStringLiteral("字数限制 (Max Length)"), lenRow);
+        tfForm->addRow(QStringLiteral("长度限制"), lenRow);
 
         mainLayout->addWidget(tfBox);
     } else if (ct == "LoadingBarObjectData") {
         QFormLayout* lbForm = nullptr;
-        auto* lbBox = makeSectionBox(QStringLiteral("进度条特性 (LoadingBar)"), lbForm, container);
-        addResourcePickerRow(lbForm, QStringLiteral("进度图片"), "ImageFileData", node.imageFileData, imgFilter, lbBox, true);
+        auto* lbBox = makeSectionBox(QStringLiteral("特性"), lbForm, container);
+        addResourcePickerRow(lbForm, QStringLiteral("背景样式"), "ImageFileData", node.imageFileData, imgFilter, lbBox, true);
 
         auto* progRow = new QWidget(lbBox);
         auto* progH = new QHBoxLayout(progRow);
@@ -2698,7 +2755,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         progH->addWidget(progSlider, 1);
         progH->addWidget(spProg);
-        lbForm->addRow(QStringLiteral("当前进度 (Progress)"), progRow);
+        lbForm->addRow(QStringLiteral("进度"), progRow);
 
         auto* cbProgDir = new QComboBox(lbBox);
         cbProgDir->setObjectName(QStringLiteral("combo_progress_type"));
@@ -2714,12 +2771,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 emit propertyEdited();
             }
         });
-        lbForm->addRow(QStringLiteral("进度方向 (Progress Type)"), cbProgDir);
+        lbForm->addRow(QStringLiteral("类型"), cbProgDir);
 
         mainLayout->addWidget(lbBox);
     } else if (ct == "CheckBoxObjectData") {
         QFormLayout* cbForm = nullptr;
-        auto* cbBox = makeSectionBox(QStringLiteral("复选框特性 (CheckBox)"), cbForm, container);
+        auto* cbBox = makeSectionBox(QStringLiteral("特性"), cbForm, container);
         addResourcePickerRow(cbForm, QStringLiteral("正常态背景"), "NormalBackFileData",
                              node.normalBackFileData, imgFilter, cbBox, true);
         addResourcePickerRow(cbForm, QStringLiteral("按下态背景"), "PressedBackFileData",
@@ -2746,7 +2803,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         mainLayout->addWidget(cbBox);
     } else if (ct == "SliderObjectData") {
         QFormLayout* slForm = nullptr;
-        auto* slBox = makeSectionBox(QStringLiteral("滑动条特性 (Slider)"), slForm, container);
+        auto* slBox = makeSectionBox(QStringLiteral("特性"), slForm, container);
         addResourcePickerRow(slForm, QStringLiteral("背景条"), "BackGroundData",
                              node.barFileData, imgFilter, slBox, true);
         addResourcePickerRow(slForm, QStringLiteral("进度条"), "ProgressBarData",
@@ -2785,24 +2842,22 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         pctH->addWidget(pctSlider, 1);
         pctH->addWidget(spPercent);
-        slForm->addRow(QStringLiteral("当前进度 (Slider Progress)"), pctRow);
+        slForm->addRow(QStringLiteral("滑动进度"), pctRow);
         mainLayout->addWidget(slBox);
     } else if (ct == "PanelObjectData" || ct == "ScrollViewObjectData" ||
                ct == "ListViewObjectData" || ct == "PageViewObjectData") {
         QFormLayout* pnForm = nullptr;
-        const QString sectionTitle =
-            (ct == "ScrollViewObjectData") ? QStringLiteral("滚动视图特性 (ScrollView)") :
-            (ct == "ListViewObjectData")   ? QStringLiteral("列表视图特性 (ListView)") :
-            (ct == "PageViewObjectData")   ? QStringLiteral("分页视图特性 (PageView)") :
-                                             QStringLiteral("容器特性 (Panel)");
+        const QString sectionTitle = QStringLiteral("特性");
         auto* pnBox = makeSectionBox(sectionTitle, pnForm, container);
 
-        auto* chkClip = new QCheckBox(QStringLiteral("裁剪超出边界内容 (ClipAble)"), pnBox);
+        auto* chkClip = new QCheckBox(QStringLiteral("裁切"), pnBox);
+        chkClip->setToolTip(QStringLiteral("ClipAble：裁剪超出边界的内容"));
         chkClip->setChecked(node.clipAble);
         connect(chkClip, &QCheckBox::toggled, this, [this, path](bool c) {
             if (doc_ && doc_->session().setNodeAttr(path, "ClipAble", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
         pnForm->addRow(chkClip);
+        const int insertAfterClip = pnForm->rowCount();
 
         auto* cbBgType = new QComboBox(pnBox);
         cbBgType->addItem(QStringLiteral("无背景色"), 0);
@@ -2886,8 +2941,22 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         }
 
         addResourcePickerRow(pnForm, QStringLiteral("背景图片"), "FileData", node.fileData, imgFilter, pnBox, true);
+        const int extraStart = pnForm->rowCount();
 
         if (ct == "ScrollViewObjectData" || ct == "ListViewObjectData") {
+            auto* chkBounce = new QCheckBox(QStringLiteral("回弹"), pnBox);
+            chkBounce->setToolTip(QStringLiteral("IsBounceEnabled"));
+            chkBounce->setChecked(node.isBounceEnabled);
+            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "IsBounceEnabled",
+                               csdstudio::core::CsdEditorSession::formatBool(checked),
+                               "Toggle IsBounceEnabled")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(chkBounce);
+
             // Integer-only SpinBoxes prevent the Cocos Studio 3.10 InnerNodeSize float crash!
             auto* innerRow = new QWidget(pnBox);
             auto* ih = new QHBoxLayout(innerRow);
@@ -2904,7 +2973,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             ih->addWidget(spIW, 1);
             ih->addWidget(new QLabel(QStringLiteral("H"), innerRow));
             ih->addWidget(spIH, 1);
-            pnForm->addRow(QStringLiteral("滚动内尺寸"), innerRow);
+            pnForm->addRow(QStringLiteral("滚动区域"), innerRow);
         }
 
         if (ct == "ScrollViewObjectData") {
@@ -2928,19 +2997,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     emit propertyEdited();
                 }
             });
-            pnForm->addRow(QStringLiteral("滚动方向 (Scroll Direction)"), cbDir);
-
-            auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
-            chkBounce->setChecked(node.isBounceEnabled);
-            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && doc_->session().setNodeAttr(
-                               path, "IsBounceEnabled",
-                               csdstudio::core::CsdEditorSession::formatBool(checked),
-                               "Toggle IsBounceEnabled")) {
-                    emit propertyEdited();
-                }
-            });
-            pnForm->addRow(chkBounce);
+            pnForm->addRow(QStringLiteral("滚动方向"), cbDir);
 
             auto* barRow = new QWidget(pnBox);
             auto* barLayout = new QHBoxLayout(barRow);
@@ -3004,19 +3061,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     emit propertyEdited();
                 }
             });
-            pnForm->addRow(QStringLiteral("滚动方向 (Direction)"), cbDir);
-
-            auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
-            chkBounce->setChecked(node.isBounceEnabled);
-            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
-                if (doc_ && doc_->session().setNodeAttr(
-                               path, "IsBounceEnabled",
-                               csdstudio::core::CsdEditorSession::formatBool(checked),
-                               "Toggle IsBounceEnabled")) {
-                    emit propertyEdited();
-                }
-            });
-            pnForm->addRow(chkBounce);
+            pnForm->addRow(QStringLiteral("滚动方向"), cbDir);
 
             auto* spMargin = makeIntSpin(0, 9999, node.itemMargin, pnBox);
             connect(spMargin, &QSpinBox::valueChanged, this, [this, path](int v) {
@@ -3026,7 +3071,6 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     emit propertyEdited();
                 }
             });
-            pnForm->addRow(QStringLiteral("项间距 (Item Margin)"), spMargin);
 
             auto addAlignRow = [this, path, pnBox, pnForm](const QString& label,
                                                            const QString& attr,
@@ -3059,14 +3103,15 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                         });
                 pnForm->addRow(label, combo);
             };
-            addAlignRow(QStringLiteral("水平排列 (Horizontal Type)"), QStringLiteral("HorizontalType"),
+            addAlignRow(QStringLiteral("子控件水平对齐"), QStringLiteral("HorizontalType"),
                         QString::fromStdString(node.listHorizontalType),
                         {QStringLiteral("Align_Left"), QStringLiteral("Align_HorizontalCenter"),
                          QStringLiteral("Align_Right")});
-            addAlignRow(QStringLiteral("垂直排列 (Vertical Type)"), QStringLiteral("VerticalType"),
+            addAlignRow(QStringLiteral("子控件垂直对齐"), QStringLiteral("VerticalType"),
                         QString::fromStdString(node.listVerticalType),
                         {QStringLiteral("Align_Top"), QStringLiteral("Align_VerticalCenter"),
                          QStringLiteral("Align_Bottom")});
+            pnForm->addRow(QStringLiteral("子控件间隔"), spMargin);
         } else if (ct == "PageViewObjectData") {
             auto* cbDir = new QComboBox(pnBox);
             cbDir->addItem(QStringLiteral("水平 (Horizontal)"), QStringLiteral("0"));
@@ -3092,10 +3137,31 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             });
             pnForm->addRow(QStringLiteral("滚动方向 (Scroll Direction)"), cbDir);
         }
+        if (ct == "ScrollViewObjectData" || ct == "ListViewObjectData") {
+            const int extraEnd = pnForm->rowCount();
+            std::vector<QFormLayout::TakeRowResult> moved;
+            moved.reserve(static_cast<size_t>(std::max(0, extraEnd - extraStart)));
+            while (pnForm->rowCount() > extraStart) {
+                moved.push_back(pnForm->takeRow(extraStart));
+            }
+            int at = insertAfterClip;
+            for (auto& taken : moved) {
+                QWidget* label = taken.labelItem ? taken.labelItem->widget() : nullptr;
+                QWidget* field = taken.fieldItem ? taken.fieldItem->widget() : nullptr;
+                delete taken.labelItem;
+                delete taken.fieldItem;
+                taken.labelItem = nullptr;
+                taken.fieldItem = nullptr;
+                if (label && field) pnForm->insertRow(at, label, field);
+                else if (field) pnForm->insertRow(at, field);
+                else if (label) pnForm->insertRow(at, label);
+                ++at;
+            }
+        }
         mainLayout->addWidget(pnBox);
     } else if (ct == "ProjectNodeObjectData") {
         QFormLayout* pjForm = nullptr;
-        auto* pjBox = makeSectionBox(QStringLiteral("嵌套子界面 (ProjectNode)"), pjForm, container);
+        auto* pjBox = makeSectionBox(QStringLiteral("特性"), pjForm, container);
         addResourcePickerRow(pjForm, QStringLiteral("引用 CSD"), "FileData",
                              node.fileData, QStringLiteral("CSD Scene (*.csd)"), pjBox);
         if (!node.fileData.path.empty()) {
@@ -3111,7 +3177,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         mainLayout->addWidget(pjBox);
     } else if (ct == "ParticleObjectData") {
         QFormLayout* ptForm = nullptr;
-        auto* ptBox = makeSectionBox(QStringLiteral("粒子特性 (Particle)"), ptForm, container);
+        auto* ptBox = makeSectionBox(QStringLiteral("特性"), ptForm, container);
         addResourcePickerRow(ptForm, QStringLiteral("数据来源 (.plist)"), "FileData",
                              node.fileData, QStringLiteral("粒子文件 (*.plist)"), ptBox, false, true);
         addBlendFuncRows(ptForm, ptBox, node.blendSrc, node.blendDst);
@@ -3142,7 +3208,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         mainLayout->addWidget(ptBox);
     } else if (ct == "TextAtlasObjectData") {
         QFormLayout* taForm = nullptr;
-        auto* taBox = makeSectionBox(QStringLiteral("数字图集特性 (TextAtlas)"), taForm, container);
+        auto* taBox = makeSectionBox(QStringLiteral("特性"), taForm, container);
 
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), taBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
@@ -3151,17 +3217,24 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 emit propertyEdited();
             }
         });
-        taForm->addRow(QStringLiteral("显示文本"), txtEdit);
 
-        addResourcePickerRow(taForm, QStringLiteral("字符图集图片"), "LabelAtlasFileImage_CNB",
+        addResourcePickerRow(taForm, QStringLiteral("标签图片"), "LabelAtlasFileImage_CNB",
                              node.labelAtlasFileData, imgFilter, taBox, true);
 
-        auto* gridRow = new QWidget(taBox);
-        auto* gridLayout = new QHBoxLayout(gridRow);
-        gridLayout->setContentsMargins(0, 0, 0, 0);
-        gridLayout->setSpacing(4);
-        auto* spCw = makeIntSpin(1, 4096, node.charWidth, gridRow);
-        auto* spCh = makeIntSpin(1, 4096, node.charHeight, gridRow);
+        auto* startEdit = new QLineEdit(QString::fromStdString(node.startChar), taBox);
+        startEdit->setMaxLength(1);
+        startEdit->setToolTip(QStringLiteral("图集第一个字符（StartChar），后续字符按 Unicode 顺延"));
+        connect(startEdit, &QLineEdit::editingFinished, this, [this, path, startEdit]() {
+            if (doc_ && doc_->session().setNodeAttr(path, "StartChar",
+                                                    startEdit->text().toStdString(),
+                                                    "Change StartChar")) {
+                emit propertyEdited();
+            }
+        });
+        taForm->addRow(QStringLiteral("标签首字符"), startEdit);
+
+        auto* spCw = makeIntSpin(1, 4096, node.charWidth, taBox);
+        auto* spCh = makeIntSpin(1, 4096, node.charHeight, taBox);
         connect(spCw, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "CharWidth", std::to_string(v),
                                                     "Change CharWidth", "ta-cw")) {
@@ -3174,25 +3247,66 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 emit propertyEdited();
             }
         });
-        gridLayout->addWidget(new QLabel(QStringLiteral("字宽"), gridRow));
-        gridLayout->addWidget(spCw, 1);
-        gridLayout->addWidget(new QLabel(QStringLiteral("字高"), gridRow));
-        gridLayout->addWidget(spCh, 1);
-        taForm->addRow(QStringLiteral("字符格 CharWidth/Height"), gridRow);
-
-        auto* startEdit = new QLineEdit(QString::fromStdString(node.startChar), taBox);
-        startEdit->setMaxLength(1);
-        startEdit->setToolTip(QStringLiteral("图集第一个字符（StartChar），后续字符按 Unicode 顺延"));
-        connect(startEdit, &QLineEdit::editingFinished, this, [this, path, startEdit]() {
-            if (doc_ && doc_->session().setNodeAttr(path, "StartChar",
-                                                    startEdit->text().toStdString(),
-                                                    "Change StartChar")) {
-                emit propertyEdited();
-            }
-        });
-        taForm->addRow(QStringLiteral("起始字符 StartChar"), startEdit);
+        taForm->addRow(QStringLiteral("字宽"), spCw);
+        taForm->addRow(QStringLiteral("字高"), spCh);
+        taForm->addRow(QStringLiteral("文本"), txtEdit);
         mainLayout->addWidget(taBox);
     }
+
+    QFormLayout* advForm = nullptr;
+    auto* advBox = makeSectionBox(QStringLiteral("高级属性"), advForm, container);
+    const bool showCallback = !node.isSceneRoot && ct != "SingleNodeObjectData" &&
+                              ct != "SpriteObjectData" && ct != "ParticleObjectData";
+    if (showCallback) {
+        auto* cbType = new QComboBox(advBox);
+        cbType->addItem(QStringLiteral("无"), QString());
+        cbType->addItem(QStringLiteral("Click"), QStringLiteral("Click"));
+        cbType->addItem(QStringLiteral("Touch"), QStringLiteral("Touch"));
+        cbType->addItem(QStringLiteral("Event"), QStringLiteral("Event"));
+        const QString currentType = QString::fromStdString(node.callBackType);
+        int typeIndex = cbType->findData(currentType);
+        if (typeIndex < 0 && !currentType.isEmpty()) {
+            cbType->addItem(currentType, currentType);
+            typeIndex = cbType->count() - 1;
+        }
+        cbType->setCurrentIndex(std::max(0, typeIndex));
+        connect(cbType, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, path, cbType](int) {
+                    if (!doc_) return;
+                    const QString value = cbType->currentData().toString();
+                    const bool changed = value.isEmpty()
+                        ? doc_->session().removeNodeAttr(path, "CallBackType", "Clear CallBackType")
+                        : doc_->session().setNodeAttr(path, "CallBackType", value.toStdString(),
+                                                      "Change CallBackType");
+                    if (changed) emit propertyEdited();
+                });
+        advForm->addRow(QStringLiteral("回调类型"), cbType);
+
+        auto* cbName = new QLineEdit(QString::fromStdString(node.callBackName), advBox);
+        cbName->setPlaceholderText(QStringLiteral("回调名称"));
+        connect(cbName, &QLineEdit::editingFinished, this, [this, path, cbName]() {
+            if (!doc_) return;
+            const std::string value = cbName->text().trimmed().toStdString();
+            const bool changed = value.empty()
+                ? doc_->session().removeNodeAttr(path, "CallBackName", "Clear CallBackName")
+                : doc_->session().setNodeAttr(path, "CallBackName", value, "Change CallBackName");
+            if (changed) emit propertyEdited();
+        });
+        advForm->addRow(QStringLiteral("回调名称"), cbName);
+    }
+    auto* frameEdit = new QLineEdit(QString::fromStdString(node.frameEvent), advBox);
+    frameEdit->setPlaceholderText(QStringLiteral("帧事件"));
+    connect(frameEdit, &QLineEdit::editingFinished, this, [this, path, frameEdit]() {
+        if (!doc_) return;
+        const std::string value = frameEdit->text().toStdString();
+        const bool changed = value.empty()
+            ? doc_->session().removeNodeAttr(path, "FrameEvent", "Clear FrameEvent")
+            : doc_->session().setNodeAttr(path, "FrameEvent", value, "Change FrameEvent");
+        if (changed) emit propertyEdited();
+    });
+    advForm->addRow(QStringLiteral("帧事件"), frameEdit);
+    advForm->addRow(QStringLiteral("用户数据"), userDataEdit);
+    mainLayout->addWidget(advBox);
 
     mainLayout->addStretch(1);
     installInputEventFilter(container);
@@ -3207,19 +3321,51 @@ void InspectorPanel::installInputEventFilter(QWidget* container) {
     const auto lineEdits = container->findChildren<QLineEdit*>();
     for (QLineEdit* le : lineEdits) le->installEventFilter(this);
     const auto spins = container->findChildren<QAbstractSpinBox*>();
-    for (QAbstractSpinBox* sb : spins) sb->installEventFilter(this);
-    // 下拉框：未聚焦时滚轮交给属性面板滚动，避免悬停滚动时误改枚举值。
+    for (QAbstractSpinBox* sb : spins) {
+        // WheelFocus 会让未点击的数字框也响应滚轮。改成点击或 Tab 才获得焦点。
+        sb->setFocusPolicy(Qt::StrongFocus);
+        sb->installEventFilter(this);
+    }
     const auto combos = container->findChildren<QComboBox*>();
-    for (QComboBox* cb : combos) cb->installEventFilter(this);
+    for (QComboBox* cb : combos) {
+        cb->setFocusPolicy(Qt::StrongFocus);
+        cb->installEventFilter(this);
+    }
+    const auto sliders = container->findChildren<QSlider*>();
+    for (QSlider* slider : sliders) {
+        slider->setFocusPolicy(Qt::StrongFocus);
+        slider->installEventFilter(this);
+    }
 }
 
 bool InspectorPanel::eventFilter(QObject* obj, QEvent* event) {
     if (event->type() == QEvent::Wheel) {
-        if (auto* combo = qobject_cast<QComboBox*>(obj)) {
-            if (!combo->hasFocus()) {
-                if (scrollArea_) QCoreApplication::sendEvent(scrollArea_->viewport(), event);
-                return true;
+        // 数字框的滚轮事件落在内部 QLineEdit 上，外层过滤器收不到。
+        // 沿父链找到真正会改值的控件：未点击选中时只滚动属性栏。
+        QWidget* editor = nullptr;
+        for (auto* w = qobject_cast<QWidget*>(obj); w && w != this; w = w->parentWidget()) {
+            if (qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QComboBox*>(w) ||
+                qobject_cast<QSlider*>(w)) {
+                editor = w;
+                break;
             }
+        }
+        if (editor && !editor->hasFocus()) {
+            if (scrollArea_ && scrollArea_->viewport()) {
+                const auto* wheel = static_cast<QWheelEvent*>(event);
+                QWidget* viewport = scrollArea_->viewport();
+                const QPointF pos = viewport->rect().center();
+                QWheelEvent forwarded(pos, viewport->mapToGlobal(pos.toPoint()), wheel->pixelDelta(),
+                                      wheel->angleDelta(), wheel->buttons(), wheel->modifiers(),
+                                      wheel->phase(), wheel->inverted(), wheel->source());
+                QCoreApplication::sendEvent(viewport, &forwarded);
+            }
+            return true;
+        }
+        // 滚轮落在数字框内部的文字上。点中之后转发给数字框本身改值。
+        if (editor && editor != obj) {
+            QCoreApplication::sendEvent(editor, event);
+            return true;
         }
     } else if (event->type() == QEvent::FocusIn) {
         const auto* fe = static_cast<QFocusEvent*>(event);

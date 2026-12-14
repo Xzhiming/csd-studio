@@ -506,7 +506,17 @@ void TimelinePanel::setDocument(EditorDocument* doc) {
     clipSelectionInitialized_ = false;
     refresh();
     if (trackView_) trackView_->fitView();
-    if (wasPreviewing) emit previewCleared();
+    // Cocos Studio opens a file on its animation start frame. Nodes whose first
+    // key hides them (alpha 0, VisibleForFrame false) stay hidden until the
+    // playhead moves. A file with no timeline keeps the static node values.
+    const bool canPreview = animation().present && !animation().tracks.empty();
+    if (canPreview) {
+        previewActive_ = true;
+        emit previewFrameRequested(currentFrame());
+        updateControls();
+    } else if (wasPreviewing) {
+        emit previewCleared();
+    }
 }
 
 void TimelinePanel::refresh() {
