@@ -7,6 +7,7 @@
 - **无损编辑**：只替换改动的字节，未改动的属性顺序、缩进、换行与 XML 实体逐字节保留，所有编辑可撤销。
 - **原生性能**：画布基于 `QWidget` + `QPainter` 按需重绘，静止时不占 CPU/GPU。
 - **与引擎一致的导出**：内置 `csd2csb`，输出与 Cocos 引擎一致的 FlatBuffers `.csb`。
+- **内置 Agent**：会话面板通过编辑器自己的工具完成读取、批量修改、布局、图集、时间轴动画与导出检查，文档写入可撤销。
 
 ![工作台总览](docs/images/workbench.png)
 
@@ -73,6 +74,20 @@
 - **静态检查**（`CsdLinter`）：点击告警定位节点，`工具 → 全工程静态检查` 只读扫描全部 CSD。
 - **资源引用检查**（⌘⇧R）：报告缺失的文件、子 CSD、图集 plist、子图与纹理。
 - **批量生成全部图集**：按各 `.csi` 设置重新打包。
+
+### Agent 助手
+
+`工具 → Agent 会话面板` 打开，首次使用会请求确认。Agent 通过编辑器自己的工具读写工程，而不是直接改 XML；适合批量改属性、对齐布局、生成图集、制作时间轴动画和导出前检查。
+
+- **两种运行方式**
+  - **Claude Code CLI（默认）**：复用本机已安装并登录的 Claude Code。编辑器在回环地址启动 MCP Server（随机端口 + Bearer Token），CLI 通过它调用编辑器工具。
+  - **内置 Agent**：直接调用 Anthropic Messages API，可选 Claude Opus 5.5 / Sonnet 5.5 / Haiku 5.5 / Fable 5.2 等模型；API Key 只放内存，或按需存入 macOS Keychain / Windows Credential Manager / Linux libsecret（「记住密钥」），不写明文。
+- **编辑器工具**：读取文档、层级、节点与资源；修改节点属性、布局与对齐；图集打包与子图建议；时间轴关键帧、片段与事件；适配预览、截图与图片对比；静态检查与 CSB / JSON 导出。
+- **权限档位**：只读 / 可编辑 / 可导出 / 完全。文档写入均进入撤销栈，删除、撤销、覆盖导出等危险操作需要确认。内置 Agent 只暴露编辑器工具；CLI 模式下可编辑 / 可导出档位允许 Claude Code 自带工具，命令类操作走确认面板，完全档位跳过 CLI 自身的权限确认，只读档位禁用自带工具。
+- **Review 与撤销**：每轮记录节点和文件变化，可整轮、按文档或按节点撤销。节点撤销只允许该节点是本轮最后的改动；批量工具共享步骤、之后又有修改、文档已关闭或 revision 不匹配时会拒绝，不会覆盖用户的后续编辑。
+- **Skill**：随包 9 个内置 Skill（界面搭建、文本字体、图集、时间轴、动画生成、预览验证、导出诊断等），也支持用户级与工程级 Skill；工程 Skill 默认关闭，可在工程设置中启用。
+- **会话**：本地保存对话与 Review，支持历史回看、Markdown 导出、上下文压缩、token / 费用统计与预算、按工程清理。
+- **安全边界**：文件访问限制在工程根内并解析符号链接；工具调用带 revision 校验；CLI 子进程不继承 `ANTHROPIC_API_KEY` 等敏感环境变量；只有实际发起 Agent 请求时，必要的工程内容和截图才会发送给模型服务。
 
 ## 构建与运行
 
@@ -155,9 +170,11 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 | `src/core/` | 字节级 XML 引擎、`SceneNode` 模型、动画数据、`UndoStack`、工作区路径解析 |
 | `src/renderer/` | `.plist` 图集解析与散图 / 字体 / BMFont / 子 CSD / 粒子 / Spine 缓存与绘制 |
 | `src/app/` | 主窗口、多标签文档、画布、图集编辑器、停靠面板与对话框 |
-| `tests/` | 核心层、图集、资源、时间轴等单元测试与真实工程扫描测试 |
+| `src/app/agent/` | Agent 会话面板、工具注册与执行、MCP Server、CLI 启动器、内置运行时、Skill 与会话存储 |
+| `packaging/agent/skills/` | 随包 Agent Skill、manifest 与同步校验脚本 |
+| `tests/` | 核心层、图集、资源、时间轴、Agent 桥接与各面板的单元测试 |
 | `third_party/cocos2d-x/` | cocos2d-x 头文件子集与 tinyxml2 / flatbuffers（含许可证） |
-| `docs/` | [调研与架构方案](docs/research-and-plan.md)、[csd2csb 验证报告](docs/csd2csb-verification.md)、[界面截图](docs/images/) |
+| `docs/` | [调研与架构方案](docs/research-and-plan.md)、[Agent 设计](docs/agent-design.md)、[Agent TODO](docs/agent-todo.md)、[csd2csb 验证报告](docs/csd2csb-verification.md)、[界面截图](docs/images/) |
 
 核心库已在真实工程全量 `.csd` 语料上做过解析与无损往返回归验证，设置 `COCOS_STUDIO_ROOT` 即可对任意工作区复跑。
 
