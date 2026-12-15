@@ -22,6 +22,9 @@ struct ProjectSettings {
     QString publishDirectory; // as written in .cfg, usually relative ("res/")
     QString cfgPath;          // detected Cocos Studio .cfg, empty when none
     ExportFormat exportFormat = ExportFormat::Csb;
+    // Editor-only. When set, exporting JSON also copies referenced resources that
+    // changed into the export root, keeping each asset's relative path.
+    bool copyChangedResourcesOnJsonExport = false;
 };
 
 ProjectSettings loadProjectSettings(const csdstudio::core::WorkspacePaths& paths);

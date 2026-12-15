@@ -144,6 +144,7 @@ void MainWindow::loadProjectSettings() {
     projectPublishDir_ = settings.publishDirectory;
     projectCfgPath_ = settings.cfgPath;
     projectExportFormat_ = settings.exportFormat;
+    copyChangedResourcesOnJsonExport_ = settings.copyChangedResourcesOnJsonExport;
     applyDesignResolution(projectDesignResolution_);
     updateExportDirUi();
 
@@ -222,6 +223,14 @@ void MainWindow::onProjectSettings() {
     if (fmtIdx >= 0) exportFormatCombo->setCurrentIndex(fmtIdx);
     form->addRow(QStringLiteral("导出内容"), exportFormatCombo);
 
+    auto* copyResourcesCheck = new QCheckBox(
+        QStringLiteral("导出 JSON 时，引用资源有变化则拷贝到对应目录"), &dialog);
+    copyResourcesCheck->setChecked(settings.copyChangedResourcesOnJsonExport);
+    copyResourcesCheck->setToolTip(
+        QStringLiteral("勾选后，导出 JSON 会把该文件引用的图片、字体和图集同步到导出根目录，"
+                       "并保持 CSD 中的相对路径。大小相同且不比源文件旧的目标会跳过。"));
+    form->addRow(copyResourcesCheck);
+
     if (!cfgFiles.isEmpty()) {
         connect(cfgCombo, &QComboBox::currentIndexChanged, this,
                 [widthSpin, heightSpin, publishEdit, exportFormatCombo, cfgCombo](int) {
@@ -270,6 +279,7 @@ void MainWindow::onProjectSettings() {
     next.designResolution = QSize(widthSpin->value(), heightSpin->value());
     if (!cfgFiles.isEmpty()) next.cfgPath = cfgCombo->currentData().toString();
     next.exportFormat = static_cast<ExportFormat>(exportFormatCombo->currentData().toInt());
+    next.copyChangedResourcesOnJsonExport = copyResourcesCheck->isChecked();
     const QString chosen = QDir::cleanPath(publishEdit->text().trimmed());
     const QString projectRoot =
         pathToQString(paths_.csdRoot().parent_path());
@@ -288,6 +298,7 @@ void MainWindow::onProjectSettings() {
     projectPublishDir_ = next.publishDirectory;
     projectCfgPath_ = next.cfgPath;
     projectExportFormat_ = next.exportFormat;
+    copyChangedResourcesOnJsonExport_ = next.copyChangedResourcesOnJsonExport;
     applyDesignResolution(projectDesignResolution_);
     updateExportDirUi();
 
@@ -340,11 +351,14 @@ void MainWindow::onProjectSettings() {
     const QString fmtLabel =
         (next.exportFormat == ExportFormat::Json) ? QStringLiteral("JSON") : QStringLiteral("CSB");
     outputPanel_->appendLog(
-        QStringLiteral("工程设置已保存：设计分辨率 %1 × %2，发布目录 %3，导出内容 %4%5")
+        QStringLiteral("工程设置已保存：设计分辨率 %1 × %2，发布目录 %3，导出内容 %4%5%6")
             .arg(next.designResolution.width())
             .arg(next.designResolution.height())
             .arg(next.publishDirectory, fmtLabel,
-                 writeCfg->isChecked() ? QStringLiteral("（已写入 .cfg）") : QString()));
+                 writeCfg->isChecked() ? QStringLiteral("（已写入 .cfg）") : QString(),
+                 next.copyChangedResourcesOnJsonExport
+                     ? QStringLiteral("，导出 JSON 时同步变更资源")
+                     : QString()));
 }
 
 void MainWindow::onPublishProject() {

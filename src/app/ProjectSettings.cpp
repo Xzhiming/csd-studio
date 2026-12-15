@@ -161,6 +161,8 @@ ProjectSettings loadProjectSettings(const csdstudio::core::WorkspacePaths& paths
     } else if (fmt.compare(QStringLiteral("csb"), Qt::CaseInsensitive) == 0) {
         settings.exportFormat = ExportFormat::Csb;
     }
+    settings.copyChangedResourcesOnJsonExport =
+        stored.value(base + QStringLiteral("/copyChangedResourcesOnJsonExport"), false).toBool();
     return settings;
 }
 
@@ -177,6 +179,8 @@ bool saveProjectSettings(const csdstudio::core::WorkspacePaths& paths,
     stored.setValue(base + QStringLiteral("/exportFormat"),
                     settings.exportFormat == ExportFormat::Json ? QStringLiteral("json")
                                                                 : QStringLiteral("csb"));
+    stored.setValue(base + QStringLiteral("/copyChangedResourcesOnJsonExport"),
+                    settings.copyChangedResourcesOnJsonExport);
     stored.setValue(base + QStringLiteral("/updatedAt"),
                     QDateTime::currentDateTime().toString(Qt::ISODate));
 
