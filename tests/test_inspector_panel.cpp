@@ -585,6 +585,108 @@ static void testWheelDoesNotEditUntilFocused(const core::WorkspacePaths& paths) 
     assert(doc.selectedNode()->alpha == 127);
 }
 
+// X / Y / W / H each have their own px / % dropdown, backed by the node's
+// LayoutComponent flags and PrePosition / PreSize ratios.
+static void testPerAxisUnits(const core::WorkspacePaths& paths) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Box" ActionTag="3" ctype="PanelObjectData">
+        <Size X="400" Y="200" />
+        <Children><AbstractNodeData Name="Child" ActionTag="4" ctype="PanelObjectData">
+          <Size X="100" Y="50" />
+          <AnchorPoint />
+          <Position X="0" Y="40" />
+          <Scale ScaleX="1.0000" ScaleY="1.0000" />
+          <PrePosition />
+          <PreSize X="0.0000" Y="0.0000" />
+        </AbstractNodeData></Children>
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+    doc.setSelection({0, 0});
+    renderer::AssetCache cache(paths);
+    app::InspectorPanel panel(paths, &cache);
+    panel.setDocument(&doc);
+
+    auto combo = [&](const char* name) {
+        auto* c = panel.findChild<QComboBox*>(QString::fromLatin1(name));
+        assert(c);
+        return c;
+    };
+    auto spin = [&](const char* name) {
+        auto* s = panel.findChild<QDoubleSpinBox*>(QString::fromLatin1(name));
+        assert(s);
+        return s;
+    };
+    auto rebuild = [&]() {
+        QApplication::processEvents();
+        panel.refreshInspector(false);
+    };
+    for (const char* name : {"combo_unit_pos_x", "combo_unit_pos_y", "combo_unit_size_w",
+                             "combo_unit_size_h"}) {
+        assert(combo(name)->currentIndex() == 0 && combo(name)->isEnabled());
+    }
+    const std::string original = doc.session().xmlDocument().source();
+
+    // Only X switches to %: X shows 0 %, Y keeps its pixels.
+    combo("combo_unit_pos_x")->setCurrentIndex(1);
+    rebuild();
+    const auto* node = doc.selectedNode();
+    assert(node->posPercentXEnabled && !node->posPercentYEnabled);
+    assert(spin("spin_pos_x")->suffix() == QStringLiteral(" %"));
+    assert(spin("spin_pos_y")->suffix().isEmpty());
+    assert(std::fabs(spin("spin_pos_y")->value() - 40.0) < 1e-4);
+
+    // Typing 25 % on X moves it to 100 px and writes the ratio the loader reads,
+    // even though the zero ratio had left <PrePosition> empty.
+    spin("spin_pos_x")->setValue(25.0);
+    node = doc.selectedNode();
+    assert(std::fabs(node->position.x - 100.0f) < 1e-4f);
+    assert(std::fabs(node->position.y - 40.0f) < 1e-4f);
+    assert(std::fabs(node->prePosition.x - 0.25f) < 1e-4f);
+
+    // Size H alone switches to %: 50 / 200 = 25 %, W stays in px.
+    combo("combo_unit_size_h")->setCurrentIndex(1);
+    rebuild();
+    node = doc.selectedNode();
+    assert(node->sizePercentYEnabled && !node->sizePercentXEnabled);
+    assert(std::fabs(spin("spin_size_h")->value() - 25.0) < 1e-4);
+    assert(std::fabs(spin("spin_size_w")->value() - 100.0) < 1e-4);
+    spin("spin_size_h")->setValue(50.0);
+    node = doc.selectedNode();
+    assert(std::fabs(node->size.y - 100.0f) < 1e-4f);
+    assert(std::fabs(node->size.x - 100.0f) < 1e-4f);
+    assert(std::fabs(node->preSize.y - 0.5f) < 1e-4f);
+
+    // Undoing the unit switch restores px; the fast refresh path must notice.
+    assert(doc.session().undo()); // size H value
+    assert(doc.session().undo()); // size H unit
+    panel.refreshInspector(false);
+    assert(!doc.selectedNode()->sizePercentYEnabled);
+    assert(combo("combo_unit_size_h")->currentIndex() == 0);
+    assert(spin("spin_size_h")->suffix().isEmpty());
+
+    // Back to px drops the flag again; the X position stays where it was.
+    combo("combo_unit_pos_x")->setCurrentIndex(0);
+    rebuild();
+    node = doc.selectedNode();
+    assert(!node->posPercentXEnabled);
+    assert(std::fabs(spin("spin_pos_x")->value() - 100.0) < 1e-4);
+    const std::string reverted = doc.session().xmlDocument().source();
+    assert(reverted.find("PositionPercentXEnabled") == std::string::npos);
+    assert(reverted.find("PercentHeightEnable") == std::string::npos);
+    while (doc.session().undo()) {}
+    assert(doc.session().xmlDocument().source() == original);
+
+    // The scene root has no parent to measure against, so % is unavailable.
+    doc.setSelection({0});
+    panel.refreshInspector(true);
+    assert(!combo("combo_unit_size_w")->isEnabled());
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QTemporaryDir workspace;
@@ -603,6 +705,7 @@ int main(int argc, char** argv) {
     testAnchorPresetSelectionRefreshes(paths);
     testExtendedWidgetInspectors(paths);
     testWheelDoesNotEditUntilFocused(paths);
+    testPerAxisUnits(paths);
     testAtlasSourceAutoDetection();
     return 0;
 }

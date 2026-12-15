@@ -86,6 +86,64 @@ void InspectorPanel::scheduleInspectorRebuild() {
     QTimer::singleShot(0, this, [this]() { refreshInspector(true); });
 }
 
+bool InspectorPanel::applyAxisUnit(const std::vector<int>& scenePath, TransformAxis axis,
+                                   bool percent) {
+    if (!doc_) return false;
+    auto& session = doc_->session();
+    const csdstudio::core::SceneNode* node = session.nodeAt(scenePath);
+    if (!node || node->isSceneRoot) return false;
+    const csdstudio::core::SceneNode* parent = session.parentOf(scenePath);
+    const float pw = parent ? parent->size.x : 0.0f;
+    const float ph = parent ? parent->size.y : 0.0f;
+    const bool isPosition = axis == TransformAxis::PosX || axis == TransformAxis::PosY;
+    const bool isHorizontal = axis == TransformAxis::PosX || axis == TransformAxis::SizeW;
+    // A percentage needs a parent extent to be measured against.
+    if (percent && (isHorizontal ? pw : ph) <= 0.0f) return false;
+
+    // Cocos Studio writes PositionPercentXEnabled for position and both
+    // PercentWidthEnable / PercentWidthEnabled for size. The loader accepts the
+    // legacy PositionPercentXEnable too, so an existing one is kept in step.
+    std::vector<std::string> flags;
+    if (isPosition) {
+        const std::string name = isHorizontal ? "PositionPercentXEnabled" : "PositionPercentYEnabled";
+        const std::string legacy = isHorizontal ? "PositionPercentXEnable" : "PositionPercentYEnable";
+        flags.push_back(name);
+        const auto* el = session.xmlDocument().elementAt(node->xmlPath);
+        if (el && el->findAttr(legacy)) flags.push_back(legacy);
+    } else if (isHorizontal) {
+        flags = {"PercentWidthEnable", "PercentWidthEnabled"};
+    } else {
+        flags = {"PercentHeightEnable", "PercentHeightEnabled"};
+    }
+
+    // The ratio the loader reads when the flag is on. Written before the flag so
+    // the node never has percent layout enabled with a stale ratio.
+    const std::string preTag = isPosition ? "PrePosition" : "PreSize";
+    const csdstudio::core::Vec2f pixels = isPosition ? node->position : node->size;
+    const std::string label = "切换单位";
+    const std::string mergeKey = "insp-unit";
+    editController_.sealMergeGroup();
+    bool changed = false;
+    if (percent) {
+        using csdstudio::core::CsdEditorSession;
+        if (pw > 0.0f) {
+            changed |= editController_.setNodeChildAttr(
+                scenePath, preTag, "X", CsdEditorSession::formatFloat4(pixels.x / pw), label, mergeKey);
+        }
+        if (ph > 0.0f) {
+            changed |= editController_.setNodeChildAttr(
+                scenePath, preTag, "Y", CsdEditorSession::formatFloat4(pixels.y / ph), label, mergeKey);
+        }
+    }
+    // "False" is a Cocos Studio default, so switching back to px drops the flag.
+    for (const std::string& flag : flags) {
+        changed |= editController_.setNodeAttr(scenePath, flag, percent ? "True" : "False", label,
+                                               mergeKey);
+    }
+    editController_.sealMergeGroup();
+    return changed;
+}
+
 bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
                                            const std::string& xmlTag,
                                            const csdstudio::core::ResourceSpec& spec) {
@@ -240,9 +298,12 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
     }
 
     const auto* node = doc_->selectedNode();
+    const inspector::AxisPercent units = inspector::axisPercentOf(*node);
+    const bool sameUnits = units.posX == builtPosXPercent_ && units.posY == builtPosYPercent_ &&
+                           units.sizeW == builtSizeWPercent_ && units.sizeH == builtSizeHPercent_;
     // Fast in-place update for live canvas drag / resize / inspector typing on the same selected node
     if (!forceRebuild && hasBuiltPath_ && builtScenePath_ == node->scenePath &&
-        builtCtype_ == node->ctype && formContainer_ &&
+        builtCtype_ == node->ctype && sameUnits && formContainer_ &&
         doc_->selectionPaths().size() <= 1) {
         auto syncDouble = [&](const QString& objName, double val) {
             if (auto* sb = formContainer_->findChild<QDoubleSpinBox*>(objName)) {
@@ -257,22 +318,14 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
         const csdstudio::core::SceneNode* parent = doc_->session().parentOf(node->scenePath);
         const double parentW = parent ? static_cast<double>(parent->size.x) : 0.0;
         const double parentH = parent ? static_cast<double>(parent->size.y) : 0.0;
-        const double posX = (posUnitMode_ == 1 && parentW > 0.0)
-                                ? node->position.x / parentW * 100.0
-                                : node->position.x;
-        const double posY = (posUnitMode_ == 1 && parentH > 0.0)
-                                ? node->position.y / parentH * 100.0
-                                : node->position.y;
-        const double sizeW = (sizeUnitMode_ == 1 && parentW > 0.0)
-                                 ? node->size.x / parentW * 100.0
-                                 : node->size.x;
-        const double sizeH = (sizeUnitMode_ == 1 && parentH > 0.0)
-                                 ? node->size.y / parentH * 100.0
-                                 : node->size.y;
-        syncDouble(QStringLiteral("spin_pos_x"), posX);
-        syncDouble(QStringLiteral("spin_pos_y"), posY);
-        syncDouble(QStringLiteral("spin_size_w"), sizeW);
-        syncDouble(QStringLiteral("spin_size_h"), sizeH);
+        syncDouble(QStringLiteral("spin_pos_x"),
+                   inspector::axisDisplayValue(node->position.x, parentW, units.posX));
+        syncDouble(QStringLiteral("spin_pos_y"),
+                   inspector::axisDisplayValue(node->position.y, parentH, units.posY));
+        syncDouble(QStringLiteral("spin_size_w"),
+                   inspector::axisDisplayValue(node->size.x, parentW, units.sizeW));
+        syncDouble(QStringLiteral("spin_size_h"),
+                   inspector::axisDisplayValue(node->size.y, parentH, units.sizeH));
         auto syncSizeLabel = [&](const QString& objName, double val) {
             if (auto* label = formContainer_->findChild<QLabel*>(objName)) {
                 const QString text = inspector::formatSizeNumber(val);
@@ -308,6 +361,11 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     hasBuiltPath_ = true;
     builtScenePath_ = node.scenePath;
     builtCtype_ = node.ctype;
+    const inspector::AxisPercent builtUnits = inspector::axisPercentOf(node);
+    builtPosXPercent_ = builtUnits.posX;
+    builtPosYPercent_ = builtUnits.posY;
+    builtSizeWPercent_ = builtUnits.sizeW;
+    builtSizeHPercent_ = builtUnits.sizeH;
     const std::vector<int> path = node.scenePath;
     const std::string ct = node.ctype;
 
