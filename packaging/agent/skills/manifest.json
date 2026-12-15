@@ -3,8 +3,8 @@
   "skills": [
     {
       "name": "csd-ui-composition",
-      "revision": 1,
-      "sha256": "e1b7e5be03801b677131fd526e93a3d891f359fd44374f5b848827e989763def",
+      "revision": 2,
+      "sha256": "d0c5992c4a58f46c41f62e28955d84ccdff7f3a7bbec445c5158d90a7401432f",
       "description": "Build and adjust Cocos Studio UI hierarchy, coordinates, anchors, percent layout, margins and alignment without breaking runtime layout.",
       "tools": [
         "get_hierarchy",
@@ -12,6 +12,7 @@
         "get_nodes",
         "find_nodes",
         "create_node",
+        "patch_nodes",
         "set_node_transform",
         "set_layout",
         "align_nodes",
@@ -120,8 +121,8 @@
     },
     {
       "name": "csd-design-to-ui",
-      "revision": 6,
-      "sha256": "af5616e8767b7373594797322af7d96db80b5d4765ba5022f12e52316cd3498d",
+      "revision": 7,
+      "sha256": "aee065e62f4dbda4af93714d0877688558507f51c3f6406d929eb159cecec3c2",
       "description": "Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy and properties, then verify with a viewport capture.",
       "tools": [
         "read_skill",
@@ -139,6 +140,7 @@
         "get_nodes",
         "find_nodes",
         "create_node",
+        "patch_nodes",
         "duplicate_nodes",
         "set_node_transform",
         "set_layout",

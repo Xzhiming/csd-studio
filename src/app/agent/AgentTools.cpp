@@ -15,6 +15,7 @@ void registerEditTools(ToolRegistry& registry, AgentBridge& bridge) {
     registerAtlasTools(registry, bridge);
     registerTimelineTools(registry, bridge);
     registerDocumentTools(registry, bridge);
+    registerPatchTools(registry, bridge);
     registerTurnTools(registry, bridge);
 }
 

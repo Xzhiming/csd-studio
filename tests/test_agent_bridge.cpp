@@ -33,8 +33,10 @@
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentPromptImages.h"
 #include "app/agent/AgentSkills.h"
+#include "app/agent/AgentToolSupport.h"
 #include "app/agent/AgentTypes.h"
 #include "app/agent/LiveContext.h"
+#include "app/services/NodeEditService.h"
 #include "app/atlas/AtlasAuthoring.h"
 #include "core/workspace/WorkspacePaths.h"
 
@@ -6305,6 +6307,454 @@ int main(int argc, char** argv) {
         assert(host.document.session().findByName("LoopButton") == nullptr);
     }
 
+    // patch_nodes and create_node initial fields: multi-node / multi-field
+    // writes coalesce into one undo step, review is deferred until the batch
+    // succeeds, and any failure rolls the whole batch back.
+    {
+        const std::string sourceBeforePatch =
+            host.document.session().xmlDocument().source();
+        const std::size_t baseCount = host.document.session().sceneNodeCount();
+        const AgentBridge::Turn patchTurn = bridge.beginTurn(Profile::Edit);
+        const QString patchSession = initSession(port, patchTurn.token.toLatin1());
+
+        auto callPatch = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, patchTurn.token.toLatin1(), patchSession, tool,
+                            arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRevision = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+        auto errorCode = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+
+        // create_node with initial fields is one undo step.
+        QString createdId;
+        {
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("PatchCreated"));
+            arguments.insert(QStringLiteral("position"),
+                             QJsonObject{{QStringLiteral("x"), 10},
+                                         {QStringLiteral("y"), 20}});
+            arguments.insert(QStringLiteral("size"),
+                             QJsonObject{{QStringLiteral("width"), 120},
+                                         {QStringLiteral("height"), 60}});
+            arguments.insert(QStringLiteral("alpha"), 128);
+            arguments.insert(QStringLiteral("visible"), false);
+            arguments.insert(QStringLiteral("props"),
+                             QJsonObject{{QStringLiteral("TouchEnable"), true}});
+            arguments.insert(QStringLiteral("resource"),
+                             QJsonObject{{QStringLiteral("slot"),
+                                          QStringLiteral("NormalFileData")},
+                                         {QStringLiteral("path"),
+                                          QStringLiteral("images/bg.png")}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("create_node"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            createdId = data.value(QStringLiteral("nodeId")).toString();
+            assert(!createdId.isEmpty());
+            assert(host.document.session().sceneNodeCount() == baseCount + 1);
+            const csdstudio::core::SceneNode* node =
+                host.document.session().findByName("PatchCreated");
+            assert(node != nullptr);
+            assert(node->alpha == 128);
+            assert(!node->visibleForFrame);
+            assert(node->touchEnabled);
+            assert(node->normalFileData.path == "images/bg.png");
+            assert(host.document.session().undoCursor() == cursorBefore + 1);
+        }
+
+        // Invalid initial resource rolls the creation back completely.
+        {
+            const std::string sourceBeforeFailedCreate =
+                host.document.session().xmlDocument().source();
+            const std::size_t countBefore = host.document.session().sceneNodeCount();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("PatchBad"));
+            arguments.insert(QStringLiteral("resource"),
+                             QJsonObject{{QStringLiteral("slot"),
+                                          QStringLiteral("NormalFileData")},
+                                         {QStringLiteral("path"),
+                                          QStringLiteral("images/missing.png")}});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("create_node"), arguments);
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            assert(errorCode(structured) == QStringLiteral("NOT_FOUND"));
+            assert(host.document.session().sceneNodeCount() == countBefore);
+            assert(host.document.session().findByName("PatchBad") == nullptr);
+            assert(host.document.session().xmlDocument().source() == sourceBeforeFailedCreate);
+            assert(host.document.session().undoCursor() == cursorBefore);
+        }
+
+        // Unknown create_node field is rejected before anything is written.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("bogusField"), 1);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callPatch(QStringLiteral("create_node"), arguments)) ==
+                   QStringLiteral("UNSUPPORTED"));
+        }
+
+        // A second node to patch together with the first.
+        QString otherId;
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            arguments.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("name"), QStringLiteral("PatchOther"));
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("create_node"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            otherId = structured.value(QStringLiteral("data"))
+                          .toObject()
+                          .value(QStringLiteral("nodeId"))
+                          .toString();
+            assert(!otherId.isEmpty());
+        }
+
+        // One patch_nodes call edits two nodes and many fields as one undo step.
+        {
+            const int reviewBefore = bridge.turnReview(patchTurn.turnId).nodeChanges.size();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            const qint64 revisionBefore = currentRevision();
+            QJsonObject first;
+            first.insert(QStringLiteral("nodeId"), createdId);
+            first.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 50}, {QStringLiteral("y"), 60}});
+            first.insert(QStringLiteral("alpha"), 200);
+            first.insert(QStringLiteral("color"),
+                         QJsonObject{{QStringLiteral("r"), 10}, {QStringLiteral("g"), 20},
+                                     {QStringLiteral("b"), 30}, {QStringLiteral("a"), 255}});
+            first.insert(QStringLiteral("props"), QJsonObject{{QStringLiteral("ZOrder"), 5}});
+            QJsonObject second;
+            second.insert(QStringLiteral("nodeId"), otherId);
+            second.insert(QStringLiteral("name"), QStringLiteral("PatchRenamed"));
+            second.insert(QStringLiteral("position"),
+                          QJsonObject{{QStringLiteral("x"), 7}, {QStringLiteral("y"), 8}});
+            second.insert(QStringLiteral("props"),
+                          QJsonObject{{QStringLiteral("TouchEnable"), false}});
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{first, second});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("changed")).toBool());
+            assert(data.value(QStringLiteral("changedNodes")).toInt() == 2);
+            assert(currentRevision() > revisionBefore);
+            assert(host.document.session().undoCursor() == cursorBefore + 1);
+            assert(QString::fromStdString(host.document.session().undoLabel()) ==
+                   QStringLiteral("批量修改节点"));
+
+            const csdstudio::core::SceneNode* firstNode =
+                host.document.session().findByName("PatchCreated");
+            assert(firstNode != nullptr);
+            assert(firstNode->position.x == 50.0f && firstNode->position.y == 60.0f);
+            assert(firstNode->alpha == 200);
+            assert(firstNode->color.r == 10 && firstNode->color.g == 20 &&
+                   firstNode->color.b == 30 && firstNode->color.a == 255);
+            assert(firstNode->zOrder == 5);
+            const csdstudio::core::SceneNode* secondNode =
+                host.document.session().findByName("PatchRenamed");
+            assert(secondNode != nullptr);
+            assert(secondNode->position.x == 7.0f && secondNode->position.y == 8.0f);
+            assert(!secondNode->touchEnabled);
+            assert(bridge.turnReview(patchTurn.turnId).nodeChanges.size() > reviewBefore);
+        }
+
+        // Re-applying the same values is a no-op and adds no undo step.
+        {
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            const qint64 revisionBefore = currentRevision();
+            QJsonObject item;
+            item.insert(QStringLiteral("nodeId"), otherId);
+            item.insert(QStringLiteral("position"),
+                        QJsonObject{{QStringLiteral("x"), 7}, {QStringLiteral("y"), 8}});
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{item});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(!structured.value(QStringLiteral("data"))
+                        .toObject()
+                        .value(QStringLiteral("changed"))
+                        .toBool());
+            assert(host.document.session().undoCursor() == cursorBefore);
+            assert(currentRevision() == revisionBefore);
+        }
+
+        // Stale revision is rejected before any write.
+        {
+            QJsonObject item;
+            item.insert(QStringLiteral("nodeId"), otherId);
+            item.insert(QStringLiteral("alpha"), 1);
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{item});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision() + 5);
+            assert(errorCode(callPatch(QStringLiteral("patch_nodes"), arguments)) ==
+                   QStringLiteral("STALE_REVISION"));
+        }
+
+        // Unknown field fails validation before the first item is written.
+        {
+            const std::string sourceBefore = host.document.session().xmlDocument().source();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            QJsonObject first;
+            first.insert(QStringLiteral("nodeId"), otherId);
+            first.insert(QStringLiteral("alpha"), 33);
+            QJsonObject second;
+            second.insert(QStringLiteral("nodeId"), createdId);
+            second.insert(QStringLiteral("bogus"), 1);
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{first, second});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callPatch(QStringLiteral("patch_nodes"), arguments)) ==
+                   QStringLiteral("UNSUPPORTED"));
+            assert(host.document.session().xmlDocument().source() == sourceBefore);
+            assert(host.document.session().undoCursor() == cursorBefore);
+        }
+
+        // A semantic failure in a later item rolls back earlier items and the
+        // review entries they produced.
+        {
+            const std::string sourceBefore = host.document.session().xmlDocument().source();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            const int reviewBefore = bridge.turnReview(patchTurn.turnId).nodeChanges.size();
+            QJsonObject first;
+            first.insert(QStringLiteral("nodeId"), otherId);
+            first.insert(QStringLiteral("alpha"), 44);
+            first.insert(QStringLiteral("position"),
+                         QJsonObject{{QStringLiteral("x"), 111}, {QStringLiteral("y"), 222}});
+            QJsonObject second;
+            second.insert(QStringLiteral("nodeId"), createdId);
+            second.insert(QStringLiteral("resource"),
+                          QJsonObject{{QStringLiteral("slot"), QStringLiteral("NormalFileData")},
+                                      {QStringLiteral("path"),
+                                       QStringLiteral("images/missing.png")}});
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{first, second});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject error = structured.value(QStringLiteral("error")).toObject();
+            assert(error.value(QStringLiteral("code")).toString() ==
+                   QStringLiteral("NOT_FOUND"));
+            assert(error.value(QStringLiteral("message")).toString().contains(
+                QStringLiteral("第 2 项")));
+            assert(error.value(QStringLiteral("details"))
+                       .toObject()
+                       .value(QStringLiteral("currentRevision"))
+                       .toVariant()
+                       .toLongLong() == currentRevision());
+            assert(host.document.session().xmlDocument().source() == sourceBefore);
+            assert(host.document.session().undoCursor() == cursorBefore);
+            assert(bridge.turnReview(patchTurn.turnId).nodeChanges.size() == reviewBefore);
+            const csdstudio::core::SceneNode* otherNode =
+                host.document.session().findByName("PatchRenamed");
+            assert(otherNode != nullptr);
+            assert(otherNode->alpha == 255);
+        }
+
+        // Text, layout, transform and scale9 fields can be mixed in one batch.
+        {
+            QJsonObject textArgs;
+            textArgs.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            textArgs.insert(QStringLiteral("ctype"), QStringLiteral("TextObjectData"));
+            textArgs.insert(QStringLiteral("name"), QStringLiteral("PatchText"));
+            textArgs.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject createdText =
+                callPatch(QStringLiteral("create_node"), textArgs);
+            assert(createdText.value(QStringLiteral("ok")).toBool());
+            const QString textId = createdText.value(QStringLiteral("data"))
+                                       .toObject()
+                                       .value(QStringLiteral("nodeId"))
+                                       .toString();
+            assert(!textId.isEmpty());
+
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            QJsonObject textItem;
+            textItem.insert(QStringLiteral("nodeId"), textId);
+            textItem.insert(QStringLiteral("text"), QStringLiteral("Batch"));
+            textItem.insert(QStringLiteral("fontSize"), 24);
+            textItem.insert(QStringLiteral("align"), QStringLiteral("right"));
+            textItem.insert(QStringLiteral("outline"),
+                            QJsonObject{{QStringLiteral("enabled"), true},
+                                        {QStringLiteral("size"), 1}});
+            textItem.insert(QStringLiteral("shadow"),
+                            QJsonObject{{QStringLiteral("enabled"), true},
+                                        {QStringLiteral("offset"),
+                                         QJsonObject{{QStringLiteral("x"), 2},
+                                                     {QStringLiteral("y"), -3}}}});
+            QJsonObject otherItem;
+            otherItem.insert(QStringLiteral("nodeId"), otherId);
+            otherItem.insert(QStringLiteral("layout"),
+                             QJsonObject{{QStringLiteral("margins"),
+                                          QJsonObject{{QStringLiteral("left"), 12},
+                                                      {QStringLiteral("top"), 8}}}});
+            otherItem.insert(QStringLiteral("flip"), QJsonObject{{QStringLiteral("x"), true}});
+            otherItem.insert(QStringLiteral("anchor"),
+                             QJsonObject{{QStringLiteral("x"), 0.2},
+                                         {QStringLiteral("y"), 0.3}});
+            otherItem.insert(QStringLiteral("scale"),
+                             QJsonObject{{QStringLiteral("x"), 2}, {QStringLiteral("y"), 3}});
+            QJsonObject scale9Item;
+            scale9Item.insert(QStringLiteral("nodeId"), createdId);
+            scale9Item.insert(QStringLiteral("scale9"),
+                              QJsonObject{{QStringLiteral("enabled"), true},
+                                          {QStringLiteral("left"), 10},
+                                          {QStringLiteral("right"), 10},
+                                          {QStringLiteral("top"), 5},
+                                          {QStringLiteral("bottom"), 5}});
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"),
+                             QJsonArray{textItem, otherItem, scale9Item});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured =
+                callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("changedNodes")).toInt() == 3);
+            assert(host.document.session().undoCursor() == cursorBefore + 1);
+
+            const csdstudio::core::SceneNode* textNode =
+                host.document.session().findByName("PatchText");
+            assert(textNode != nullptr);
+            assert(textNode->labelText == "Batch");
+            assert(textNode->fontSize == 24);
+            assert(textNode->hAlign == "HT_Right");
+            assert(textNode->outlineEnabled && textNode->outlineSize == 1);
+            assert(textNode->shadowEnabled);
+            assert(textNode->shadowOffset.x == 2.0f && textNode->shadowOffset.y == -3.0f);
+
+            const csdstudio::core::SceneNode* layoutNode =
+                host.document.session().findByName("PatchRenamed");
+            assert(layoutNode != nullptr);
+            assert(std::fabs(layoutNode->leftMargin - 12.0f) < 1e-4f);
+            assert(std::fabs(layoutNode->topMargin - 8.0f) < 1e-4f);
+            assert(layoutNode->flipX);
+            assert(std::fabs(layoutNode->anchorPoint.x - 0.2f) < 1e-4f);
+            assert(std::fabs(layoutNode->anchorPoint.y - 0.3f) < 1e-4f);
+            assert(std::fabs(layoutNode->scale.x - 2.0f) < 1e-4f);
+            assert(std::fabs(layoutNode->scale.y - 3.0f) < 1e-4f);
+
+            const csdstudio::core::SceneNode* imageNode =
+                host.document.session().findByName("PatchCreated");
+            assert(imageNode != nullptr);
+            assert(imageNode->scale9Enabled);
+            assert(imageNode->leftEdge == 10 && imageNode->rightEdge == 10);
+            assert(imageNode->topEdge == 5 && imageNode->bottomEdge == 5);
+            assert(imageNode->scale9Width == 80.0f && imageNode->scale9Height == 40.0f);
+        }
+
+        assert(bridge.endTurn(patchTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(patchTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == sourceBeforePatch);
+        assert(host.document.session().sceneNodeCount() == baseCount);
+    }
+
+    // A failed batch that never wrote anything must preserve an existing redo branch.
+    {
+        const std::string baseSource = host.document.session().xmlDocument().source();
+        const std::size_t baseCount = host.document.session().sceneNodeCount();
+        const AgentBridge::Turn redoTurn = bridge.beginTurn(Profile::Edit);
+        const QString redoSession = initSession(port, redoTurn.token.toLatin1());
+        auto callRedo = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, redoTurn.token.toLatin1(), redoSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto currentRev = [&]() {
+            return static_cast<qint64>(host.document.session().revision());
+        };
+
+        QJsonObject createArgs;
+        createArgs.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+        createArgs.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+        createArgs.insert(QStringLiteral("name"), QStringLiteral("RedoNode"));
+        createArgs.insert(QStringLiteral("expectedRevision"), currentRev());
+        const QJsonObject created = callRedo(QStringLiteral("create_node"), createArgs);
+        assert(created.value(QStringLiteral("ok")).toBool());
+        assert(host.document.session().findByName("RedoNode") != nullptr);
+
+        assert(host.document.session().undo());
+        assert(host.document.session().canRedo());
+        assert(host.document.session().findByName("RedoNode") == nullptr);
+
+        // Fails in set_node_text before writing: root is not a text control.
+        QJsonObject badItem;
+        badItem.insert(QStringLiteral("nodeId"), QStringLiteral("root"));
+        badItem.insert(QStringLiteral("text"), QStringLiteral("nope"));
+        QJsonObject patchArgs;
+        patchArgs.insert(QStringLiteral("patches"), QJsonArray{badItem});
+        patchArgs.insert(QStringLiteral("expectedRevision"), currentRev());
+        const QJsonObject failed =
+            callRedo(QStringLiteral("patch_nodes"), patchArgs);
+        assert(!failed.value(QStringLiteral("ok")).toBool());
+        assert(host.document.session().canRedo());
+        assert(host.document.session().redo());
+        assert(host.document.session().findByName("RedoNode") != nullptr);
+
+        assert(bridge.endTurn(redoTurn.turnId));
+        QString undoError;
+        assert(bridge.undoTurn(redoTurn.turnId, &undoError));
+        assert(host.document.session().xmlDocument().source() == baseSource);
+        assert(host.document.session().sceneNodeCount() == baseCount);
+    }
+
+    // Composite attribute writes must not over-undo pre-existing history when a
+    // sub-write fails after the batch has already merged into one undo step.
+    {
+        using namespace csdstudio::app::agent::tools;
+        auto& session = host.document.session();
+        const std::string originalSource = session.xmlDocument().source();
+        const std::size_t originalCursor = session.undoCursor();
+        const csdstudio::core::SceneNode* start =
+            session.findByName("StartButton");
+        assert(start != nullptr);
+        const std::vector<int> path = start->scenePath;
+        csdstudio::app::NodeEditService edits(&host.document);
+        session.setEditContext("agent", "helper-test");
+        assert(edits.setAttr(path, "Alpha", "7", "Baseline"));
+        const std::string baselineSource = session.xmlDocument().source();
+        const std::size_t baselineCursor = session.undoCursor();
+
+        bool anyApplied = true;
+        const std::vector<std::pair<std::string, std::string>> ops = {
+            {"Alpha", "10"}, {"Rotation", "5"}, {"Alpha", "10"}};
+        assert(!applyAttrOps(ops, edits, path, QStringLiteral("Test Batch"),
+                             &anyApplied, "helper-merge"));
+        // With a merge key the helper leaves the merged step for the caller.
+        assert(session.undoCursor() == baselineCursor + 1);
+
+        // The caller's rollback reverts the whole merged step in one undo.
+        assert(session.undo());
+        assert(session.undoCursor() == baselineCursor);
+        assert(session.xmlDocument().source() == baselineSource);
+        session.discardRedo();
+        session.sealMergeGroup();
+        // The step that existed before the batch is still intact.
+        assert(session.undo());
+        assert(session.xmlDocument().source() == originalSource);
+        session.discardRedo();
+        session.clearEditContext();
+        assert(session.undoCursor() == originalCursor);
+    }
+
     // Tool-surface regression budget: tool definitions are sent on every
     // session start and resume, so their size is a real context cost. These
     // ceilings sit above today's sizes; crossing one means the surface grew
@@ -6318,8 +6768,8 @@ int main(int argc, char** argv) {
         };
         const Budget budgets[] = {
             {Profile::Read, "Read", 26, 20000},
-            {Profile::Edit, "Edit", 58, 56000},
-            {Profile::Full, "Full", 58, 57000},
+            {Profile::Edit, "Edit", 58, 60000},
+            {Profile::Full, "Full", 58, 61000},
         };
         for (const Budget& budget : budgets) {
             const QJsonArray tools = bridge.tools().toolsJson(budget.profile);

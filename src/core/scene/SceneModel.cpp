@@ -1050,7 +1050,8 @@ bool CsdEditorSession::setNodeAttr(const std::vector<int>& scenePath,
 
 bool CsdEditorSession::removeNodeAttr(const std::vector<int>& scenePath,
                                       const std::string& attrName,
-                                      const std::string& label) {
+                                      const std::string& label,
+                                      const std::string& mergeKey) {
     const SceneNode* target = nodeAt(scenePath);
     if (!target) return false;
     const XmlElement* el = xmlDoc_.elementAt(target->xmlPath);
@@ -1062,6 +1063,7 @@ bool CsdEditorSession::removeNodeAttr(const std::vector<int>& scenePath,
     XmlDocument nextDoc = xmlDoc_.applyPatch(*maybePatch, &inv);
     UndoStep step;
     step.label = label.empty() ? ("Remove " + attrName) : label;
+    step.mergeKey = mergeKey;
     step.forwardPatches.push_back(*maybePatch);
     step.inversePatches.push_back(std::move(inv));
     xmlDoc_ = std::move(nextDoc);
@@ -1139,7 +1141,8 @@ bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
 
 bool CsdEditorSession::applyNodeTransform(const std::vector<int>& scenePath,
                                           const TransformEdit& edit,
-                                          const std::string& label) {
+                                          const std::string& label,
+                                          const std::string& mergeKey) {
     const SceneNode* node = nodeAt(scenePath);
     if (!node || !edit.any()) return false;
 
@@ -1210,7 +1213,7 @@ bool CsdEditorSession::applyNodeTransform(const std::vector<int>& scenePath,
         }
     }
 
-    return applyNodeOps(scenePath, ops, label, "");
+    return applyNodeOps(scenePath, ops, label, mergeKey);
 }
 
 bool CsdEditorSession::setNodeMargin(const std::vector<int>& scenePath,
@@ -1320,13 +1323,14 @@ bool CsdEditorSession::setNodeColor(const std::vector<int>& scenePath,
 
 bool CsdEditorSession::setNodeResource(const std::vector<int>& scenePath,
                                        const std::string& resourceChildTag,
-                                       const ResourceSpec& spec) {
+                                       const ResourceSpec& spec,
+                                       const std::string& mergeKey) {
     return applyNodeOps(scenePath,
                         {{resourceChildTag, "Type", spec.type},
                          {resourceChildTag, "Path", spec.path},
                          {resourceChildTag, "Plist", spec.plist}},
                         "Change " + resourceChildTag,
-                        "");
+                        mergeKey);
 }
 
 bool CsdEditorSession::setNodesAttr(const std::vector<std::vector<int>>& scenePaths,
@@ -1603,6 +1607,7 @@ bool CsdEditorSession::addNode(const std::vector<int>& parentScenePath,
 
     UndoStep step;
     step.label = "Add " + nodeName;
+    step.mergeKey = options.mergeKey;
     step.forwardPatches.push_back(patch);
     step.inversePatches.push_back(std::move(inverse));
 
@@ -1637,13 +1642,14 @@ bool CsdEditorSession::removeNode(const std::vector<int>& scenePath) {
     return true;
 }
 
-bool CsdEditorSession::renameNode(const std::vector<int>& scenePath, const std::string& newName) {
+bool CsdEditorSession::renameNode(const std::vector<int>& scenePath, const std::string& newName,
+                                  const std::string& mergeKey) {
     const SceneNode* node = nodeAt(scenePath);
     // The scene root is a real <ObjectData> element too; renaming it only patches
     // its Name attribute, so it is allowed (delete/move/duplicate still are not).
     if (!node || newName.empty()) return false;
     if (node->name == newName) return false;
-    return setNodeAttr(scenePath, "Name", newName, "Rename Node");
+    return setNodeAttr(scenePath, "Name", newName, "Rename Node", mergeKey);
 }
 
 bool CsdEditorSession::moveNode(const std::vector<int>& scenePath,

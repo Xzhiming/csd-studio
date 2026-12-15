@@ -66,6 +66,22 @@ public:
     // Breaks coalescing so the next edit with the same mergeKey starts a fresh undo step (e.g. on mouse release).
     void sealMergeGroup();
 
+    // Replaces the label of the step under the cursor. Composite tools use this
+    // to name the merged step after the batch instead of the first sub-edit.
+    void setTopStepLabel(const std::string& label) {
+        if (cursor_ > 0) steps_[cursor_ - 1].label = label;
+    }
+
+    // Drops the redo steps above the cursor. Composite tools call this after
+    // rolling back their own failed batch so it leaves no redo history.
+    void discardRedo() {
+        if (cursor_ < steps_.size()) {
+            if (cleanValid_ && cleanCursor_ > cursor_) cleanValid_ = false;
+            steps_.resize(cursor_);
+        }
+        mergeOpen_ = false;
+    }
+
     XmlDocument undo(const XmlDocument& current) const;
     void commitUndo() {
         if (cursor_ > 0) --cursor_;

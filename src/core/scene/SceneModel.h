@@ -373,6 +373,9 @@ public:
     std::string undoLabel() const { return undoStack_.undoLabel(); }
     std::string redoLabel() const { return undoStack_.redoLabel(); }
     void sealMergeGroup() { undoStack_.sealMergeGroup(); }
+    // Drops the redo branch above the cursor (used after a failed batch rollback).
+    void discardRedo() { undoStack_.discardRedo(); }
+    void setUndoTopLabel(const std::string& label) { undoStack_.setTopStepLabel(label); }
     bool undo();
     bool redo();
 
@@ -450,7 +453,8 @@ public:
 
     bool removeNodeAttr(const std::vector<int>& scenePath,
                         const std::string& attrName,
-                        const std::string& label = "");
+                        const std::string& label = "",
+                        const std::string& mergeKey = "");
 
     bool setNodeChildAttr(const std::vector<int>& scenePath,
                           const std::string& childTagName,
@@ -470,7 +474,8 @@ public:
     // per-field setters (position keeps LayoutComponent margins/PrePosition in sync).
     bool applyNodeTransform(const std::vector<int>& scenePath,
                             const TransformEdit& edit,
-                            const std::string& label = "Transform Node");
+                            const std::string& label = "Transform Node",
+                            const std::string& mergeKey = "");
 
     // Move the node so the given layout margin edge matches `value`
     // ("LeftMargin" / "RightMargin" / "TopMargin" / "BottomMargin").
@@ -508,7 +513,8 @@ public:
 
     bool setNodeResource(const std::vector<int>& scenePath,
                          const std::string& resourceChildTag,
-                         const ResourceSpec& spec);
+                         const ResourceSpec& spec,
+                         const std::string& mergeKey = "");
 
     // ---------------------------------------------------------------------
     // Timeline animation editing (byte-exact, fully undoable):
@@ -628,6 +634,9 @@ public:
         bool hasSize = false;      // Otherwise the per-ctype default size is used
         Vec2f size{0.0f, 0.0f};
         int insertIndex = -1;      // -1 => append as the last child
+        // Non-empty coalesces the creation step with following attribute writes
+        // that share the key (create_node initial properties, patch_nodes).
+        std::string mergeKey;
     };
 
     // Creates a new Cocos Studio node of `ctype` under `parentScenePath` and returns its new path.
@@ -638,7 +647,8 @@ public:
 
     bool removeNode(const std::vector<int>& scenePath);
 
-    bool renameNode(const std::vector<int>& scenePath, const std::string& newName);
+    bool renameNode(const std::vector<int>& scenePath, const std::string& newName,
+                    const std::string& mergeKey = "");
 
     // Deep-copies the node (and its subtree) as the next sibling, with unique Name/Tag/ActionTag.
     bool duplicateNode(const std::vector<int>& scenePath,

@@ -55,18 +55,26 @@
 
 **方案**：
 
-- [ ] 新增 `patch_nodes(docId, expectedRevision, patches[])`，每项
-  `{nodeId, transform?, layout?, alpha?, visible?, color?, text?, resource?, scale9?, props?}`。
-- [ ] 字段语义、校验和错误码复用现有单项工具的处理函数，不另写一套。
-- [ ] **先整体校验再写入**：任一项失败则整批不写，返回失败项下标与原因。
-- [ ] 整批合并为**一个撤销步骤**；Review 按节点逐条记录 `before → after`。
-- [ ] 设上限（例如 200 项），防止一次调用撑爆撤销栈和 Review。
-- [ ] 现有单项工具保留，不改契约。
-- [ ] Skill（`csd-ui-composition`、`csd-design-to-ui`）改为优先用 `patch_nodes` 批量改。
-- [ ] 测试：多节点多属性、部分非法时整批回滚、一次撤销完整还原、Review 记录完整、
-  工具面字节回归上限同步更新。
+- [x] 新增 `patch_nodes(docId, expectedRevision, patches[])`，每项
+  `{nodeId, ...}`，字段覆盖 `name / position / size / anchor / scale / rotationSkew /
+  flip / alpha / visible / color / text / fontSize / align / outline / shadow / props /
+  resource / layout / scale9`。
+- [x] 字段语义、校验和错误码复用现有单项工具的处理函数，不另写一套
+  （`AgentNodePatch.cpp` 派发到子工具 handler）。
+- [x] **先整体校验再写入**：任一项失败则整批不写，返回失败项下标与原因；
+  语义错误（资源不存在等）在写入后失败时回滚整个合并步骤。
+- [x] 整批合并为**一个撤销步骤**（`mergeKey`），撤销标签为「批量修改节点」；
+  Review 整批成功后才按子工具产生的顺序逐条记录。
+- [x] 设上限 200 项，防止一次调用撑爆撤销栈和 Review。
+- [x] 现有单项工具保留，不改契约。
+- [x] Skill（`csd-ui-composition`、`csd-design-to-ui`）改为优先用 `patch_nodes` 批量改。
+- [x] 测试：多节点多属性（含 text / layout / scale9 / flip / anchor / scale）、
+  部分非法时整批回滚且不留 redo、一次撤销完整还原、Review 记录完整、
+  失败结果带 `currentRevision`、工具面字节回归上限同步更新。
 
 **验收**：日志中 15+ 次的连续写入能压到 1~3 次调用；一次 `undo_turn` / Ctrl+Z 完整还原。
+（实现完成，待 P1-2 复测确认实际压缩比。已知取舍：多节点共用一个撤销步骤，
+Review 暂不支持对其中单个节点单独撤销。）
 
 ### P0-2 `create_node` 支持初始属性
 
@@ -75,10 +83,12 @@
 
 **方案**：
 
-- [ ] `create_node` 增加可选的 `anchor / resource / text / color / alpha / visible / props`，
-  与 `patch_nodes` 共用同一套字段解析。
-- [ ] 创建与初始属性合并为一个撤销步骤。
-- [ ] 测试：带资源创建 Sprite / ImageView、带文本创建 Text、非法资源时不创建节点。
+- [x] `create_node` 增加可选初始字段，与 `patch_nodes` 共用同一套字段解析
+  （`name / position / size` 仍是原有顶层参数，其余字段同 `patch_nodes`）。
+- [x] 创建与初始属性合并为一个撤销步骤；初始属性失败时连创建一起回滚，
+  且不破坏已有 redo 分支。
+- [x] 测试：带资源 / alpha / visible / props 创建后一次撤销还原、
+  非法资源时不创建节点、未知字段拒绝、`currentRevision` 回传。
 
 **验收**：「新建 + 补资源 + 补属性」从 3 次调用变为 1 次。
 
@@ -137,3 +147,12 @@
 2. P0-2 → P0-1（`create_node` 改动小，先做；字段解析写好后 `patch_nodes` 直接复用）。
 3. P1-1 与 P0 并行。
 4. P0 完成后再跑一次 P1-2，对比数据，决定 P2 / P3 做不做。
+
+## 5. 进度记录
+
+- 2026-12-15：P0-1、P0-2 实现完成（分支 `docs/agent-todo-v4`）。核心改动：
+  `UndoStack` 支持 `mergeKey` 合并 + `discardRedo()`；
+  `AgentNodePatch` 共享字段 schema / 校验 / 派发；`patch_nodes` 注册于
+  `AgentToolsPatch.cpp`；`create_node` 接受初始字段。工具面 Edit 57 个 / 58010 字节、
+  Full 58 个 / 58991 字节（预算 60000 / 61000 内）。39 项测试全部通过。
+  下一步：P1-2 基线复测。

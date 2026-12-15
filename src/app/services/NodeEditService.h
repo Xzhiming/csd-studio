@@ -39,7 +39,7 @@ public:
                       const std::string& attrName, const std::string& decodedValue,
                       const std::string& label = "", const std::string& mergeKey = "");
     bool removeAttr(const std::vector<int>& scenePath, const std::string& attrName,
-                    const std::string& label = "");
+                    const std::string& label = "", const std::string& mergeKey = "");
     void sealMergeGroup();
     // Rolls back the last edit (used by atomic multi-attribute writes).
     bool undo();
@@ -76,14 +76,16 @@ public:
     // node's ctype (Agent tools); views can pass false because their UI only
     // offers legal slots.
     bool setResource(const std::vector<int>& scenePath, const std::string& resourceChildTag,
-                     const core::ResourceSpec& spec, bool enforceSlotRules = false);
+                     const core::ResourceSpec& spec, bool enforceSlotRules = false,
+                     const std::string& mergeKey = "");
 
     // Structure writes.
     bool addNode(const std::vector<int>& parentScenePath, const std::string& ctype,
                  const core::CsdEditorSession::AddNodeOptions& options,
                  std::vector<int>* newScenePath = nullptr);
     bool removeNode(const std::vector<int>& scenePath);
-    bool renameNode(const std::vector<int>& scenePath, const std::string& newName);
+    bool renameNode(const std::vector<int>& scenePath, const std::string& newName,
+                    const std::string& mergeKey = "");
     bool moveNode(const std::vector<int>& scenePath,
                   const std::vector<int>& newParentScenePath, int insertIndex = -1,
                   std::vector<int>* newScenePath = nullptr);

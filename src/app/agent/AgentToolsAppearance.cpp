@@ -123,10 +123,14 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
-            if (!nodeEdit.setAttr(path, "Alpha", std::to_string(alpha), "Agent Alpha")) {
+            if (!nodeEdit.setAttr(path, "Alpha", std::to_string(alpha), "Agent Alpha",
+                              context.mergeKey.toStdString())) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("Alpha 写入失败。"));
             }
@@ -144,7 +148,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             review.insert(QStringLiteral("nodeName"), nodeName);
             review.insert(QStringLiteral("action"), QStringLiteral("set_node_alpha"));
             review.insert(QStringLiteral("changes"), changes);
-            bridge.recordNodeChange(context.turnId, review);
+            recordNodeChange(bridge, context, review);
 
             ToolResult result;
             result.summary = QStringLiteral("已设置节点 %1 的 Alpha 为 %2。").arg(nodeName).arg(alpha);
@@ -229,12 +233,15 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
             if (!nodeEdit.setAttr(path, "VisibleForFrame",
                                   core::CsdEditorSession::formatBool(visible),
-                                  "Agent Visible")) {
+                                  "Agent Visible", context.mergeKey.toStdString())) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("可见性写入失败。"));
             }
@@ -252,7 +259,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             review.insert(QStringLiteral("nodeName"), nodeName);
             review.insert(QStringLiteral("action"), QStringLiteral("set_node_visible"));
             review.insert(QStringLiteral("changes"), changes);
-            bridge.recordNodeChange(context.turnId, review);
+            recordNodeChange(bridge, context, review);
 
             ToolResult result;
             result.summary = visible
@@ -349,10 +356,13 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
-            if (!nodeEdit.setColor(path, "CColor", next, true)) {
+            if (!nodeEdit.setColor(path, "CColor", next, true, context.mergeKey.toStdString())) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("颜色写入失败。"));
             }
@@ -370,7 +380,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             review.insert(QStringLiteral("nodeName"), nodeName);
             review.insert(QStringLiteral("action"), QStringLiteral("set_node_color"));
             review.insert(QStringLiteral("changes"), changes);
-            bridge.recordNodeChange(context.turnId, review);
+            recordNodeChange(bridge, context, review);
 
             ToolResult result;
             result.summary = QStringLiteral("已更新节点 %1 的颜色。").arg(nodeName);
@@ -520,12 +530,15 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             bool anyApplied = false;
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
             if (!ops.empty() &&
                 !applyAttrOps(ops, nodeEdit, path, QStringLiteral("Set Node Props"),
-                              &anyApplied)) {
+                              &anyApplied, context.mergeKey.toStdString())) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("属性写入失败。"));
             }
@@ -545,7 +558,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("nodeName"), nodeName);
                 review.insert(QStringLiteral("action"), QStringLiteral("set_node_props"));
                 review.insert(QStringLiteral("changes"), changes);
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;
@@ -894,14 +907,19 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
             int applied = 0;
             bool ok = true;
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
             for (const auto& item : pending) {
                 const bool stepOk =
                     item.kind == Pending::Kind::Attr
-                        ? nodeEdit.setAttr(path, item.key, item.value, "Set Node Text")
-                        : nodeEdit.setColor(path, item.key, item.color);
+                        ? nodeEdit.setAttr(path, item.key, item.value, "Set Node Text",
+                                           context.mergeKey.toStdString())
+                        : nodeEdit.setColor(path, item.key, item.color, true,
+                                            context.mergeKey.toStdString());
                 if (!stepOk) {
                     ok = false;
                     break;
@@ -909,10 +927,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                 ++applied;
             }
             if (!ok) {
-                while (applied > 0) {
-                    session.undo();
-                    --applied;
-                }
+                rollbackPartialWrites(nodeEdit, applied, context.mergeKey.toStdString());
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("文本属性写入失败。"));
             }
@@ -936,7 +951,7 @@ void registerAppearanceTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("nodeName"), nodeName);
                 review.insert(QStringLiteral("action"), QStringLiteral("set_node_text"));
                 review.insert(QStringLiteral("changes"), changes);
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;

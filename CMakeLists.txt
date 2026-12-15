@@ -167,6 +167,9 @@ add_executable(CSDStudio
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
     src/app/agent/AgentToolsAtlas.cpp
+    src/app/agent/AgentNodePatch.h
+    src/app/agent/AgentNodePatch.cpp
+    src/app/agent/AgentToolsPatch.cpp
 
     src/app/agent/AgentToolsTimeline.cpp
 
@@ -685,6 +688,9 @@ add_executable(test_agent_bridge
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
     src/app/agent/AgentToolsAtlas.cpp
+    src/app/agent/AgentNodePatch.h
+    src/app/agent/AgentNodePatch.cpp
+    src/app/agent/AgentToolsPatch.cpp
 
     src/app/agent/AgentToolsTimeline.cpp
 
