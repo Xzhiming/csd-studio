@@ -1,0 +1,139 @@
+# Agent 后续开发与优化 TODO（v4）
+
+> 制定：2026-12-15
+> v4 基于：对照 [IvanMurzak/Unity-MCP](https://github.com/IvanMurzak/Unity-MCP) 的三轮源码复核，以及本机真实审计日志统计。
+> 关联文档：[TODO v3](agent-todo.md)、[Agent 功能设计文档](agent-design.md)。
+
+## 0. 结论（先说重点）
+
+当前最大的耗时是**模型串行写入的往返**，不是工具定义体积，也不是查询能力：
+
+1. 同一轮里「写 → 写」连续出现 **94 次**，间隔中位 **4s**，合计约 **431s**，几乎全是模型往返。
+   最长连续写入 **22 / 20 / 15 / 15** 次。
+2. 典型模式是 `create_node` → `set_node_resource` → `set_node_props`：新建一个节点要 3 次调用。
+   62 个被写过的节点里，**17 个**被不止一个工具改过。
+3. 开了 shell 权限的会话里，`approve_permission` 被调用 **142 次**（Bash 41、Read 9、
+   参数格式未解析出工具名 92），模型经常绕开编辑器工具。
+
+所以 v4 的方向是：**减少写入调用次数**，并**查清模型为什么要用 shell**。
+
+## 1. 测量数据
+
+数据来源：`~/Library/Application Support/CSDStudio/**/events.jsonl`。
+
+| 项 | 结果 |
+| --- | --- |
+| 样本 | 28 个会话、1075 条事件、804 次 `tool.call`、22 轮有工具调用 |
+| 时间范围 | 2026-12-09 ~ 2026-12-14（12-09: 589 次，12-10: 105 次，12-11: 110 次） |
+| 报错 | `NOT_FOUND` 176、`INVALID_ARGS` 3、`BUSY` 3、`PERMISSION_DENIED` 2、`OUT_OF_SCOPE` 2 |
+| `STALE_REVISION` | **0 次**：模型严格串行写，每次带 +1 的 revision |
+| 调用量前列 | `get_resources` 245、`approve_permission` 142、`verify_workspace_resources` 140、`set_node_resource` 42、`set_node_transform` 35、`read_asset_image` 29、`get_nodes` 17、`capture_viewport` 15 |
+| 每轮调用数 | 中位 15、p90 44、最大 364 |
+| 连续写入间隔 | 94 次，中位 4s，合计 431s |
+| `approve_permission` 耗时 | 最长 5.2s / 6.0s / 6.0s / 11.3s / 22.1s |
+
+> 样本偏小，且被一轮 364 次调用（221 次 `get_resources` + 138 次
+> `verify_workspace_resources`，均在 12-09）严重拉偏。
+
+## 2. 与早期判断的修正
+
+| 早期判断 | v4 结论 |
+| --- | --- |
+| 照 Unity-MCP 做工具动态隐藏 / 按需展开 | **不做**。工具列表上有 `cache_control` 断点，会话中途增删工具会让缓存失效；v3 也已确认代理模型不能热加载工具定义。 |
+| 同批并发写会被 `STALE_REVISION` 误杀 | **不成立**。日志里 0 次；只有将来改成并行执行时才需要处理。 |
+| `find_nodes` 过滤太弱，是 token 黑洞 | **暂无数据支持**。`find_nodes` 不在前 25；`get_nodes` 17、`get_hierarchy` 9。 |
+| `set_node_props` 与外观工具重复 | **不重复**。它只收 7 个杂项属性，管不了位置、尺寸、资源、文本、颜色、透明度。 |
+| `get_resources` 猜目录、`verify_workspace_resources` 慢 | **已修**。176 次 `NOT_FOUND` 和 139 次 verify 都在 12-09，早于 v3 的按目录扫描（12-11）和目录提示（12-14）。需要复测，不需要再改。 |
+
+## 3. 任务
+
+### P0-1 `patch_nodes`：多节点、多属性、一次撤销
+
+**问题**：除 `select_nodes` / `align_nodes` / `distribute_nodes` / `delete_nodes` /
+`move_nodes` / `duplicate_nodes` 外，节点写工具都只接受单个 `nodeId`，且每个工具只管一类属性。
+改 N 个节点的 M 类属性要 N×M 次调用、N×M 个撤销步骤。
+
+**方案**：
+
+- [ ] 新增 `patch_nodes(docId, expectedRevision, patches[])`，每项
+  `{nodeId, transform?, layout?, alpha?, visible?, color?, text?, resource?, scale9?, props?}`。
+- [ ] 字段语义、校验和错误码复用现有单项工具的处理函数，不另写一套。
+- [ ] **先整体校验再写入**：任一项失败则整批不写，返回失败项下标与原因。
+- [ ] 整批合并为**一个撤销步骤**；Review 按节点逐条记录 `before → after`。
+- [ ] 设上限（例如 200 项），防止一次调用撑爆撤销栈和 Review。
+- [ ] 现有单项工具保留，不改契约。
+- [ ] Skill（`csd-ui-composition`、`csd-design-to-ui`）改为优先用 `patch_nodes` 批量改。
+- [ ] 测试：多节点多属性、部分非法时整批回滚、一次撤销完整还原、Review 记录完整、
+  工具面字节回归上限同步更新。
+
+**验收**：日志中 15+ 次的连续写入能压到 1~3 次调用；一次 `undo_turn` / Ctrl+Z 完整还原。
+
+### P0-2 `create_node` 支持初始属性
+
+**问题**：`create_node` 只接受 `name / ctype / position / size`，新建后必须再调
+`set_node_resource`、`set_node_props` 等补属性。
+
+**方案**：
+
+- [ ] `create_node` 增加可选的 `anchor / resource / text / color / alpha / visible / props`，
+  与 `patch_nodes` 共用同一套字段解析。
+- [ ] 创建与初始属性合并为一个撤销步骤。
+- [ ] 测试：带资源创建 Sprite / ImageView、带文本创建 Text、非法资源时不创建节点。
+
+**验收**：「新建 + 补资源 + 补属性」从 3 次调用变为 1 次。
+
+### P1-1 查清模型用 Bash / Read 做了什么
+
+**问题**：shell 权限会话里 Bash 权限请求 41 次、Read 9 次，另有 92 次参数格式未解析。
+这些很可能对应编辑器工具缺的能力。
+
+**方案**：
+
+- [ ] 补全 `approve_permission` 的审计字段，统一记录 `tool_name` 与命令摘要（脱敏），
+  解决 92 次未解析的问题。
+- [ ] 从现有 transcript 中统计 Bash / Read 的具体命令，按用途归类
+  （读 plist？查文件？批量改 XML？跑脚本？）。
+- [ ] 每类给出结论：补编辑器工具 / 写进 Skill / 保持用 shell。
+
+**验收**：得到一张「shell 用途 → 处理方式」的表，并据此立项。
+
+### P1-2 修复后复测
+
+**问题**：现有数据集中在 12-09 的一个重度会话，早于 v3 的多项修复。
+
+**方案**：
+
+- [ ] 用 v3 修复后的版本，跑 3~5 个典型任务（新建面板、按设计稿还原、批量换资源、
+  做一段动画、资源校验）。
+- [ ] 复用本次的统计口径：每轮调用数、连续写入次数与间隔、报错分布、
+  `get_resources` 的 `NOT_FOUND`、`verify_workspace_resources` 耗时。
+- [ ] P0 完成后再跑一次同样的任务，对比调用数和总耗时。
+- [ ] 把统计脚本放进 `scripts/`，以后每次改工具面都能复跑。
+
+**验收**：有一份 P0 前后对比数据。
+
+### P2-1 `capture_viewport` 增强
+
+**依据**：`read_asset_image` 29 次、`capture_viewport` 15 次，用得不少但不是瓶颈。
+
+- [ ] 支持 `nodeId`：只截目标节点或子树（可选隔离渲染、透明底）。
+- [ ] 支持 `devices[]`：多个预览分辨率拼成一张图，一次看完适配。
+- [ ] 支持 `frames[]`：时间轴多个关键帧拼成一张图。
+
+### P3 暂缓（没有数据支持，属于产品方向选择）
+
+- [ ] `find_nodes` 增加按资源 / 字体 / 可见性 / 文本过滤、指定返回字段、只返回数量。
+- [ ] `batch_edit`：支持 `$ref` 引用本批新建节点、`dryRun`。可在 P0-1 之上扩展，等复测确认有需求再做。
+- [ ] 放宽同批写入的 revision 检查（只在改成并行执行时才需要）。
+- [ ] `LiveContext.activeDocument` 补 `revision`（一行改动，收益小，可顺手做）。
+- [ ] 外部 MCP 持久模式：token 不随轮次失效、外部写入的撤销 / Review 归属、
+  `GET /mcp` 返回 405 的客户端兼容性、一键生成 `.mcp.json` / `.cursor/mcp.json`。
+- [ ] 无头 CLI：统一 `lint / audit / export / render` 子命令，`--json` 输出。
+- [ ] 模态弹窗看门狗：主线程被模态窗口卡住时快速返回 `EDITOR_BLOCKED_BY_MODAL`。
+
+## 4. 建议顺序
+
+1. P1-2 先用当前版本跑一轮基线（半天）。
+2. P0-2 → P0-1（`create_node` 改动小，先做；字段解析写好后 `patch_nodes` 直接复用）。
+3. P1-1 与 P0 并行。
+4. P0 完成后再跑一次 P1-2，对比数据，决定 P2 / P3 做不做。
