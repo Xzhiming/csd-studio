@@ -707,7 +707,8 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
         // An approval must never revive a canceled or replaced turn, nor carry a
         // session grant from a dialog whose conversation has already ended.
         if (!isTurnActive(turn.turnId)) {
-            logToolConfirmation(turn, name, callId, QStringLiteral("turn_inactive"), confirmMs);
+            logToolConfirmation(turn, name, callId, QStringLiteral("turn_inactive"), confirmMs,
+                                arguments);
             return finish(ToolResult::failure(
                 QStringLiteral("TURN_INACTIVE"),
                 QStringLiteral("本轮已结束，无法继续执行该操作。")));
@@ -726,27 +727,30 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
                 break;
             case ToolCallConfirmation::Decision::Denied:
                 confirmationDecision = QStringLiteral("denied");
-                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
+                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs,
+                                    arguments);
                 return finish(ToolResult::failure(
                     QStringLiteral("PERMISSION_DENIED"),
                     QStringLiteral("用户拒绝执行「%1」。").arg(name),
                     QStringLiteral("不要重试该操作；先向用户确认需求或改用其他方式。")));
             case ToolCallConfirmation::Decision::TimedOut:
                 confirmationDecision = QStringLiteral("timed_out");
-                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
+                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs,
+                                    arguments);
                 return finish(ToolResult::failure(
                     QStringLiteral("NEEDS_CONFIRMATION"),
                     QStringLiteral("等待用户确认「%1」超时。").arg(name),
                     QStringLiteral("不要自动重试；请用户主动确认后重新发起。")));
             case ToolCallConfirmation::Decision::NotHandled:
                 confirmationDecision = QStringLiteral("unavailable");
-                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
+                logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs,
+                                    arguments);
                 return finish(ToolResult::failure(
                     QStringLiteral("PERMISSION_DENIED"),
                     QStringLiteral("当前环境无法请求用户确认，已拒绝「%1」。").arg(name),
                     QStringLiteral("需要用户手动执行该操作。")));
         }
-        logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs);
+        logToolConfirmation(turn, name, callId, confirmationDecision, confirmMs, arguments);
     }
 
     ToolResult result;

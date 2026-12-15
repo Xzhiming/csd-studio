@@ -803,6 +803,72 @@ int main(int argc, char** argv) {
         assert(bridge.endTurn(permissionTurn.turnId));
     }
 
+    // CLI permission calls record the requested tool and a redacted summary as
+    // explicit audit fields: the bounded params JSON truncates tool_name away
+    // when a long command is serialized first.
+    {
+        assert(detail::redactInlineSecrets(
+                   QStringLiteral("curl --token super-secret-token-value "
+                                  "-H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'"))
+                   .contains(QStringLiteral("--token ***")));
+        assert(detail::redactInlineSecrets(
+                   QStringLiteral("Bearer abcdefghijklmnopqrstuvwxyz"))
+                   .contains(QStringLiteral("Bearer ***")));
+        assert(!detail::redactInlineSecrets(
+                    QStringLiteral("grep -n token src/app/foo.cpp"))
+                    .contains(QStringLiteral("***")));
+        // Non-Bearer authorization schemes are just as sensitive.
+        assert(detail::redactInlineSecrets(
+                   QStringLiteral("curl -H 'Authorization: Basic dXNlcjpwYXNz'"))
+                   .contains(QStringLiteral("Authorization: ***")));
+        assert(!detail::redactInlineSecrets(
+                    QStringLiteral("curl -H 'Authorization: Basic dXNlcjpwYXNz'"))
+                    .contains(QStringLiteral("dXNlcjpwYXNz")));
+
+        const AgentBridge::Turn auditTurn = bridge.beginTurn(Profile::Edit);
+        const QString auditSession = initSession(port, auditTurn.token.toLatin1());
+        const QJsonObject input{
+            {QStringLiteral("command"),
+             QStringLiteral("curl -s https://example.test --token super-secret-token-value "
+                            "-H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'")},
+            {QStringLiteral("description"), QStringLiteral("Probe API")}};
+        host.confirmationDecision = ToolCallConfirmation::Decision::Approved;
+        callTool(port, auditTurn.token.toLatin1(), auditSession,
+                 QStringLiteral("approve_permission"),
+                 QJsonObject{{QStringLiteral("tool_name"), QStringLiteral("Bash")},
+                             {QStringLiteral("input"), input}});
+        assert(bridge.endTurn(auditTurn.turnId));
+
+        QFile audit(bridge.auditFilePath());
+        assert(audit.open(QIODevice::ReadOnly));
+        const QByteArray contents = audit.readAll();
+        assert(!contents.contains("super-secret-token-value"));
+        assert(!contents.contains("abcdefghijklmnopqrstuvwxyz"));
+        bool sawCallFields = false;
+        bool sawConfirmFields = false;
+        for (const QByteArray& line : contents.split('\n')) {
+            if (line.trimmed().isEmpty()) continue;
+            const QJsonObject entry = QJsonDocument::fromJson(line).object();
+            if (entry.value(QStringLiteral("tool")) != QLatin1String("approve_permission")) {
+                continue;
+            }
+            if (entry.value(QStringLiteral("cliTool")).toString() !=
+                QLatin1String("Bash")) {
+                continue;
+            }
+            const QString summary = entry.value(QStringLiteral("cliSummary")).toString();
+            // Earlier permission turns share this audit file; only the entry for
+            // this command carries its description.
+            if (!summary.contains(QStringLiteral("Probe API"))) continue;
+            assert(summary.contains(QStringLiteral("***")));
+            const QString event = entry.value(QStringLiteral("event")).toString();
+            if (event == QLatin1String("tool.call")) sawCallFields = true;
+            if (event == QLatin1String("tool.confirm")) sawConfirmFields = true;
+        }
+        assert(sawCallFields);
+        assert(sawConfirmFields);
+    }
+
     // Session approval skips later prompts for that CLI tool, including later
     // turns, but does not authorize other tools or destructive editor calls.
     {

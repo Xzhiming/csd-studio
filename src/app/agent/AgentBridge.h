@@ -219,7 +219,7 @@ private:
     // tool.call, so a refused call is distinguishable from a tier restriction.
     void logToolConfirmation(const Turn& turn, const QString& tool,
                              const QString& callId, const QString& decision,
-                             qint64 durationMs);
+                             qint64 durationMs, const QJsonObject& arguments);
     // Session directory for the current project root, created on demand.
     QString ensureAuditSession();
     void beginSessionTurn(const Turn& turn);

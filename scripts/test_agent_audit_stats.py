@@ -93,6 +93,31 @@ class AuditStatsTests(unittest.TestCase):
         self.assertNotIn("None", text)
         self.assertNotIn("Nonems", text)
 
+    def test_cli_permission_targets(self):
+        loaded, _, _ = self.load(
+            [
+                event(
+                    tool="approve_permission",
+                    cliTool="Bash",
+                    params='{"tool_name":"Bash","input":{"command":"ls -la"}}',
+                ),
+                event(
+                    tool="approve_permission",
+                    params='{"input":{"command":"sed -n 1,60p file"},"tool_name":"Read"',
+                ),
+                event(tool="approve_permission", params='{"input":{"command":"ls"}'),
+                event(tool="approve_permission", params='{"input":{"file_path":"a.csd"'),
+                event(tool="approve_permission", params='{"input":{'),
+            ]
+        )
+        summary = stats.summarize(loaded)
+        summary["files"] = 1
+        self.assertEqual(
+            summary["permissionTargets"],
+            {"Bash": 2, "Read": 2, "unparsed": 1},
+        )
+        self.assertIn("Bash=2", stats.format_summary(summary))
+
     def test_top_must_be_non_negative(self):
         parser = stats.build_parser()
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):

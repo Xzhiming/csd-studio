@@ -742,14 +742,26 @@ void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
     // Parameters and results are summarised, never stored in full: no complete
     // XML or image bytes reach the audit file (design doc 10.4).
     const QJsonObject redacted = redactValue(arguments, 0).toObject();
-    entry.insert(QStringLiteral("params"),
-                 QString::fromUtf8(compactJson(redacted)).left(kAuditTextLimit));
+    // Inline secrets inside CLI command lines (--token ..., Bearer ...) are
+    // values, not JSON keys, so mask them in the serialized text as well. Only
+    // the CLI permission callback needs this: editor tools carry user text that
+    // must stay readable in the audit trail.
+    QString paramsText = QString::fromUtf8(compactJson(redacted));
+    if (tool == QLatin1String("approve_permission")) {
+        paramsText = redactInlineSecrets(paramsText);
+    }
+    entry.insert(QStringLiteral("params"), paramsText.left(kAuditTextLimit));
     if (result.ok) {
         entry.insert(QStringLiteral("resultSummary"), boundedText(result.summary));
     } else {
         entry.insert(QStringLiteral("errorCode"), result.errorCode);
         entry.insert(QStringLiteral("resultSummary"),
                      boundedText(result.errorMessage));
+    }
+    if (tool == QLatin1String("approve_permission")) {
+        // The truncated params JSON can lose tool_name when the command is long;
+        // keep the target tool and a redacted command summary as explicit fields.
+        addCliPermissionAuditFields(entry, arguments);
     }
 
     // Effects come from the registry so the audit trail can be filtered by them.
@@ -768,7 +780,8 @@ void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
 
 void AgentBridge::logToolConfirmation(const Turn& turn, const QString& tool,
                                       const QString& callId,
-                                      const QString& decision, qint64 durationMs) {
+                                      const QString& decision, qint64 durationMs,
+                                      const QJsonObject& arguments) {
     const QString sessionId = ensureAuditSession();
     if (sessionId.isEmpty()) return;
     if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
@@ -784,6 +797,9 @@ void AgentBridge::logToolConfirmation(const Turn& turn, const QString& tool,
     // approved | denied | timed_out | unavailable
     entry.insert(QStringLiteral("decision"), decision);
     entry.insert(QStringLiteral("durationMs"), durationMs);
+    if (tool == QLatin1String("approve_permission")) {
+        addCliPermissionAuditFields(entry, arguments);
+    }
     audit_->log(entry);
     emit auditEventLogged(entry);
 }

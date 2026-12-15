@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -176,6 +177,46 @@ def is_write_call(event: dict) -> bool:
     return str(event.get("tool", "")) in WRITE_TOOLS
 
 
+def cli_permission_target(event: dict) -> str:
+    """Tool the CLI asked permission for (Bash, Read, ...).
+
+    New logs carry an explicit ``cliTool`` field. Older logs only have the
+    bounded ``params`` string; once that is truncated to 300 characters the
+    trailing ``tool_name`` can be cut off, so fall back to a regex search for
+    whatever part of it is still present.
+    """
+    target = event.get("cliTool")
+    if isinstance(target, str) and target.strip():
+        return target.strip()
+    params = event.get("params")
+    if isinstance(params, dict):
+        name = params.get("tool_name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    elif isinstance(params, str) and params.strip():
+        try:
+            parsed = json.loads(params)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            name = parsed.get("tool_name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        match = re.search(r'"tool_name"\s*:\s*"([^"]+)"', params)
+        if match:
+            return match.group(1)
+        # Legacy logs are truncated at 300 chars before tool_name is written.
+        # Infer the target from the remaining input shape: Bash has command,
+        # Read has file_path.
+        if '"command"' in params:
+            return "Bash"
+        if '"file_path"' in params:
+            return "Read"
+    if event.get("tool") != "approve_permission":
+        return ""
+    return "unparsed"
+
+
 def load_events(files: list[Path], since: Optional[datetime],
                 until: Optional[datetime]) -> tuple[list[dict], int, list[str]]:
     events: list[dict] = []
@@ -302,6 +343,12 @@ def summarize(events: list[dict]) -> dict:
         and not event.get("ok", True)
         and event.get("errorCode") == "NOT_FOUND"
     )
+    permission_targets = Counter(
+        cli_permission_target(event)
+        for event in tool_calls
+        if event.get("tool") == "approve_permission"
+    )
+    permission_targets.pop("", None)
     verify_stats = duration_stats(verify_values)
     verify_stats["attempts"] = len(verify_calls)
     verify_stats["failed"] = sum(
@@ -351,6 +398,7 @@ def summarize(events: list[dict]) -> dict:
             else None,
             "maxMs": round(max(confirm_values), 2) if confirm_values else None,
         },
+        "permissionTargets": dict(permission_targets.most_common()),
         "toolCallsByDay": dict(sorted(by_day.items())),
     }
 
@@ -426,6 +474,14 @@ def format_summary(summary: dict) -> str:
             max=format_ms(confirmations["maxMs"]),
         )
     )
+    permission_targets = summary.get("permissionTargets") or {}
+    if permission_targets:
+        lines.append(
+            "  permission targets (approve_permission): "
+            + ", ".join(
+                f"{name}={count}" for name, count in permission_targets.items()
+            )
+        )
     if summary["toolCallsByDay"]:
         lines.append("  tool calls by day:")
         for day, count in summary["toolCallsByDay"].items():

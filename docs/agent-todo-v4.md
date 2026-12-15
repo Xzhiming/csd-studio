@@ -99,11 +99,31 @@ Review 暂不支持对其中单个节点单独撤销。）
 
 **方案**：
 
-- [ ] 补全 `approve_permission` 的审计字段，统一记录 `tool_name` 与命令摘要（脱敏），
+- [x] 补全 `approve_permission` 的审计字段，统一记录 `tool_name` 与命令摘要（脱敏），
   解决 92 次未解析的问题。
-- [ ] 从现有 transcript 中统计 Bash / Read 的具体命令，按用途归类
+  （`tool.call` 与 `tool.confirm` 增加 `cliTool` / `cliSummary` 字段；命令里的
+  `--token xxx`、`Bearer xxx`、`token=xxx` 在写入审计前统一脱敏。）
+- [x] 从现有 transcript 中统计 Bash / Read 的具体命令，按用途归类
   （读 plist？查文件？批量改 XML？跑脚本？）。
-- [ ] 每类给出结论：补编辑器工具 / 写进 Skill / 保持用 shell。
+- [x] 每类给出结论：补编辑器工具 / 写进 Skill / 保持用 shell。
+
+**现有数据归类**（12-10 ~ 12-11，共 142 次 `approve_permission`，其中 Bash 68 次、
+Read 16 次；旧日志 params 截断导致其中 7 次 Read 只能按残留的 `file_path` 识别，
+统计脚本现已做同样的 `command`/`file_path` 兜底推断）：
+
+| shell 用途 | 次数 | 处理方式 |
+| :--- | ---: | :--- |
+| 读工程源码 / 文本、目录探查（grep/sed/head/ls/git） | 47 | 保持用 shell（读外部工程代码，编辑器工具不应替代） |
+| Skill 目录 / 脚本定位、读 Skill 文档与源码 | 40 | 写进 Skill：明确脚本路径与常用命令，减少模型自己找目录 |
+| Spine / 图集文件检查（atlas、skeleton json） | 19 | 引导用 Skill 的 `inspect_spine.py`，并把它写进 Skill 常用命令 |
+| 图片裁剪 / 放大后 Read 查看（sips/PIL） | 16 | **立项 P2-1**：`capture_viewport` 支持 `nodeId` / 区域截图，免去手工裁剪 |
+| 读 Skill 产出的 layout / bindings JSON | 7 | 保持用 shell；Skill 里说明产出位置 |
+| 直接解析 / 搜索 CSD XML | 5 | 部分可由 P3 `find_nodes` 属性 / 资源过滤覆盖，暂不单独立项 |
+| 查 Claude 历史 transcript | 6 | 保持用 shell（CLI 自身行为） |
+| 运行 Skill 脚本、复制 plist | 2 | 保持用 shell |
+
+**结论**：没有大块“编辑器工具缺失”的证据。最明确的一项立项是「图片裁剪后读图」
+（16 次），正好对应 P2-1；其余主要是模型不熟悉 Skill 脚本位置，应在 Skill 层面解决。
 
 **验收**：得到一张「shell 用途 → 处理方式」的表，并据此立项。
 
@@ -128,6 +148,8 @@ Review 暂不支持对其中单个节点单独撤销。）
 ### P2-1 `capture_viewport` 增强
 
 **依据**：`read_asset_image` 29 次、`capture_viewport` 15 次，用得不少但不是瓶颈。
+P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说明整图返回后模型需要
+自己放大局部。
 
 - [ ] 支持 `nodeId`：只截目标节点或子树（可选隔离渲染、透明底）。
 - [ ] 支持 `devices[]`：多个预览分辨率拼成一张图，一次看完适配。
@@ -166,3 +188,8 @@ Review 暂不支持对其中单个节点单独撤销。）
   1 次失败），中位 1.3s、最长 73.6s。另加 `scripts/test_agent_audit_stats.py` 覆盖
   时间过滤、空 `turnId`、缺失耗时和 `--top` 校验。这批数据早于 v3 修复和 P0 改动，
   只作为脚本口径验证，不作为 P0 前后对比基线。
+- 2026-12-15：P1-1 完成。`approve_permission` 的 `tool.call` / `tool.confirm` 审计新增
+  `cliTool`（Bash/Read 等）与 `cliSummary`（脱敏后的命令摘要），命令内联密钥统一脱敏；
+  统计脚本新增 `permissionTargets`。历史 142 次请求归类见表，结论：除“裁剪截图读图”
+  16 次应归入 P2-1 外，其余主要是 Skill 脚本位置不清晰，不是编辑器工具缺口。
+  下一步：P1-2 新基线采集 或 P2-1。
