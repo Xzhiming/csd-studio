@@ -176,6 +176,14 @@ int main(int argc, char** argv) {
     assert(reloaded.designResolution == QSize(1920, 1080));
     assert(reloaded.publishDirectory == QStringLiteral("build/res/"));
     assert(reloaded.exportFormat == ExportFormat::Csb);
+    assert(!reloaded.copyChangedResourcesOnJsonExport);
+    loaded.copyChangedResourcesOnJsonExport = true;
+    assert(saveProjectSettings(paths, loaded, true, &error));
+    assert(loadProjectSettings(paths).copyChangedResourcesOnJsonExport);
+    assert(readFile(cfgB).find("copyChangedResources") == std::string::npos);
+    loaded.copyChangedResourcesOnJsonExport = false;
+    assert(saveProjectSettings(paths, loaded, false, &error));
+    assert(!loadProjectSettings(paths).copyChangedResourcesOnJsonExport);
     assert(resolvePublishDirectory(paths, reloaded) ==
            QString::fromStdString(fs::weakly_canonical(root / "build" / "res").generic_u8string()));
 

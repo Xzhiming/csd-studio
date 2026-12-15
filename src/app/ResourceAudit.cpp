@@ -26,8 +26,8 @@ struct ReferenceHit {
     QString path;
     QString plist;
     QString nodeName;
-    // MarkedSubImage references name a frame inside `plist`; `path` is not a
-    // standalone runtime file even when a packing source happens to exist.
+    // MarkedSubImage and PlistSubImage name a frame inside `plist`. `path` is not
+    // a standalone runtime file even when a packing source happens to exist.
     bool markedSubImage = false;
 };
 
@@ -49,7 +49,8 @@ bool isResourceTag(const QString& tag) {
            tag == QLatin1String("LabelAtlasFileImage_CNB") ||
            tag == QLatin1String("BackGroundData") ||
            tag == QLatin1String("ProgressBarData") || tag == QLatin1String("BallNormalData") ||
-           tag == QLatin1String("BallPressedData") || tag == QLatin1String("BallDisabledData");
+           tag == QLatin1String("BallPressedData") || tag == QLatin1String("BallDisabledData") ||
+           tag == QLatin1String("TextureFile");
 }
 
 QVector<ReferenceHit> parseDocumentReferences(const QString& filePath, bool* opened) {
@@ -90,8 +91,9 @@ QVector<ReferenceHit> parseDocumentReferences(const QString& filePath, bool* ope
                 hit.path = xml.attributes().value(QLatin1String("Path")).toString();
                 hit.plist = xml.attributes().value(QLatin1String("Plist")).toString();
                 hit.nodeName = currentNode;
-                hit.markedSubImage = xml.attributes().value(QLatin1String("Type")) ==
-                                     QLatin1String("MarkedSubImage");
+                const QString type = xml.attributes().value(QLatin1String("Type")).toString();
+                hit.markedSubImage = type == QLatin1String("MarkedSubImage") ||
+                                     type == QLatin1String("PlistSubImage");
                 if (!hit.path.isEmpty()) refs.push_back(hit);
             }
         } else if (xml.isEndElement()) {
