@@ -67,6 +67,7 @@ New-Item -ItemType Directory -Path $Dist | Out-Null
 Copy-Item $Exe (Join-Path $Dist "CSDStudio.exe")
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Dist "LICENSE.txt") -ErrorAction SilentlyContinue
 # Built-in Agent Skills are read from <app>/agent/skills at run time.
+New-Item -ItemType Directory -Path (Join-Path $Dist "agent") -Force | Out-Null
 Copy-Item (Join-Path $Root "packaging/agent/skills") (Join-Path $Dist "agent/skills") -Recurse
 
 Write-Host "==> Deploying Qt runtime"
