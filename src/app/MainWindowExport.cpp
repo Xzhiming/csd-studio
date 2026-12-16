@@ -135,18 +135,24 @@ void MainWindow::onExportCurrentCsb() {
     ensureReferencedAtlases(
         collectDocumentAtlasPlists(paths_, pathToQString(csdFile)));
 
-    // A custom export directory is a standalone res tree; bring the assets this
-    // CSD references along so the exported CSB/JSON is runnable there.
-    if (!exportCsbDir_.isEmpty()) {
+    // JSON copies changed referenced assets only when the project setting is on.
+    // CSB still copies into a custom export directory so that tree stays runnable.
+    QString resourceRoot;
+    if (exportJson && copyChangedResourcesOnJsonExport_) {
+        resourceRoot = exportCsbDir_.isEmpty() ? pathToQString(paths_.csbRoot()) : exportCsbDir_;
+    } else if (!exportJson && !exportCsbDir_.isEmpty()) {
+        resourceRoot = exportCsbDir_;
+    }
+    if (!resourceRoot.isEmpty()) {
         const QStringList assets =
             collectDocumentAssets(paths_, pathToQString(csdFile));
-        const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, exportCsbDir_);
+        const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, resourceRoot);
         outputPanel_->appendLog(
             QStringLiteral("✓ 已同步 CSD 引用资源：更新 %1，跳过 %2，失败 %3 → %4")
                 .arg(copy.copied)
                 .arg(copy.skipped)
                 .arg(copy.errors.size())
-                .arg(QDir::toNativeSeparators(exportCsbDir_)),
+                .arg(QDir::toNativeSeparators(resourceRoot)),
             !copy.errors.isEmpty());
         for (int i = 0; i < copy.errors.size() && i < 20; ++i) {
             outputPanel_->appendLog(QStringLiteral("  · %1").arg(copy.errors[i]), true);
@@ -289,15 +295,21 @@ void MainWindow::onExportAllCsb() {
             .arg(summary.failed)
             .arg(summary.issueCount)
             .arg(pathToQString(outRoot)));
-    if (!exportCsbDir_.isEmpty()) {
+    QString resourceRoot;
+    if (exportJson && copyChangedResourcesOnJsonExport_ && !outRoot.empty()) {
+        resourceRoot = pathToQString(outRoot);
+    } else if (!exportJson && !exportCsbDir_.isEmpty()) {
+        resourceRoot = exportCsbDir_;
+    }
+    if (!resourceRoot.isEmpty()) {
         const AssetCopyResult copy = copyAssetsToDirectory(
-            paths_, collectReferencedAssets(paths_), exportCsbDir_);
+            paths_, collectReferencedAssets(paths_), resourceRoot);
         outputPanel_->appendLog(
             QStringLiteral("已同步引用资源：更新 %1，跳过 %2，失败 %3 → %4")
                 .arg(copy.copied)
                 .arg(copy.skipped)
                 .arg(copy.errors.size())
-                .arg(QDir::toNativeSeparators(exportCsbDir_)),
+                .arg(QDir::toNativeSeparators(resourceRoot)),
             !copy.errors.isEmpty());
         for (int i = 0; i < copy.errors.size() && i < 20; ++i) {
             outputPanel_->appendLog(QStringLiteral("  · %1").arg(copy.errors[i]), true);

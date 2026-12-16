@@ -110,6 +110,12 @@ private:
     // Installs this panel as an event filter on every property editor under `container`
     // so Tab-jump selects all text and Enter commits + advances like Tab (统一输入行为).
     void installInputEventFilter(QWidget* container);
+    // Position X/Y and Size W/H each carry their own px / % unit, stored in the
+    // node's LayoutComponent flags like Cocos Studio does.
+    enum class TransformAxis { PosX, PosY, SizeW, SizeH };
+    // Switches one axis between px and % (flag plus PrePosition/PreSize ratio),
+    // as one undo step. Returns true when the document changed.
+    bool applyAxisUnit(const std::vector<int>& scenePath, TransformAxis axis, bool percent);
 
     csdstudio::core::WorkspacePaths paths_;
     csdstudio::renderer::AssetCache* assetCache_ = nullptr;
@@ -120,9 +126,12 @@ private:
     bool hasBuiltPath_ = false;
     std::vector<int> builtScenePath_;
     std::string builtCtype_;
-    // Unit mode for the Transform section's Position/Size rows: 0 = px, 1 = %.
-    int posUnitMode_ = 0;
-    int sizeUnitMode_ = 0;
+    // Units the Transform rows were built with; a change (e.g. undo of a unit
+    // switch) forces a rebuild so suffixes and dropdowns follow the node.
+    bool builtPosXPercent_ = false;
+    bool builtPosYPercent_ = false;
+    bool builtSizeWPercent_ = false;
+    bool builtSizeHPercent_ = false;
     // When true, editing Scale X or Scale Y proportionally updates the other axis.
     bool scaleLinked_ = false;
 };

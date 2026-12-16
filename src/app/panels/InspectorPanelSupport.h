@@ -53,6 +53,25 @@ inline QString formatSizeNumber(double value) {
     return text;
 }
 
+// Per-axis unit of the Transform rows, read from the node's LayoutComponent
+// flags: true means the axis is laid out as a percentage of the parent.
+struct AxisPercent {
+    bool posX = false;
+    bool posY = false;
+    bool sizeW = false;
+    bool sizeH = false;
+};
+
+inline AxisPercent axisPercentOf(const csdstudio::core::SceneNode& node) {
+    return {node.posPercentXEnabled, node.posPercentYEnabled, node.sizePercentXEnabled,
+            node.sizePercentYEnabled};
+}
+
+// Value shown in a Transform spin box: pixels, or percent of the parent extent.
+inline double axisDisplayValue(double pixels, double parentExtent, bool percent) {
+    return (percent && parentExtent > 0.0) ? pixels / parentExtent * 100.0 : pixels;
+}
+
 // Scales a selected image so it fits inside a `side` × `side` box.
 inline QPixmap resourceThumbnail(const QImage& image, int side) {
     return QPixmap::fromImage(image).scaled(

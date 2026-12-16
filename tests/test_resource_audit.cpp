@@ -215,6 +215,24 @@ int main() {
     // Atlas projects themselves contribute no loose source images.
     CHECK(collectDocumentAssets(paths, csi).isEmpty());
 
+    // Timeline frames store the atlas on TextureFile, not FileData. PlistSubImage
+    // publishes the plist and its texture, not the frame path.
+    const QString animCsd = csdRoot + QStringLiteral("/anim.csd");
+    CHECK(writeFile(animCsd, QByteArray(
+        "<Root>\n"
+        "  <Animation Duration=\"10\" Speed=\"1.0000\">\n"
+        "    <Timeline ActionTag=\"1\" Property=\"FileData\">\n"
+        "      <TextureFrame FrameIndex=\"0\" Tween=\"False\">\n"
+        "        <TextureFile Type=\"PlistSubImage\" Path=\"chrismas/sdj_sg/sdj_sg_01.png\" Plist=\"atlas/foo.plist\" />\n"
+        "      </TextureFrame>\n"
+        "    </Timeline>\n"
+        "  </Animation>\n"
+        "</Root>\n")));
+    const QStringList animAssets = collectDocumentAssets(paths, animCsd);
+    CHECK(animAssets.contains(QStringLiteral("atlas/foo.plist")));
+    CHECK(animAssets.contains(QStringLiteral("atlas/foo.png")));
+    CHECK(!animAssets.contains(QStringLiteral("chrismas/sdj_sg/sdj_sg_01.png")));
+
     // Exporting the document's resources materializes the plist texture too.
     const QString outDir = root + QStringLiteral("/export");
     const AssetCopyResult firstCopy =
