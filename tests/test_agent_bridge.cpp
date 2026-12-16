@@ -2972,6 +2972,64 @@ int main(int argc, char** argv) {
     assert(!configPermissions.testFlag(QFileDevice::ReadOther));
 #endif
 
+    // One-click external MCP setup merges into .mcp.json / .cursor/mcp.json
+    // without dropping other servers, and refuses malformed existing files
+    // before touching either target.
+    {
+        QTemporaryDir projectDir;
+        assert(projectDir.isValid());
+        const QString root = projectDir.path();
+        assert(QDir().mkpath(root + QStringLiteral("/.cursor")));
+        QFile existing(root + QStringLiteral("/.mcp.json"));
+        assert(existing.open(QIODevice::WriteOnly));
+        existing.write(R"({"mcpServers":{"other":{"type":"stdio","command":"other"}}})");
+        existing.close();
+
+        QStringList written;
+        QString error;
+        assert(bridge.writeExternalMcpConfig(turn, root, &written, &error));
+        assert(error.isEmpty());
+        assert(written.size() == 2);
+        for (const QString& path : written) assert(QFileInfo::exists(path));
+        for (const QString& path : written) {
+            QFile file(path);
+            assert(file.open(QIODevice::ReadOnly));
+            const QJsonObject rootObject = QJsonDocument::fromJson(file.readAll()).object();
+            const QJsonObject servers =
+                rootObject.value(QStringLiteral("mcpServers")).toObject();
+            const QJsonObject server =
+                servers.value(QStringLiteral("csdstudio")).toObject();
+            assert(server.value(QStringLiteral("url")).toString().contains(
+                QStringLiteral("/mcp")));
+            assert(server.value(QStringLiteral("headers"))
+                       .toObject()
+                       .value(QStringLiteral("Authorization"))
+                       .toString() == QStringLiteral("Bearer ") + turn.token);
+        }
+        {
+            QFile file(root + QStringLiteral("/.mcp.json"));
+            assert(file.open(QIODevice::ReadOnly));
+            const QJsonObject servers = QJsonDocument::fromJson(file.readAll())
+                                            .object()
+                                            .value(QStringLiteral("mcpServers"))
+                                            .toObject();
+            assert(servers.contains(QStringLiteral("other")));
+        }
+
+        QTemporaryDir badDir;
+        assert(badDir.isValid());
+        assert(QDir().mkpath(badDir.path() + QStringLiteral("/.cursor")));
+        QFile bad(badDir.path() + QStringLiteral("/.cursor/mcp.json"));
+        assert(bad.open(QIODevice::WriteOnly));
+        bad.write("not-json");
+        bad.close();
+        QStringList badWritten;
+        error.clear();
+        assert(!bridge.writeExternalMcpConfig(turn, badDir.path(), &badWritten, &error));
+        assert(!error.isEmpty());
+        assert(!QFileInfo::exists(badDir.path() + QStringLiteral("/.mcp.json")));
+    }
+
     // Profile gating is enforced by the effect list, even before write tools exist.
     assert(profileAllows(Profile::Read, ToolEffect::DocumentRead));
     assert(!profileAllows(Profile::Read, ToolEffect::SceneWrite));

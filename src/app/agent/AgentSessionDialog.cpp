@@ -15,6 +15,7 @@
 #include <QDragMoveEvent>
 #include <QDoubleSpinBox>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -834,6 +835,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                         &AgentSessionDialog::restartAgent);
     moreMenu->addAction(QStringLiteral("复制命令"), this,
                         &AgentSessionDialog::copyFallbackCommand);
+    moreMenu->addAction(QStringLiteral("生成外部 MCP 配置"), this,
+                        &AgentSessionDialog::exportExternalMcpConfig);
     compactAction_ = moreMenu->addAction(QStringLiteral("压缩上下文"), this, [this]() {
         if (!builtinMode() || !builtin_) {
             appendLog(QStringLiteral("压缩上下文仅适用于内置 Agent（当前为 CLI 会话）。"));
@@ -1261,6 +1264,7 @@ void AgentSessionDialog::prepareTurn() {
     if (!turnId_.isEmpty()) {
         finishTurnForReview();
     }
+    removeExternalMcpConfigFiles();
     token_.clear();
     configPath_.clear();
 
@@ -1594,6 +1598,7 @@ void AgentSessionDialog::stopSession() {
     if (contextTimer_) contextTimer_->stop();
     const bool hadTurn = !turnId_.isEmpty();
     if (hadTurn) finishTurnForReview();
+    removeExternalMcpConfigFiles();
     bridge_->stop();
     turnId_.clear();
     token_.clear();
@@ -1713,6 +1718,47 @@ void AgentSessionDialog::updateUi() {
 void AgentSessionDialog::copyFallbackCommand() {
     if (fallbackCommand_.isEmpty()) return;
     QGuiApplication::clipboard()->setText(fallbackCommand_);
+}
+
+void AgentSessionDialog::exportExternalMcpConfig() {
+    if (!bridge_) return;
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] 当前有 Agent 正在运行，结束后再生成外部 MCP 配置。")
+                      .arg(timestamp()));
+        return;
+    }
+    if (replayMode_) exitReplay();
+    startSession();
+    if (!bridge_->isRunning() || turnId_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 无法生成外部 MCP 配置：桥接或本轮未就绪。")
+                      .arg(timestamp()));
+        return;
+    }
+    const AgentBridge::Turn* turn = bridge_->turnForToken(token_);
+    if (!turn) {
+        appendLog(QStringLiteral("[%1] 无法生成外部 MCP 配置：token 已失效。")
+                      .arg(timestamp()));
+        return;
+    }
+    const QString projectRoot = bridge_->host() ? bridge_->host()->projectRoot() : QString();
+    QStringList paths;
+    QString error;
+    if (!bridge_->writeExternalMcpConfig(*turn, projectRoot, &paths, &error)) {
+        appendLog(QStringLiteral("[%1] 生成外部 MCP 配置失败：%2").arg(timestamp(), error));
+        return;
+    }
+    externalMcpConfigPaths_ = paths;
+    if (configEdit_) configEdit_->setText(paths.join(QStringLiteral("、")));
+    appendLog(QStringLiteral(
+                  "[%1] 已生成外部 MCP 配置：%2\n"
+                  "在 Claude Code / Cursor 中打开该工程即可连接；文件含临时 token，"
+                  "请勿提交到版本库。结束会话（停止桥接）后 token 失效，配置文件会一并删除。")
+                  .arg(timestamp(), paths.join(QStringLiteral("、"))));
+}
+
+void AgentSessionDialog::removeExternalMcpConfigFiles() {
+    for (const QString& path : externalMcpConfigPaths_) QFile::remove(path);
+    externalMcpConfigPaths_.clear();
 }
 
 bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {

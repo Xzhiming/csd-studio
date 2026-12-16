@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRandomGenerator>
+#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryFile>
@@ -617,6 +618,75 @@ void AgentBridge::removeMcpConfig(const QString& turnId) {
     if (it == configPaths_.end()) return;
     QFile::remove(it.value());
     configPaths_.erase(it);
+}
+
+bool AgentBridge::writeExternalMcpConfig(const Turn& turn, const QString& projectRoot,
+                                         QStringList* writtenPaths, QString* errorOut) {
+    auto fail = [errorOut](const QString& message) {
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+    if (projectRoot.trimmed().isEmpty()) {
+        return fail(QStringLiteral("未找到工程目录。"));
+    }
+    const QJsonObject config =
+        QJsonDocument::fromJson(mcpConfigJson(turn).toUtf8()).object();
+    const QJsonObject server = config.value(QStringLiteral("mcpServers"))
+                                   .toObject()
+                                   .value(QStringLiteral("csdstudio"))
+                                   .toObject();
+    if (server.isEmpty()) {
+        return fail(QStringLiteral("无法生成 MCP 配置。"));
+    }
+
+    const QStringList targets = {QDir(projectRoot).filePath(QStringLiteral(".mcp.json")),
+                                 QDir(projectRoot).filePath(
+                                     QStringLiteral(".cursor/mcp.json"))};
+
+    // Load and validate every existing file first: a malformed one must not leave
+    // the other file half-updated.
+    std::vector<QJsonObject> roots;
+    roots.reserve(static_cast<std::size_t>(targets.size()));
+    for (const QString& path : targets) {
+        QJsonObject root;
+        if (QFileInfo::exists(path)) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                return fail(QStringLiteral("无法读取现有配置：%1").arg(path));
+            }
+            QJsonParseError parseError;
+            const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+            if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+                return fail(QStringLiteral("现有配置不是合法的 JSON 对象：%1").arg(path));
+            }
+            root = document.object();
+        }
+        roots.push_back(root);
+    }
+
+    for (int i = 0; i < targets.size(); ++i) {
+        QJsonObject root = roots.at(static_cast<std::size_t>(i));
+        QJsonObject servers = root.value(QStringLiteral("mcpServers")).toObject();
+        servers.insert(QStringLiteral("csdstudio"), server);
+        root.insert(QStringLiteral("mcpServers"), servers);
+
+        const QString path = targets.at(i);
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QSaveFile output(path);
+        if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            return fail(QStringLiteral("无法写入配置：%1").arg(path));
+        }
+        const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        if (output.write(payload) != payload.size() || !output.commit()) {
+            return fail(QStringLiteral("无法写入配置：%1").arg(path));
+        }
+#ifndef Q_OS_WIN
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+    }
+
+    if (writtenPaths) *writtenPaths = targets;
+    return true;
 }
 
 void AgentBridge::setAuditDirectory(const QString& directory) {
