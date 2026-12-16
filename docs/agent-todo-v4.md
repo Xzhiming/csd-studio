@@ -215,5 +215,6 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
   模态弹窗嵌套事件循环中执行/写入；工具面字节不变，`test_agent_bridge` 补充断言。
 - 2026-12-16：P3 `batch_edit` 完成（`patch_nodes` 扩展）：支持创建项
   （`parentNodeId`+`ctype`，可选 `ref` 占位）与后续 `$ref:<ref>` 链式引用，创建/修改
-  仍合并为一个撤销步骤；新增 `dryRun` 预演（应用后回滚、还原 revision、不写 Review）。
-  工具面 Edit 57 / 59626 字节、Full 58 / 60607 字节（预算 60000 / 61000 内）。
+  仍合并为一个撤销步骤；新增 `dryRun` 预演（应用后回滚、成功或失败都还原 revision、不写
+  Review，且无实际写入时不提示 redo 风险）。审查后补充 `NodeCreate` 效果标记。
+  工具面 Edit 57 / 59640 字节、Full 58 / 60621 字节（预算 60000 / 61000 内）。

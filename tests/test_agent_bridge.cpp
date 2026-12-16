@@ -7081,6 +7081,34 @@ int main(int argc, char** argv) {
             assert(bridge.turnReview(patchTurn.turnId).nodeChanges.size() == reviewBefore);
         }
 
+        // A failing dryRun leaves no trace either: rollback must restore the
+        // revision so agents do not see a phantom content change.
+        {
+            const std::string sourceBefore = host.document.session().xmlDocument().source();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            const qint64 revisionBefore = currentRevision();
+            QJsonObject first;
+            first.insert(QStringLiteral("nodeId"), otherId);
+            first.insert(QStringLiteral("alpha"), 66);
+            QJsonObject second;
+            second.insert(QStringLiteral("nodeId"), otherId);
+            second.insert(QStringLiteral("resource"),
+                          QJsonObject{{QStringLiteral("slot"),
+                                       QStringLiteral("NormalFileData")},
+                                      {QStringLiteral("path"),
+                                       QStringLiteral("images/missing.png")}});
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{first, second});
+            arguments.insert(QStringLiteral("dryRun"), true);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            assert(errorCode(structured) == QStringLiteral("NOT_FOUND"));
+            assert(host.document.session().xmlDocument().source() == sourceBefore);
+            assert(host.document.session().undoCursor() == cursorBefore);
+            assert(currentRevision() == revisionBefore);
+        }
+
         // A batch can create nodes, chain $ref between them, and patch them in
         // the same single undo step.
         {

@@ -56,8 +56,8 @@ void registerPatchTools(ToolRegistry& registry, AgentBridge& bridge) {
         ToolMeta meta = makeMeta(
             QStringLiteral("patch_nodes"), QStringLiteral("批量修改节点"),
             QStringLiteral("Edit/create nodes in one undo step; all-or-nothing."),
-            {ToolEffect::SceneWrite, ToolEffect::NodePropertyWrite,
-             ToolEffect::ResourceWrite},
+            {ToolEffect::SceneWrite, ToolEffect::NodeCreate,
+             ToolEffect::NodePropertyWrite, ToolEffect::ResourceWrite},
             QStringLiteral("node"),
             objectSchema(properties,
                          {QStringLiteral("patches"), QStringLiteral("expectedRevision")}),
@@ -149,7 +149,7 @@ void registerPatchTools(ToolRegistry& registry, AgentBridge& bridge) {
                             QStringLiteral("INVALID_ARGS"),
                             QStringLiteral("第 %1 项：创建项缺 parentNodeId。").arg(i + 1));
                     }
-                    const QString parentNodeId = parentValue.toString();
+                    const QString parentNodeId = parentValue.toString().trimmed();
                     QString ref;
                     if (hasRef) {
                         const QJsonValue refValue = item.value(QStringLiteral("ref"));
@@ -291,6 +291,12 @@ void registerPatchTools(ToolRegistry& registry, AgentBridge& bridge) {
             };
             auto failItem = [&](ToolResult failure, size_t i, const QString& labelId) {
                 rollBackToBefore();
+                // A dry run must leave no trace: the rehearsal's writes (and the
+                // rollback's undo) bumped the revision, so put it back. Only do
+                // this when the rollback actually reached the starting cursor.
+                if (dryRun && session.undoCursor() == cursorBefore) {
+                    session.restoreRevisionForDryRun(revisionBefore);
+                }
                 failure.errorMessage =
                     QStringLiteral("第 %1 项（%2）：%3")
                         .arg(i + 1)
@@ -529,7 +535,7 @@ void registerPatchTools(ToolRegistry& registry, AgentBridge& bridge) {
                         QStringLiteral("请求的字段与当前值相同，未产生修改。"));
                 }
                 for (const QJsonValue& warning : warnings) result.warnings.append(warning);
-                if (hadRedo) {
+                if (hadRedo && changedNodes > 0) {
                     result.warnings.append(
                         QStringLiteral("预演会清空原有的 redo 分支。"));
                 }
