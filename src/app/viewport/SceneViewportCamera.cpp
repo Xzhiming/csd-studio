@@ -286,6 +286,7 @@ void SceneViewport::zoomToFit() {
 }
 
 QTransform SceneViewport::worldToScreenTransform() const {
+    if (renderTransformActive_) return renderTransform_;
     const double z = doc_ ? doc_->zoom() : 1.0;
     const QPointF pan = doc_ ? doc_->panOffset() : QPointF(width() * 0.5, height() * 0.5);
     QTransform t;
@@ -295,12 +296,18 @@ QTransform SceneViewport::worldToScreenTransform() const {
 }
 
 QPointF SceneViewport::screenToWorld(QPointF screenPt) const {
+    if (renderTransformActive_) {
+        bool invertible = false;
+        const QTransform inverse = renderTransform_.inverted(&invertible);
+        return invertible ? inverse.map(screenPt) : QPointF();
+    }
     const double z = doc_ ? doc_->zoom() : 1.0;
     const QPointF pan = doc_ ? doc_->panOffset() : QPointF(width() * 0.5, height() * 0.5);
     return QPointF((screenPt.x() - pan.x()) / z, (pan.y() - screenPt.y()) / z);
 }
 
 QPointF SceneViewport::worldToScreen(QPointF worldPt) const {
+    if (renderTransformActive_) return renderTransform_.map(worldPt);
     const double z = doc_ ? doc_->zoom() : 1.0;
     const QPointF pan = doc_ ? doc_->panOffset() : QPointF(width() * 0.5, height() * 0.5);
     return QPointF(pan.x() + worldPt.x() * z, pan.y() - worldPt.y() * z);

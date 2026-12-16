@@ -29,6 +29,24 @@ struct WorkspaceResourceScan {
     QJsonObject timings;
 };
 
+// Offscreen viewport capture used by capture_viewport's nodeId / devices /
+// frames modes. Renders only the active document without editor decorations.
+struct ViewportRenderOptions {
+    QString docId;
+    std::vector<int> nodePath; // empty = whole scene
+    QString deviceId;          // empty = keep current preview device / layout
+    bool hasFrame = false;
+    int frame = 0;
+    bool transparent = false;
+    int maxEdge = 1024;
+};
+
+struct ViewportRenderOutput {
+    QImage image;
+    QRectF worldBounds;
+    QSize previewResolution;
+};
+
 // One destructive tool call awaiting the user's approval (design doc 10.2).
 // The bridge blocks the call until the host answers, then maps no/never-asked to
 // PERMISSION_DENIED and a timeout to NEEDS_CONFIRMATION. NotHandled means the host
@@ -77,6 +95,15 @@ public:
         Q_UNUSED(includeOverlay);
         if (errorOut) *errorOut = QStringLiteral("当前宿主不支持截图。");
         return QImage();
+    }
+    virtual bool renderViewport(const ViewportRenderOptions& options,
+                                ViewportRenderOutput* out, QString* errorOut,
+                                QString* errorCodeOut = nullptr) {
+        Q_UNUSED(options);
+        Q_UNUSED(out);
+        if (errorCodeOut) *errorCodeOut = QStringLiteral("UNSUPPORTED");
+        if (errorOut) *errorOut = QStringLiteral("当前宿主不支持离屏截图。");
+        return false;
     }
 
     // Align/distribute scene paths through the editor's own selection tools so the

@@ -1,7 +1,7 @@
 ---
 name: csd-animation
 description: Build or revise a Cocos Studio timeline animation from a text brief, storyboard/sequence frames, or reference-video frames: plan a frame table, write property keyframes and clip ranges, then verify sampled frames visually.
-revision: 1
+revision: 2
 ---
 
 # 适用场景
@@ -55,8 +55,9 @@ revision: 1
 
 # 验证
 
-1. 用 `set_timeline_frame` 抽 3～5 个关键帧（起点、终点、至少一个中间帧），逐帧
-   `capture_viewport`；有参考图时优先 `compare_viewport_to_image` 看差异区域。
+1. 抽 3～5 个关键帧（起点、终点、至少一个中间帧）验证：优先用
+   `capture_viewport(frames=[...])` 一次把多帧拼成一张图对比，免去逐帧
+   `set_timeline_frame` + 截图；有参考图时优先 `compare_viewport_to_image` 看差异区域。
 2. 再 `get_timeline` 读回：轨道、frameIndex、值、clip 起止与 Duration/Speed 必须与帧表一致。
 3. 文字输入验收动作与节奏；图片/截帧输入验收姿态与时间点，允许风格差异但不能差在
    关键姿态或明显错帧。

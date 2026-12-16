@@ -109,6 +109,7 @@ add_executable(CSDStudio
     src/app/viewport/SceneViewportSupport.cpp
     src/app/viewport/SceneViewportCamera.cpp
     src/app/viewport/SceneViewportRender.cpp
+    src/app/viewport/SceneViewportCapture.cpp
     src/app/viewport/SceneViewportInput.cpp
     src/app/viewport/SceneViewportAlign.cpp
     src/app/panels/HierarchyPanel.h
@@ -161,6 +162,8 @@ add_executable(CSDStudio
     src/app/agent/AgentToolSupport.h
     src/app/agent/AgentToolSupport.cpp
     src/app/agent/AgentToolsRead.cpp
+    src/app/agent/AgentCaptureGrid.h
+    src/app/agent/AgentCaptureGrid.cpp
     src/app/agent/AgentToolsTransform.cpp
     src/app/agent/AgentToolsStructure.cpp
     src/app/agent/AgentToolsSelection.cpp
@@ -615,6 +618,7 @@ add_executable(test_scene_viewport
     src/app/viewport/SceneViewportSupport.cpp
     src/app/viewport/SceneViewportCamera.cpp
     src/app/viewport/SceneViewportRender.cpp
+    src/app/viewport/SceneViewportCapture.cpp
     src/app/viewport/SceneViewportInput.cpp
     src/app/viewport/SceneViewportAlign.cpp
     src/renderer/AssetCache.cpp
@@ -682,6 +686,8 @@ add_executable(test_agent_bridge
     src/app/agent/AgentToolSupport.h
     src/app/agent/AgentToolSupport.cpp
     src/app/agent/AgentToolsRead.cpp
+    src/app/agent/AgentCaptureGrid.h
+    src/app/agent/AgentCaptureGrid.cpp
     src/app/agent/AgentToolsTransform.cpp
     src/app/agent/AgentToolsStructure.cpp
     src/app/agent/AgentToolsSelection.cpp

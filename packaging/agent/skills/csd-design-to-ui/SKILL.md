@@ -1,7 +1,7 @@
 ---
 name: csd-design-to-ui
 description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
-revision: 7
+revision: 8
 ---
 
 # 适用场景
@@ -58,7 +58,8 @@ revision: 7
    `mode=diff`）。工具会把附图缩放到画布像素网格，返回差异比例、差异像素数与主要
    差异区域（`regions`：x/y/width/height/ratio）。先按区域核对包围盒四边，再比字号、
    颜色、斜体/阴影/描边。区域框重叠难以判断时，用 `mode=overlay` 或 `sideBySide`
-   再看一次。附图不在工程内或工具不可用时，退回 `capture_viewport` 肉眼对照，并说明。
+   再看一次。局部细节（文字、图标、边缘）用 `capture_viewport(nodeId=...)` 单独截取，不要用
+   shell 裁剪截图。附图不在工程内或工具不可用时，退回 `capture_viewport` 肉眼对照，并说明。
 7. 修正一轮：只修差异最大的 3～5 个区域，再调用一次 `compare_viewport_to_image`；
    差异比例不再明显下降时停止，最多两轮，之后停止并汇报剩余差异。
 8. 收尾：`run_lint` 并修掉能修的问题；向用户汇报新增节点清单、使用的资源、无法还原的部分。

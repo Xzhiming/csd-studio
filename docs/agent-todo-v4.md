@@ -151,9 +151,13 @@ Read 16 次；旧日志 params 截断导致其中 7 次 Read 只能按残留的 
 P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说明整图返回后模型需要
 自己放大局部。
 
-- [ ] 支持 `nodeId`：只截目标节点或子树（可选隔离渲染、透明底）。
-- [ ] 支持 `devices[]`：多个预览分辨率拼成一张图，一次看完适配。
-- [ ] 支持 `frames[]`：时间轴多个关键帧拼成一张图。
+- [x] 支持 `nodeId`：只截目标节点或子树（可选隔离渲染、透明底）。
+- [x] 支持 `devices[]`：多个预览分辨率拼成一张图，一次看完适配。
+- [x] 支持 `frames[]`：时间轴多个关键帧拼成一张图。
+
+（实现：`SceneViewport::renderOffscreen` 离屏渲染，不依赖当前平移缩放；
+`capture_viewport` 新增 `nodeId / transparent / devices / frames / maxEdge / docId`，
+`AgentCaptureGrid` 负责网格拼图与标签；`devices × frames` 可组合，上限 24 画面。）
 
 ### P3 暂缓（没有数据支持，属于产品方向选择）
 
@@ -193,3 +197,11 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
   统计脚本新增 `permissionTargets`。历史 142 次请求归类见表，结论：除“裁剪截图读图”
   16 次应归入 P2-1 外，其余主要是 Skill 脚本位置不清晰，不是编辑器工具缺口。
   下一步：P1-2 新基线采集 或 P2-1。
+- 2026-12-16：P2-1 完成。`SceneViewport::renderOffscreen` 离屏渲染整场景 / 节点子树，
+  支持设备预览布局覆盖、动画帧采样、透明底与 `maxEdge` 限幅；`capture_viewport` 新增
+  `nodeId / transparent / devices / frames / maxEdge / docId`，多画面由
+  `AgentCaptureGrid` 拼成网格并加设备/帧标签（`devices × frames` 可组合，上限 24）；
+  三个 Skill（preview-verification / design-to-ui / animation）补充优先用法。测试：
+  `test_scene_viewport` 覆盖整图/透明/节点隔离/帧采样/设备适配与状态还原，
+  `test_agent_bridge` 覆盖参数校验、设备/帧拼图与组合；工具面 Edit 57 个 / 58996 字节、
+  Full 58 个 / 59977 字节。下一步：P1-2 新基线采集，或按复测结果决定 P3。

@@ -838,6 +838,62 @@ QImage MainWindow::captureViewport(bool includeOverlay, QString* errorOut) {
     return viewport_->grabViewport(includeOverlay);
 }
 
+bool MainWindow::renderAgentViewport(const agent::ViewportRenderOptions& options,
+                                     agent::ViewportRenderOutput* out,
+                                     QString* errorOut, QString* errorCodeOut) {
+    auto fail = [errorOut, errorCodeOut](const char* code, const QString& message) {
+        if (errorCodeOut) *errorCodeOut = QString::fromLatin1(code);
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+    EditorDocument* doc = activeDocument();
+    if (!doc || !agentBridge_ ||
+        (!options.docId.isEmpty() && agentBridge_->document(options.docId) != doc)) {
+        return fail("INVALID_ARGS", QStringLiteral("目标文档不是当前活动标签。"));
+    }
+    if (!viewport_) return fail("UNSUPPORTED", QStringLiteral("画布不可用。"));
+
+    QSize previewResolution;
+    if (!options.deviceId.isEmpty()) {
+        auto* combo = findChild<QComboBox*>(QStringLiteral("comboPreviewResolution"));
+        if (!combo) {
+            return fail("UNSUPPORTED", QStringLiteral("适配预览设备列表不可用。"));
+        }
+        for (int i = 0; i < combo->count(); ++i) {
+            if (combo->itemData(i, Qt::UserRole + 1).toString() != options.deviceId) continue;
+            previewResolution = combo->itemData(i).toSize();
+            break;
+        }
+        if (!previewResolution.isValid()) {
+            return fail("INVALID_ARGS",
+                        QStringLiteral("未知适配预览设备：%1").arg(options.deviceId));
+        }
+    }
+
+    SceneViewport::RenderSpec spec;
+    spec.nodePath = options.nodePath;
+    spec.previewResolution = previewResolution;
+    spec.keepCurrentPreview = options.deviceId.isEmpty();
+    spec.hasFrame = options.hasFrame;
+    spec.frame = options.frame;
+    spec.transparent = options.transparent;
+    spec.maxEdge = options.maxEdge;
+
+    SceneViewport::RenderResult rendered;
+    QString error;
+    const QImage image = viewport_->renderOffscreen(spec, &rendered, &error);
+    if (image.isNull()) {
+        return fail("UNSUPPORTED", error.isEmpty() ? QStringLiteral("当前无法离屏截图。")
+                                                    : error);
+    }
+    if (out) {
+        out->image = image;
+        out->worldBounds = rendered.worldBounds;
+        out->previewResolution = rendered.previewResolution;
+    }
+    return true;
+}
+
 bool MainWindow::alignAgentNodes(const QString& docId,
                                  const std::vector<std::vector<int>>& paths,
                                  const QString& mode, const QString& relativeTo,

@@ -420,6 +420,207 @@ void testCanvasDrag(const QString& resourceDir, bool locked, float scaleX, float
     if (locked) assert(doc.session().nodeAt({0, 0})->position.x == 80);
 }
 
+// Offscreen capture fixture: solid panels at known world boxes, a group with an
+// offset child (for transparent node isolation), and an animated mover.
+constexpr const char* kCaptureXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <Animation Duration="20" Speed="1" ActivedAnimationName="Default">
+      <Timeline ActionTag="7" Property="Position">
+        <PointFrame FrameIndex="0" X="50" Y="50" />
+        <PointFrame FrameIndex="20" X="150" Y="50" />
+      </Timeline>
+    </Animation>
+    <AnimationList>
+      <AnimationInfo Name="Default" StartIndex="0" EndIndex="20" />
+    </AnimationList>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="400" Y="300" />
+      <Children>
+        <AbstractNodeData Name="Red" Tag="1" ctype="PanelObjectData"
+                          ComboBoxIndex="1" BackColorAlpha="255">
+          <Size X="100" Y="100" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="50" Y="230" />
+          <SingleColor A="255" R="255" G="0" B="0" />
+        </AbstractNodeData>
+        <AbstractNodeData Name="Blue" Tag="2" ctype="PanelObjectData"
+                          ComboBoxIndex="1" BackColorAlpha="255">
+          <Size X="80" Y="40" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="350" Y="230" />
+          <SingleColor A="255" R="0" G="0" B="255" />
+        </AbstractNodeData>
+        <AbstractNodeData Name="Group" Tag="3" ctype="PanelObjectData">
+          <Size X="200" Y="100" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="150" Y="80" />
+          <Children>
+            <AbstractNodeData Name="Dot" Tag="4" ctype="PanelObjectData"
+                              ComboBoxIndex="1" BackColorAlpha="255">
+              <Size X="40" Y="40" />
+              <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+              <Position X="50" Y="50" />
+              <SingleColor A="255" R="0" G="255" B="0" />
+            </AbstractNodeData>
+          </Children>
+        </AbstractNodeData>
+        <AbstractNodeData Name="Mover" Tag="5" ActionTag="7" ctype="PanelObjectData"
+                          ComboBoxIndex="1" BackColorAlpha="255">
+          <Size X="20" Y="20" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="50" Y="50" />
+          <SingleColor A="255" R="255" G="255" B="0" />
+        </AbstractNodeData>
+        <AbstractNodeData Name="Hidden" Tag="6" ctype="PanelObjectData"
+                          Visible="False" ComboBoxIndex="1" BackColorAlpha="255">
+          <Size X="30" Y="30" />
+          <Position X="200" Y="60" />
+          <SingleColor A="255" R="255" G="0" B="255" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+// Percent-layout panel for device preview adaptation: inside a 1500x750 visible
+// stage (2000x1000 device) it covers the center half in both axes.
+constexpr const char* kDeviceLayoutXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="1000" Y="1000" />
+      <Children>
+        <AbstractNodeData Name="P" Tag="1" ctype="PanelObjectData"
+                          ComboBoxIndex="1" BackColorAlpha="255"
+                          PositionPercentXEnabled="True" PositionPercentYEnabled="True"
+                          PercentWidthEnabled="True" PercentHeightEnabled="True">
+          <Size X="100" Y="50" /><Position X="100" Y="100" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <PrePosition X="0.5000" Y="0.5000" /><PreSize X="0.5000" Y="0.5000" />
+          <SingleColor A="255" R="255" G="0" B="0" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+void testOffscreenCapture(const QString& root) {
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+
+    {
+        app::EditorDocument doc;
+        assert(doc.session().loadFromString(kCaptureXml));
+        app::SceneViewport viewport(cache);
+        viewport.setDocument(&doc);
+        viewport.resize(600, 400);
+
+        // Whole-scene render at the root's design size, dark stage background.
+        app::SceneViewport::RenderSpec spec;
+        spec.maxEdge = 400;
+        app::SceneViewport::RenderResult result;
+        QString error;
+        QImage image = viewport.renderOffscreen(spec, &result, &error);
+        assert(!image.isNull() && error.isEmpty());
+        assert(image.size() == QSize(400, 300));
+        assert(std::fabs(result.stageSize.width() - 400.0) < 1e-4);
+        assert(std::fabs(result.stageSize.height() - 300.0) < 1e-4);
+        const QColor red = image.pixelColor(50, 70);
+        assert(red.red() > 240 && red.green() < 15 && red.blue() < 15);
+        const QColor blue = image.pixelColor(350, 70);
+        assert(blue.blue() > 240 && blue.red() < 15 && blue.green() < 15);
+        const QColor background = image.pixelColor(390, 20);
+        assert(background.red() < 60 && background.green() < 60 &&
+               background.blue() < 60);
+
+        // Transparent whole-scene render leaves empty stage areas transparent.
+        spec.transparent = true;
+        image = viewport.renderOffscreen(spec, &result, &error);
+        assert(!image.isNull());
+        assert(image.pixelColor(390, 20).alpha() == 0);
+        assert(image.pixelColor(50, 70).alpha() == 255);
+
+        // Isolating a subtree renders only that node's bounds; empty areas stay
+        // transparent and descendants are included.
+        spec = app::SceneViewport::RenderSpec{};
+        spec.nodePath = {2};
+        spec.transparent = true;
+        spec.maxEdge = 1024;
+        image = viewport.renderOffscreen(spec, &result, &error);
+        assert(!image.isNull());
+        assert(std::fabs(result.worldBounds.x() - 50.0) < 1e-3);
+        assert(std::fabs(result.worldBounds.y() - 30.0) < 1e-3);
+        assert(std::fabs(result.worldBounds.width() - 200.0) < 1e-3);
+        assert(std::fabs(result.worldBounds.height() - 100.0) < 1e-3);
+        // 200x100 node at 4x upscale (maxEdge 1024) -> 800x400.
+        assert(image.size() == QSize(800, 400));
+        assert(image.pixelColor(0, 0).alpha() == 0);
+        const QColor dot = image.pixelColor(200, 200);
+        assert(dot.green() > 240 && dot.red() < 15 && dot.blue() < 15);
+        // Sibling Mover (yellow, at world 40..60 x 40..60) overlaps the Group's
+        // bounds and must not leak into an isolated render.
+        assert(image.pixelColor(20, 320).alpha() == 0);
+        assert(viewport.previewResolution() == QSize());
+        assert(!viewport.animationPreviewActive());
+
+        // Hidden nodes fail explicitly instead of returning a blank image.
+        spec = app::SceneViewport::RenderSpec{};
+        spec.nodePath = {4};
+        error.clear();
+        image = viewport.renderOffscreen(spec, &result, &error);
+        assert(image.isNull());
+        assert(!error.isEmpty());
+        assert(viewport.previewResolution() == QSize());
+
+        // Timeline frames sample the animation without leaking state back to
+        // the viewport.
+        spec = app::SceneViewport::RenderSpec{};
+        spec.maxEdge = 400;
+        spec.hasFrame = true;
+        spec.frame = 0;
+        const QImage frame0 = viewport.renderOffscreen(spec, &result, &error);
+        assert(!frame0.isNull());
+        const QColor mover0 = frame0.pixelColor(50, 250);
+        assert(mover0.red() > 220 && mover0.green() > 220 && mover0.blue() < 30);
+        const QColor empty0 = frame0.pixelColor(150, 250);
+        assert(empty0.red() < 60 && empty0.green() < 60 && empty0.blue() < 60);
+
+        spec.frame = 20;
+        const QImage frame20 = viewport.renderOffscreen(spec, &result, &error);
+        assert(!frame20.isNull());
+        const QColor mover20 = frame20.pixelColor(150, 250);
+        assert(mover20.red() > 220 && mover20.green() > 220 && mover20.blue() < 30);
+        const QColor empty20 = frame20.pixelColor(50, 250);
+        assert(empty20.red() < 60 && empty20.green() < 60 && empty20.blue() < 60);
+        assert(!viewport.animationPreviewActive());
+    }
+
+    {
+        app::EditorDocument doc;
+        assert(doc.session().loadFromString(kDeviceLayoutXml));
+        app::SceneViewport viewport(cache);
+        viewport.setDocument(&doc);
+        viewport.resize(600, 400);
+
+        app::SceneViewport::RenderSpec spec;
+        spec.previewResolution = QSize(2000, 1000);
+        spec.maxEdge = 300;
+        app::SceneViewport::RenderResult result;
+        QString error;
+        const QImage image = viewport.renderOffscreen(spec, &result, &error);
+        assert(!image.isNull() && error.isEmpty());
+        assert(result.previewResolution == QSize(2000, 1000));
+        assert(std::fabs(result.stageSize.width() - 1500.0) < 1e-3);
+        assert(std::fabs(result.stageSize.height() - 750.0) < 1e-3);
+        assert(image.size() == QSize(300, 150));
+        const QColor center = image.pixelColor(150, 75);
+        assert(center.red() > 240 && center.green() < 15 && center.blue() < 15);
+        const QColor corner = image.pixelColor(5, 145);
+        assert(corner.red() < 60 && corner.green() < 60 && corner.blue() < 60);
+        // The device override must not mutate the live viewport setting.
+        assert(viewport.previewResolution() == QSize());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -450,5 +651,6 @@ int main(int argc, char** argv) {
     testLayoutReferences(dir.path());
     testAlignMixedParents(dir.path());
     testLayoutBounds(dir.path());
+    testOffscreenCapture(dir.path());
     return 0;
 }

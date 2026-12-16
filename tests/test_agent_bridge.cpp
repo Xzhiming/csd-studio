@@ -151,6 +151,34 @@ public:
         image.fill(Qt::red);
         return image;
     }
+    bool renderViewport(const ViewportRenderOptions& options, ViewportRenderOutput* out,
+                        QString* errorOut, QString* errorCodeOut) override {
+        renderRequests.push_back(options);
+        if (!out) {
+            if (errorCodeOut) *errorCodeOut = QStringLiteral("INTERNAL");
+            if (errorOut) *errorOut = QStringLiteral("missing output");
+            return false;
+        }
+        QImage image;
+        if (options.deviceId == QLatin1String("iPad")) {
+            image = QImage(96, 72, QImage::Format_ARGB32);
+        } else if (options.deviceId == QLatin1String("iPhone")) {
+            image = QImage(80, 45, QImage::Format_ARGB32);
+        } else if (options.hasFrame) {
+            image = QImage(60, 30, QImage::Format_ARGB32);
+        } else {
+            image = QImage(50, 40, QImage::Format_ARGB32);
+        }
+        image.fill(options.transparent ? Qt::transparent : QColor(200, 60, 60));
+        out->image = image;
+        out->worldBounds = QRectF(0, 0, image.width(), image.height());
+        out->previewResolution = options.deviceId == QLatin1String("iPad")
+                                     ? QSize(2048, 1536)
+                                     : options.deviceId == QLatin1String("iPhone")
+                                           ? QSize(1334, 750)
+                                           : QSize();
+        return true;
+    }
 
     // Test-only equivalents of the viewport's selection tools. Real world-space
     // math lives in SceneViewport and is covered by test_scene_viewport; here we
@@ -416,6 +444,7 @@ public:
 
     EditorDocument document;
     bool lastCaptureIncludeOverlay = true;
+    std::vector<ViewportRenderOptions> renderRequests;
     // Confirmation gate (design doc 10.2). Tests set the decision they need and
     // can inspect what the bridge asked about.
     ToolCallConfirmation::Decision confirmationDecision =
@@ -6371,6 +6400,171 @@ int main(int argc, char** argv) {
         assert(bridge.undoTurn(loopTurn.turnId, &loopUndoError));
         assert(host.document.session().xmlDocument().source() == sourceBeforeLoop);
         assert(host.document.session().findByName("LoopButton") == nullptr);
+    }
+
+    // P2-1 capture_viewport: node isolation, stitched device previews and
+    // stitched timeline frames all route through the offscreen host render and
+    // surface invalid arguments before touching it.
+    {
+        const AgentBridge::Turn capTurn = bridge.beginTurn(Profile::Read);
+        const QString capSession = initSession(port, capTurn.token.toLatin1());
+        const QString captureDocId = bridge.docId(&host.document);
+        auto callCap = [&](const QString& tool, QJsonObject arguments) {
+            return callTool(port, capTurn.token.toLatin1(), capSession, tool, arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        auto capError = [](const QJsonObject& structured) {
+            return structured.value(QStringLiteral("error"))
+                .toObject()
+                .value(QStringLiteral("code"))
+                .toString();
+        };
+        host.renderRequests.clear();
+
+        // Plain capture keeps its original contract.
+        {
+            const QJsonObject structured =
+                callCap(QStringLiteral("capture_viewport"), QJsonObject());
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            assert(structured.value(QStringLiteral("data"))
+                       .toObject()
+                       .value(QStringLiteral("width"))
+                       .toInt() == 64);
+            assert(host.renderRequests.empty());
+        }
+
+        // nodeId captures only that subtree and forwards the transparent flag.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:1001"));
+            arguments.insert(QStringLiteral("transparent"), true);
+            const QJsonObject structured =
+                callCap(QStringLiteral("capture_viewport"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("nodeId")).toString() ==
+                   QStringLiteral("tag:1001"));
+            assert(data.value(QStringLiteral("transparent")).toBool());
+            assert(data.value(QStringLiteral("width")).toInt() == 50);
+            assert(host.renderRequests.size() == 1);
+            const ViewportRenderOptions& request = host.renderRequests.back();
+            assert((request.nodePath == std::vector<int>{0}));
+            assert(request.transparent);
+            assert(!request.hasFrame);
+            assert(request.docId == captureDocId);
+        }
+        // Unknown node IDs and empty nodeId are rejected.
+        {
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("tag:999999"));
+            const QJsonObject stale =
+                callCap(QStringLiteral("capture_viewport"), arguments);
+            assert(capError(stale) == QStringLiteral("STALE_NODE"));
+            arguments.insert(QStringLiteral("nodeId"), QStringLiteral("  "));
+            const QJsonObject empty =
+                callCap(QStringLiteral("capture_viewport"), arguments);
+            assert(capError(empty) == QStringLiteral("INVALID_ARGS"));
+        }
+
+        // devices[] stitches one panel per preview device.
+        {
+            host.renderRequests.clear();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("devices"),
+                             QJsonArray{QStringLiteral("iPhone"), QStringLiteral("iPad")});
+            const QJsonObject structured =
+                callCap(QStringLiteral("capture_viewport"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            const QJsonArray panels = data.value(QStringLiteral("panels")).toArray();
+            assert(panels.size() == 2);
+            assert(data.value(QStringLiteral("columns")).toInt() == 2);
+            assert(panels.at(0).toObject().value(QStringLiteral("deviceId")).toString() ==
+                   QStringLiteral("iPhone"));
+            assert(panels.at(1).toObject().value(QStringLiteral("deviceId")).toString() ==
+                   QStringLiteral("iPad"));
+            // cell 96x72 + label 18, one row: 16 + 2*96 + 8 = 216 wide,
+            // 16 + (72+18) = 106 high.
+            assert(data.value(QStringLiteral("width")).toInt() == 216);
+            assert(data.value(QStringLiteral("height")).toInt() == 106);
+            assert(host.renderRequests.size() == 2);
+            assert(host.renderRequests[0].deviceId == QStringLiteral("iPhone"));
+            assert(host.renderRequests[1].deviceId == QStringLiteral("iPad"));
+            assert(!host.renderRequests[0].hasFrame);
+        }
+
+        // frames[] stitches one panel per frame; the sample index reaches the host.
+        {
+            host.renderRequests.clear();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("frames"), QJsonArray{0, 20});
+            const QJsonObject structured =
+                callCap(QStringLiteral("capture_viewport"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            const QJsonArray panels = data.value(QStringLiteral("panels")).toArray();
+            assert(panels.size() == 2);
+            assert(panels.at(0).toObject().value(QStringLiteral("frame")).toInt() == 0);
+            assert(panels.at(1).toObject().value(QStringLiteral("frame")).toInt() == 20);
+            assert(data.value(QStringLiteral("columns")).toInt() == 2);
+            // cell 60x30 + label 18: width 16 + 2*60 + 8 = 144, height 16 + 48 = 64.
+            assert(data.value(QStringLiteral("width")).toInt() == 144);
+            assert(data.value(QStringLiteral("height")).toInt() == 64);
+            assert(host.renderRequests.size() == 2);
+            assert(host.renderRequests[0].hasFrame && host.renderRequests[0].frame == 0);
+            assert(host.renderRequests[1].hasFrame && host.renderRequests[1].frame == 20);
+        }
+
+        // devices × frames lays out devices in rows and frames in columns.
+        {
+            host.renderRequests.clear();
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("devices"), QJsonArray{QStringLiteral("iPhone")});
+            arguments.insert(QStringLiteral("frames"), QJsonArray{0, 20});
+            const QJsonObject structured =
+                callCap(QStringLiteral("capture_viewport"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("panels")).toArray().size() == 2);
+            assert(data.value(QStringLiteral("columns")).toInt() == 2);
+            assert(host.renderRequests[0].deviceId == QStringLiteral("iPhone"));
+            assert(host.renderRequests[0].frame == 0);
+            assert(host.renderRequests[1].deviceId == QStringLiteral("iPhone"));
+            assert(host.renderRequests[1].frame == 20);
+        }
+
+        // Argument validation happens before rendering.
+        {
+            host.renderRequests.clear();
+            const QVector<QPair<QString, QJsonObject>> invalid = {
+                {QStringLiteral("devices"), QJsonObject{{QStringLiteral("devices"), QJsonArray{}}}},
+                {QStringLiteral("unknown device"),
+                 QJsonObject{{QStringLiteral("devices"), QJsonArray{QStringLiteral("Nope")}}}},
+                {QStringLiteral("frame range"),
+                 QJsonObject{{QStringLiteral("frames"), QJsonArray{999}}}},
+                {QStringLiteral("includeOverlay"),
+                 QJsonObject{{QStringLiteral("nodeId"), QStringLiteral("root")},
+                             {QStringLiteral("includeOverlay"), true}}},
+                {QStringLiteral("maxEdge"),
+                 QJsonObject{{QStringLiteral("frames"), QJsonArray{0}},
+                             {QStringLiteral("maxEdge"), 9999}}},
+            };
+            for (const auto& entry : invalid) {
+                const QJsonObject structured =
+                    callCap(QStringLiteral("capture_viewport"), entry.second);
+                assert(capError(structured) == QStringLiteral("INVALID_ARGS"));
+            }
+            QJsonArray tooMany;
+            for (int i = 0; i < 13; ++i) tooMany.append(i);
+            const QJsonObject structured = callCap(
+                QStringLiteral("capture_viewport"),
+                QJsonObject{{QStringLiteral("frames"), tooMany}});
+            assert(capError(structured) == QStringLiteral("INVALID_ARGS"));
+            assert(host.renderRequests.empty());
+        }
+
+        assert(bridge.endTurn(capTurn.turnId));
     }
 
     // patch_nodes and create_node initial fields: multi-node / multi-field
