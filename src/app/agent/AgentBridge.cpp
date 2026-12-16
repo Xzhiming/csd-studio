@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRandomGenerator>
@@ -643,6 +644,16 @@ ToolResult AgentBridge::dispatchTool(const QString& name, const QJsonObject& arg
             QStringLiteral("BUSY"),
             QStringLiteral("正在等待用户确认上一个危险操作。"),
             QStringLiteral("等确认结束后再重试。")));
+    }
+    // A modal editor dialog runs a nested event loop, so an MCP request can be
+    // served while the main window is blocked behind it. Mutating documents
+    // under a modal dialog would race with whatever action the dialog is about
+    // to confirm; fail fast instead of waiting for the dialog to close.
+    if (QGuiApplication::modalWindow()) {
+        return finish(ToolResult::failure(
+            QStringLiteral("EDITOR_BLOCKED_BY_MODAL"),
+            QStringLiteral("编辑器有模态窗口打开，暂时无法执行工具。"),
+            QStringLiteral("等用户关闭模态弹窗后再重试。")));
     }
     if (static_cast<int>(turn.profile) < static_cast<int>(toolMeta->minProfile) ||
         !profileAllows(turn.profile, toolMeta->effects)) {

@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QWindow>
 #include <QHostAddress>
 #include <QImage>
 #include <QJsonArray>
@@ -2932,6 +2933,32 @@ int main(int argc, char** argv) {
         unknownToolCallId = structured.value(QStringLiteral("callId")).toString();
         assert(!unknownToolCallId.isEmpty());
         assert(failedToolCalls.contains(QStringLiteral("no_such_tool")));
+    }
+
+    // A modal window must fail tool calls fast instead of letting them race with
+    // the dialog's nested event loop.
+    {
+        QWindow modal;
+        modal.setModality(Qt::ApplicationModal);
+        modal.resize(120, 80);
+        modal.show();
+        QGuiApplication::processEvents();
+        assert(QGuiApplication::modalWindow() != nullptr);
+        QJsonObject arguments;
+        arguments.insert(QStringLiteral("query"), QStringLiteral("start"));
+        const QJsonObject structured =
+            callTool(port, turn.token.toLatin1(), sessionId,
+                     QStringLiteral("find_nodes"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        assert(!structured.value(QStringLiteral("ok")).toBool());
+        assert(structured.value(QStringLiteral("error"))
+                   .toObject()
+                   .value(QStringLiteral("code"))
+                   .toString() == QStringLiteral("EDITOR_BLOCKED_BY_MODAL"));
+        modal.close();
+        QGuiApplication::processEvents();
+        assert(QGuiApplication::modalWindow() == nullptr);
     }
 
     // The per-turn MCP config is owner-readable only and removed with the turn.

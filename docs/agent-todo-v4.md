@@ -168,7 +168,7 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
 - [ ] 外部 MCP 持久模式：token 不随轮次失效、外部写入的撤销 / Review 归属、
   `GET /mcp` 返回 405 的客户端兼容性、一键生成 `.mcp.json` / `.cursor/mcp.json`。
 - [ ] 无头 CLI：统一 `lint / audit / export / render` 子命令，`--json` 输出。
-- [ ] 模态弹窗看门狗：主线程被模态窗口卡住时快速返回 `EDITOR_BLOCKED_BY_MODAL`。
+- [x] 模态弹窗看门狗：主线程被模态窗口卡住时快速返回 `EDITOR_BLOCKED_BY_MODAL`。
 
 ## 4. 建议顺序
 
@@ -210,3 +210,6 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
 - 2026-12-16：P3 `find_nodes` 扩展：新增 `resource / font / text / visible` 过滤、
   `fields` 指定返回字段与 `countOnly` 只返回数量；工具面 Edit 57 / 59510 字节、
   Full 58 / 60491 字节（预算 60000 / 61000 内）。
+- 2026-12-16：P3 模态弹窗看门狗：`AgentBridge::dispatchTool` 检测到
+  `QGuiApplication::modalWindow()` 时直接返回 `EDITOR_BLOCKED_BY_MODAL`，避免在
+  模态弹窗嵌套事件循环中执行/写入；工具面字节不变，`test_agent_bridge` 补充断言。
