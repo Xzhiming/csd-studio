@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QFileSystemModel>
+#include <QPersistentModelIndex>
 #include <QHash>
 #include <QLabel>
 #include <QPoint>
@@ -36,6 +37,14 @@ public:
     void refreshAll();
     // Re-scans .csi atlas projects and repaints the violet "atlas source" badges.
     void refreshAtlasMarkers();
+    // Expands every folder that contains `path`, scrolls that row into view and
+    // blinks its selection twice. Returns false when the file is outside the tree.
+    // A true result means the locate was accepted; folders may still be loading.
+    // If the row is not visible once that load times out, a status message is sent.
+    bool locateFile(const QString& path);
+    // The next refresh selects this path. Used when the previously selected file
+    // has just been renamed and no longer exists.
+    void selectPathOnRefresh(const QString& path);
 
 signals:
     void csdFileActivated(const QString& csdFilePath);
@@ -47,6 +56,9 @@ signals:
     void renameRequested(const QString& filePath);
     void deleteRequested(const QString& filePath);
     void statusMessage(const QString& message);
+    // Fired before a CSD is copied from disk. The editor saves an open dirty
+    // document here; set *proceed to false to abort the copy.
+    void aboutToDuplicateCsd(const QString& filePath, bool* proceed);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -93,7 +105,8 @@ private:
     // `preserveScroll` re-applies the viewport position afterwards, so a manual
     // refresh does not snap the tree back to the top.
     void rebuildModel(bool preserveScroll = true);
-    void restoreViewState(const QStringList& expandedPaths, const QString& currentPath);
+    void restoreViewState(const QStringList& expandedPaths, const QString& currentPath,
+                          bool scrollToSelection = true);
     // Saves the viewport's top row (path + pixel offset) before the models are torn
     // down. A path survives the rebuild; a raw scrollbar value does not.
     void captureScrollState();
@@ -112,6 +125,16 @@ private:
     void createFolder(const QString& targetDir);
     void importResources(const QString& targetDir);
     void revealInFinder(const QString& path);
+    // Copies the CSD next to itself as "<name>_0.csd", then "_1", "_2", ...
+    void duplicateCsd(const QString& filePath);
+    // Continues locateFile once lazily loaded directories become available.
+    void tryLocateTarget();
+    // Scrolls the located row after expanded folders finish loading. The first
+    // scroll runs before that layout, so the viewport would otherwise land short.
+    void revealLocatedRow(const QModelIndex& index);
+    bool locateAncestorsPending(const QModelIndex& index) const;
+    bool locatedSelectionVisible() const;
+    void flashLocatedSelection(const QModelIndex& index);
 
     QString imagePathAt(const QPoint& viewportPos) const;
     bool hoverTargetAt(const QPoint& viewportPos, QString* pathOut,
@@ -162,6 +185,19 @@ private:
     // True while rebuildModel tears down and re-creates the models; the scrollbar
     // reset it causes must not cancel the position saved just before it.
     bool rebuildingModel_ = false;
+    // When set, the next refresh selects this file instead of the previous row.
+    QString selectPathAfterRefresh_;
+    // The copy stays selected without moving the resource tree's scrollbar.
+    bool scrollToRestoredSelection_ = true;
+    // File locateFile is still trying to reveal. Cleared once the row is selected.
+    QString locateTarget_;
+    QPersistentModelIndex locateScrollIndex_;
+    int locateScrollId_ = 0;
+    int locateRequestId_ = 0;
+    // True while revealLocatedRow itself moves the scrollbar, so the range change
+    // that movement emits does not schedule another scroll.
+    bool locateScrolling_ = false;
+    int locateFlashId_ = 0;
     // Guards the recursive collapse so programmatic collapses do not re-enter it.
     bool collapsingDescendants_ = false;
     QLabel* rootLabel_ = nullptr;

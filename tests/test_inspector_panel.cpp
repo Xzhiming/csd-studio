@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QMimeData>
 #include <QPushButton>
 #include <QRadioButton>
@@ -536,6 +537,77 @@ static void testAtlasSourceAutoDetection() {
     }
 }
 
+static void clickThumb(QLabel* thumb) {
+    const QPoint pos(thumb->width() / 2, thumb->height() / 2);
+    const QPoint global = thumb->mapToGlobal(pos);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), QPointF(global), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), QPointF(global), Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(thumb, &press);
+    QApplication::sendEvent(thumb, &release);
+}
+
+static void testResourceThumbLocate(const core::WorkspacePaths& paths, const QString& imageFile) {
+    QString located;
+    auto connectLocate = [&](app::InspectorPanel& panel) {
+        located.clear();
+        QObject::connect(&panel, &app::InspectorPanel::locateResourceRequested, &panel,
+                         [&](const QString& path) { located = path; });
+    };
+
+    {
+        app::EditorDocument doc;
+        assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Img" ActionTag="2" ctype="ImageViewObjectData">
+        <Size X="80" Y="30" />
+        <FileData Type="Normal" Path="new.png" Plist="" />
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+        doc.setSelection({0});
+        renderer::AssetCache cache(paths);
+        app::InspectorPanel panel(paths, &cache);
+        panel.setDocument(&doc);
+        connectLocate(panel);
+        auto* thumb = panel.findChild<QLabel*>(QStringLiteral("label_resource_thumb"));
+        assert(thumb && thumb->cursor().shape() == Qt::PointingHandCursor);
+        clickThumb(thumb);
+        assert(QFileInfo(located).canonicalFilePath() ==
+               QFileInfo(imageFile).canonicalFilePath());
+    }
+
+    {
+        app::EditorDocument doc;
+        assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Sprite" ActionTag="1" ctype="SpriteObjectData">
+        <Size X="80" Y="30" />
+        <FileData Type="MarkedSubImage" Path="new.png" Plist="atlas/images.plist" />
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+        doc.setSelection({0});
+        const QString plistFile = QFileInfo(imageFile).dir().filePath(QStringLiteral("atlas/images.plist"));
+        assert(writeTextFile(plistFile, atlasPlist(QStringLiteral("new.png"))));
+        renderer::AssetCache cache(paths);
+        app::InspectorPanel panel(paths, &cache);
+        panel.setDocument(&doc);
+        connectLocate(panel);
+        auto* thumb = panel.findChild<QLabel*>(QStringLiteral("label_resource_thumb"));
+        assert(thumb);
+        clickThumb(thumb);
+        assert(QFileInfo(located).canonicalFilePath() ==
+               QFileInfo(plistFile).canonicalFilePath());
+        assert(!located.endsWith(QStringLiteral("new.png")));
+    }
+}
+
 static void sendWheel(QWidget* widget, int angleY) {
     QWheelEvent wheel(QPointF(4, 4), widget->mapToGlobal(QPoint(4, 4)), QPoint(), QPoint(0, angleY),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
@@ -702,6 +774,7 @@ int main(int argc, char** argv) {
     replaceImage(paths, QStringLiteral("new.png"), 0, 0);
     replaceImage(paths, outside.filePath("external.png"), 100, 100);
     testImageViewResetAndScaleAndOpacity(paths);
+    testResourceThumbLocate(paths, workspace.filePath("new.png"));
     testAnchorPresetSelectionRefreshes(paths);
     testExtendedWidgetInspectors(paths);
     testWheelDoesNotEditUntilFocused(paths);

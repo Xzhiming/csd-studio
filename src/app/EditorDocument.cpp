@@ -41,6 +41,11 @@ bool EditorDocument::openFile(const QString& filePath, QString* errorOut) {
     return true;
 }
 
+void EditorDocument::retargetFilePath(const QString& filePath) {
+    session_.setFilePath(filePath.toStdString());
+    refreshDiskHash();
+}
+
 bool EditorDocument::save(QString* errorOut) {
     std::string err;
     if (!session_.saveToFile("", &err)) {

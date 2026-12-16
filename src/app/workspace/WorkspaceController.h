@@ -33,6 +33,9 @@ public:
 
     // Takes ownership and makes the new document active. Returns its index.
     int add(std::unique_ptr<EditorDocument> document);
+    // Reorders an open document. The same document stays active; its index follows
+    // the move. Returns false when either index is out of range.
+    bool move(int from, int to);
     // Removes and returns the document at `index`; the active index is clamped to
     // the remaining documents. Returns nullptr for an invalid index.
     std::unique_ptr<EditorDocument> takeAt(int index);

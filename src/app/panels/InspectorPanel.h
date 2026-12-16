@@ -38,6 +38,8 @@ public:
 signals:
     void propertyEdited();
     void openSubCsdRequested(const QString& absCsdPath);
+    // 属性栏预览图：图集定位到 plist，普通图片定位到图片文件。
+    void locateResourceRequested(const QString& absolutePath);
     // Restarts the selected Spine node's canvas preview from t=0.
     void replaySpineRequested(const std::vector<int>& scenePath);
 

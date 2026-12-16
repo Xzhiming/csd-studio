@@ -158,6 +158,33 @@ void testRootRenameFromContextMenu() {
     assert(tree->topLevelItem(0)->text(0) == QStringLiteral("RenamedRoot"));
 }
 
+void testCopyMenuDoesNotDuplicate() {
+    app::EditorDocument doc;
+    app::HierarchyPanel panel;
+    QTreeWidget* tree = preparePanel(panel, doc);
+    const size_t before = doc.session().sceneNodeCount();
+
+    bool copied = false;
+    bool pasted = false;
+    QObject::connect(&panel, &app::HierarchyPanel::copyNodesRequested, &panel,
+                     [&]() { copied = true; });
+    QObject::connect(&panel, &app::HierarchyPanel::pasteNodesRequested, &panel,
+                     [&]() { pasted = true; });
+
+    panel.showContextMenuAtSelectionForSmoke();
+    QApplication::processEvents();
+    QMenu* menu = findVisibleMenu();
+    assert(menu);
+    QAction* copyAction = findMenuAction(menu, QStringLiteral("复制节点"));
+    QAction* pasteAction = findMenuAction(menu, QStringLiteral("粘贴节点"));
+    assert(copyAction && pasteAction);
+    copyAction->trigger();
+    assert(copied);
+    assert(!pasted);
+    assert(doc.session().sceneNodeCount() == before);
+    menu->close();
+}
+
 void testCollapseParentCollapsesDescendants() {
     app::EditorDocument doc;
     app::HierarchyPanel panel;
@@ -262,6 +289,7 @@ int main(int argc, char** argv) {
     testInlineRenameWithF2();
     testInlineRenameFromContextMenu();
     testRootRenameFromContextMenu();
+    testCopyMenuDoesNotDuplicate();
     testCollapseParentCollapsesDescendants();
     testImageDropRequestsSprite();
     return 0;

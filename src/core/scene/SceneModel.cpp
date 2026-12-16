@@ -573,6 +573,12 @@ std::string uniqueChildName(const SceneNode* parent, const std::string& base) {
     }
 }
 
+void collectNodeNames(const SceneNode* node, std::vector<std::string>& names) {
+    if (!node) return;
+    if (!node->name.empty()) names.push_back(node->name);
+    for (const auto& child : node->children) collectNodeNames(child.get(), names);
+}
+
 std::string uniqueNameAgainst(const std::vector<std::string>& taken, const std::string& base) {
     auto exists = [&taken](const std::string& candidate) {
         return std::find(taken.begin(), taken.end(), candidate) != taken.end();
@@ -1893,11 +1899,11 @@ bool CsdEditorSession::pasteNodesXml(const std::vector<int>& parentScenePath,
     if (!parentEl0) return false;
     if (parentEl0->name != "ObjectData" && parentEl0->name != "AbstractNodeData") return false;
 
+    // Names are unique across the whole document, not only among siblings. A paste
+    // into the same CSD therefore becomes "Name_1", while another CSD keeps the
+    // original name when nothing there already uses it.
     std::vector<std::string> takenNames;
-    takenNames.reserve(parent->children.size() + snippets.size());
-    for (const auto& child : parent->children) {
-        if (child) takenNames.push_back(child->name);
-    }
+    collectNodeNames(sceneRoot_.get(), takenNames);
 
     int maxTag = 0;
     long maxAbsActionTag = 0;
@@ -1925,7 +1931,10 @@ bool CsdEditorSession::pasteNodesXml(const std::vector<int>& parentScenePath,
 
         std::string snippet = snippets[si];
         const std::string ctype = rootEl->getDecodedAttr("ctype", "SingleNodeObjectData");
-        const std::string newName = uniqueNameAgainst(takenNames, ctypeBaseName(ctype));
+        const std::string originalName = rootEl->getDecodedAttr("Name", "");
+        const std::string base =
+            originalName.empty() ? ctypeBaseName(ctype) : originalName;
+        const std::string newName = uniqueNameAgainst(takenNames, base);
         takenNames.push_back(newName);
 
         std::vector<Replacement> replacements;

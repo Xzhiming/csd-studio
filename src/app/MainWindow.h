@@ -157,6 +157,7 @@ private:
 
     EditorDocument* activeDocument() const;
     void switchActiveTab(int index);
+    void moveDocumentTab(int from, int to);
     void closeTabAt(int index);
     // Lazily creates the read-only Agent bridge and opens its session window.
     void showAgentBridgeDialog();
@@ -171,8 +172,14 @@ private:
     // keepIndex < 0 closes every tab, otherwise closes all but that tab.
     void closeAllDocumentTabs(int keepIndex);
     void showDocumentTabContextMenu(const QPoint& pos);
-    void saveDocumentAt(int index);
+    // Returns false when the user cancels or the write fails.
+    bool saveDocumentAt(int index);
+    // Saves an open dirty CSD so a disk copy includes the editor's changes.
+    // Returns false when that save does not complete.
+    bool saveOpenCsdBeforeCopy(const QString& filePath);
     void revealDocumentInFolder(int index);
+    void locateOpenDocumentInResources(int index);
+    void locateResourceInPanel(const QString& path);
     void syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector);
     void updateWindowAndTabTitles();
 

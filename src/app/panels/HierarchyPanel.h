@@ -49,6 +49,10 @@ signals:
                             int insertIndex);
     void deleteNodeRequested(const std::vector<int>& scenePath);
     void duplicateNodeRequested(const std::vector<int>& scenePath);
+    // Clipboard copy/paste. Copy does not create a node; paste does, in whichever
+    // CSD is active when the user chooses it.
+    void copyNodesRequested();
+    void pasteNodesRequested();
     void renameNodeRequested(const std::vector<int>& scenePath, const QString& newName);
     void moveNodeRequested(const std::vector<int>& scenePath,
                            const std::vector<int>& newParentScenePath,

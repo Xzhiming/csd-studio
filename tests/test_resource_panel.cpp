@@ -2,8 +2,11 @@
 // the user hits 刷新, the tree must re-read the directory even if QFileSystemModel's
 // watcher missed the change, and expanded folders / selection should survive.
 
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QMenu>
+#include <QTimer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -31,8 +34,27 @@
 #include "app/DragDrop.h"
 #include "app/ImageViewerDialog.h"
 #include "app/panels/ResourcePanel.h"
+#include "app/panels/ResourcePanelSupport.h"
 
 namespace {
+
+void triggerCopyFileAction(QTreeView* view, const QPoint& pos) {
+    QTimer popupTimer;
+    QObject::connect(&popupTimer, &QTimer::timeout, view, [view, &popupTimer]() {
+        auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!popup) return;
+        popupTimer.stop();
+        for (QAction* action : popup->actions()) {
+            if (!action->text().contains(QStringLiteral("复制文件"))) continue;
+            action->trigger();
+            break;
+        }
+        popup->close();
+    });
+    popupTimer.start(0);
+    emit view->customContextMenuRequested(pos);
+    popupTimer.stop();
+}
 
 bool writeFile(const QString& path, const QByteArray& bytes = QByteArray("x")) {
     QFile file(path);
@@ -789,6 +811,210 @@ int main(int argc, char* argv[]) {
                           scrollView->verticalScrollBar()->singleStep() * 2,
                       "refresh keeps the scrollbar near its previous position");
             }
+        }
+    }
+
+    QTemporaryDir dupDir;
+    check(dupDir.isValid(), "duplicate temp dir");
+    if (dupDir.isValid()) {
+        const QDir dupRoot(dupDir.path());
+        const QByteArray body("same-csd-bytes");
+        const QString source = dupRoot.filePath(QStringLiteral("Dialog.csd"));
+        check(writeFile(source, body), "write source csd");
+        QString error;
+        const QString first = csdstudio::app::duplicateCsdFile(source, &error);
+        check(first == dupRoot.filePath(QStringLiteral("Dialog_0.csd")),
+              "first copy is named _0");
+        QFile copied(first);
+        check(copied.open(QIODevice::ReadOnly) && copied.readAll() == body,
+              "copy keeps the same bytes");
+        const QString second = csdstudio::app::duplicateCsdFile(source, &error);
+        check(second == dupRoot.filePath(QStringLiteral("Dialog_1.csd")),
+              "second copy skips the existing _0 name");
+        check(csdstudio::app::duplicateCsdFile(dupRoot.filePath(QStringLiteral("missing.png")),
+                                               &error)
+                  .isEmpty(),
+              "non-csd files are not copied");
+    }
+
+    QTemporaryDir unsavedDir;
+    check(unsavedDir.isValid(), "unsaved duplicate temp dir");
+    if (unsavedDir.isValid()) {
+        const QDir unsavedRoot(unsavedDir.path());
+        const QString source = unsavedRoot.filePath(QStringLiteral("Dialog.csd"));
+        check(writeFile(source, QByteArray("disk-bytes")), "write unsaved source csd");
+        csdstudio::app::ResourcePanel unsavedPanel;
+        unsavedPanel.resize(360, 480);
+        unsavedPanel.show();
+        bool allowCopy = false;
+        QObject::connect(&unsavedPanel, &csdstudio::app::ResourcePanel::aboutToDuplicateCsd,
+                         &unsavedPanel, [&](const QString& path, bool* proceed) {
+                             if (!allowCopy) {
+                                 if (proceed) *proceed = false;
+                                 return;
+                             }
+                             check(writeFile(path, QByteArray("session-bytes")),
+                                   "save editor bytes before copy");
+                         });
+        unsavedPanel.setRootPath(unsavedDir.path());
+        QTreeView* unsavedView = unsavedPanel.findChild<QTreeView*>();
+        check(unsavedView != nullptr, "unsaved duplicate tree exists");
+        if (unsavedView) {
+            const QString unsavedRootName = QFileInfo(unsavedDir.path()).fileName();
+            auto unsavedWs = [&]() { return workspaceRootRow(unsavedView, unsavedRootName); };
+            check(waitFor([&]() {
+                QAbstractItemModel* m = unsavedView->model();
+                return m && unsavedWs().isValid() &&
+                       rowForName(m, unsavedWs(), QStringLiteral("Dialog.csd")) >= 0;
+            }), "unsaved source csd is listed");
+            QAbstractItemModel* m = unsavedView->model();
+            const int row = rowForName(m, unsavedWs(), QStringLiteral("Dialog.csd"));
+            const QModelIndex fileIdx = m->index(row, 0, unsavedWs());
+            unsavedView->setCurrentIndex(fileIdx);
+            unsavedView->scrollTo(fileIdx);
+            check(waitFor([&]() { return unsavedView->visualRect(fileIdx).isValid(); }),
+                  "unsaved source csd is visible");
+            const QPoint pos = unsavedView->visualRect(fileIdx).center();
+            triggerCopyFileAction(unsavedView, pos);
+            check(!QFileInfo::exists(unsavedRoot.filePath(QStringLiteral("Dialog_0.csd"))),
+                  "failed save aborts the copy");
+            allowCopy = true;
+            triggerCopyFileAction(unsavedView, pos);
+            check(waitFor([&]() {
+                      return QFileInfo::exists(unsavedRoot.filePath(QStringLiteral("Dialog_0.csd")));
+                  }), "copy appears after the editor is saved");
+            QFile copied(unsavedRoot.filePath(QStringLiteral("Dialog_0.csd")));
+            check(copied.open(QIODevice::ReadOnly) && copied.readAll() == QByteArray("session-bytes"),
+                  "copy includes the saved editor bytes");
+        }
+    }
+
+    QTemporaryDir selectDir;
+    check(selectDir.isValid(), "duplicate selection temp dir");
+    if (selectDir.isValid()) {
+        const QDir selectRoot(selectDir.path());
+        check(writeFile(selectRoot.filePath(QStringLiteral("Dialog.csd")),
+                        QByteArray("select-me")),
+              "write csd to select after copy");
+        csdstudio::app::ResourcePanel selectPanel;
+        selectPanel.resize(360, 480);
+        selectPanel.show();
+        selectPanel.setRootPath(selectDir.path());
+        QTreeView* selectView = selectPanel.findChild<QTreeView*>();
+        check(selectView != nullptr, "duplicate selection tree exists");
+        if (selectView) {
+            const QString selectRootName = QFileInfo(selectDir.path()).fileName();
+            auto selectWs = [&]() { return workspaceRootRow(selectView, selectRootName); };
+            check(waitFor([&]() {
+                QAbstractItemModel* m = selectView->model();
+                return m && selectWs().isValid() &&
+                       rowForName(m, selectWs(), QStringLiteral("Dialog.csd")) >= 0;
+            }), "source csd is listed before copy");
+            QAbstractItemModel* m = selectView->model();
+            const int row = rowForName(m, selectWs(), QStringLiteral("Dialog.csd"));
+            const QModelIndex fileIdx = m->index(row, 0, selectWs());
+            selectView->setCurrentIndex(fileIdx);
+            selectView->scrollTo(fileIdx);
+            check(waitFor([&]() { return selectView->visualRect(fileIdx).isValid(); }),
+                  "source csd is visible before copy");
+            const QPoint pos = selectView->visualRect(fileIdx).center();
+            // The menu runs its own event loop, so keep looking until it is up.
+            // Closing it when the action is missing keeps a missed click from hanging.
+            // The menu runs its own event loop. Triggering the action does not
+            // dismiss it, so close the popup afterwards or the test waits forever.
+            QTimer popupTimer;
+            QObject::connect(&popupTimer, &QTimer::timeout, selectView, [selectView, &popupTimer]() {
+                auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!popup) return;
+                popupTimer.stop();
+                for (QAction* action : popup->actions()) {
+                    if (!action->text().contains(QStringLiteral("复制文件"))) continue;
+                    action->trigger();
+                    break;
+                }
+                popup->close();
+            });
+            popupTimer.start(0);
+            emit selectView->customContextMenuRequested(pos);
+            popupTimer.stop();
+            check(waitFor([&]() {
+                      return currentName(selectView) == QStringLiteral("Dialog_0.csd");
+                  }, 15000),
+                  "selection moves to the copied csd");
+        }
+    }
+
+    QTemporaryDir locateDir;
+    check(locateDir.isValid(), "locate temp dir");
+    if (locateDir.isValid()) {
+        const QDir locateRoot(locateDir.path());
+        // Enough collapsed siblings that the target starts well below the viewport.
+        // The first load lays those rows out after the initial scroll.
+        bool padsOk = true;
+        for (int i = 0; i < 40 && padsOk; ++i) {
+            const QString name = QStringLiteral("pad_%1").arg(i, 2, 10, QLatin1Char('0'));
+            padsOk = locateRoot.mkpath(name) &&
+                     writeFile(locateRoot.filePath(name + QStringLiteral("/x.txt")));
+        }
+        check(padsOk, "create padding folders");
+        check(locateRoot.mkpath(QStringLiteral("zzz/dialog")), "create nested locate folders");
+        const QString located =
+            locateRoot.filePath(QStringLiteral("zzz/dialog/Dialog.csd"));
+        check(writeFile(located, QByteArray("locate-me")), "write nested csd");
+        csdstudio::app::ResourcePanel locatePanel;
+        locatePanel.resize(320, 240);
+        locatePanel.show();
+        locatePanel.setRootPath(locateDir.path());
+        QTreeView* locateView = locatePanel.findChild<QTreeView*>();
+        check(locateView != nullptr, "locate tree exists");
+        if (locateView) {
+            const QString locateRootName = QFileInfo(locateDir.path()).fileName();
+            auto locateWs = [&]() { return workspaceRootRow(locateView, locateRootName); };
+            check(waitFor([&]() { return locateWs().isValid(); }), "locate workspace row exists");
+            locateView->collapse(locateWs());
+            check(locatePanel.locateFile(located), "locateFile accepts the nested csd");
+            check(waitFor([&]() {
+                      return currentName(locateView) == QStringLiteral("Dialog.csd");
+                  }, 15000),
+                  "locate selects the nested csd");
+            QAbstractItemModel* m = locateView->model();
+            const int folderRow = rowForName(m, locateWs(), QStringLiteral("zzz"));
+            const QModelIndex folderIdx =
+                folderRow >= 0 ? m->index(folderRow, 0, locateWs()) : QModelIndex();
+            const int dialogRow =
+                folderIdx.isValid() ? rowForName(m, folderIdx, QStringLiteral("dialog")) : -1;
+            const QModelIndex dialogIdx =
+                dialogRow >= 0 ? m->index(dialogRow, 0, folderIdx) : QModelIndex();
+            check(folderIdx.isValid() && locateView->isExpanded(folderIdx), "locate expands zzz");
+            check(dialogIdx.isValid() && locateView->isExpanded(dialogIdx),
+                  "locate expands dialog");
+            QElapsedTimer inViewFor;
+            bool inView = false;
+            check(waitFor([&]() {
+                      const QRect rect = locateView->visualRect(locateView->currentIndex());
+                      const bool visible =
+                          currentName(locateView) == QStringLiteral("Dialog.csd") &&
+                          rect.isValid() && locateView->viewport()->rect().intersects(rect);
+                      if (!visible) {
+                          inView = false;
+                          return false;
+                      }
+                      if (!inView) {
+                          inView = true;
+                          inViewFor.start();
+                          return false;
+                      }
+                      // A scroll that lands early and then jumps away must not pass.
+                      return inViewFor.elapsed() > 250;
+                  }, 15000),
+                  "located csd stays inside the viewport");
+            QElapsedTimer blink;
+            blink.start();
+            check(waitFor([&]() {
+                      return blink.elapsed() > 700 &&
+                             currentName(locateView) == QStringLiteral("Dialog.csd");
+                  }, 2000),
+                  "selection stays on the csd after blinking");
         }
     }
 
