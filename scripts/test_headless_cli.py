@@ -97,6 +97,12 @@ def main():
         proc = run_cli(binary, "bogus")
         assert proc.returncode == 2
 
+        # --json must still produce a JSON error when it trails a bad argument.
+        proc = run_cli(binary, "lint", str(tmp / "missing.csd"), "--bogus", "--json")
+        payload = json.loads(proc.stdout)
+        assert proc.returncode == 2
+        assert payload["ok"] is False and payload["error"]
+
     return 0
 
 

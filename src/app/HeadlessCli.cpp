@@ -47,6 +47,22 @@ QString jsonText(const QJsonObject& object) {
     return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
 }
 
+QString resourceIssueKindCode(ResourceIssueKind kind) {
+    switch (kind) {
+        case ResourceIssueKind::MissingFile:
+            return QStringLiteral("missing_file");
+        case ResourceIssueKind::MissingSubCsd:
+            return QStringLiteral("missing_sub_csd");
+        case ResourceIssueKind::MissingPlist:
+            return QStringLiteral("missing_plist");
+        case ResourceIssueKind::MissingFrame:
+            return QStringLiteral("missing_frame");
+        case ResourceIssueKind::MissingTexture:
+            return QStringLiteral("missing_texture");
+    }
+    return QStringLiteral("unknown");
+}
+
 QJsonObject lintIssueJson(const csd2csb::LintIssue& issue) {
     QJsonObject out;
     out.insert(QStringLiteral("node"), QString::fromStdString(issue.nodeName));
@@ -85,6 +101,14 @@ bool parseNodePath(const QString& text, std::vector<int>* out) {
 
 Options parseArguments(int argc, char* argv[]) {
     Options options;
+    // Honour --json even when it appears after an argument that fails to parse,
+    // so machine callers always get a JSON error object.
+    for (int i = 2; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QLatin1String("--json")) {
+            options.json = true;
+            break;
+        }
+    }
     QStringList positionals;
     for (int i = 2; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -233,6 +257,7 @@ HeadlessCli::Result runAudit(const Options& options, const core::WorkspacePaths&
                         pathToQString(paths.toRelativeAssetPath(
                             pathFromQString(issue.sourceFile))));
             item.insert(QStringLiteral("kind"), resourceIssueKindLabel(issue.kind));
+            item.insert(QStringLiteral("kindCode"), resourceIssueKindCode(issue.kind));
             item.insert(QStringLiteral("nodeName"), issue.nodeName);
             item.insert(QStringLiteral("referencePath"), issue.referencePath);
             item.insert(QStringLiteral("plistPath"), issue.plistPath);
@@ -392,7 +417,7 @@ HeadlessCli::Result runRender(const Options& options, const core::WorkspacePaths
     const QString outPath = QFileInfo(options.out).absoluteFilePath();
     std::error_code ec;
     std::filesystem::create_directories(pathFromQString(QFileInfo(outPath).absolutePath()), ec);
-    if (ec || !image.save(outPath)) {
+    if (ec || !image.save(outPath, "PNG")) {
         return fail(options, QStringLiteral("无法写入 PNG：%1").arg(outPath));
     }
     HeadlessCli::Result result;
