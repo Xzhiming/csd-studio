@@ -799,6 +799,10 @@ void ResourcePanel::rebuildModel(bool preserveScroll) {
 }
 
 
+void ResourcePanel::selectPathOnRefresh(const QString& path) {
+    selectPathAfterRefresh_ = path;
+}
+
 void ResourcePanel::refresh() {
     if (rootPath_.isEmpty()) return;
     const QString root = rootPath_;
@@ -852,7 +856,17 @@ bool ResourcePanel::locateFile(const QString& path) {
         // Clearing applies immediately and would otherwise hide the row we want.
         filterEdit_->clear();
     }
+    locateScrollIndex_ = QPersistentModelIndex();
+    const int requestId = ++locateRequestId_;
+    const QString displayPath = QDir::toNativeSeparators(path);
     tryLocateTarget();
+    // Directory loads and the following layout are asynchronous. If the row is
+    // still not on screen when that settles, say so instead of failing quietly.
+    QTimer::singleShot(8000, this, [this, requestId, displayPath]() {
+        if (requestId != locateRequestId_) return;
+        if (locateTarget_.isEmpty() && locatedSelectionVisible()) return;
+        emit statusMessage(QStringLiteral("资源栏中未能定位：%1").arg(displayPath));
+    });
     return true;
 }
 
@@ -899,6 +913,12 @@ void ResourcePanel::tryLocateTarget() {
     }
     treeView_->setAutoScroll(autoScroll);
     revealLocatedRow(fileIdx);
+}
+
+bool ResourcePanel::locatedSelectionVisible() const {
+    if (!treeView_ || !locateScrollIndex_.isValid()) return false;
+    const QRect rect = treeView_->visualRect(locateScrollIndex_);
+    return rect.isValid() && treeView_->viewport()->rect().intersects(rect);
 }
 
 bool ResourcePanel::locateAncestorsPending(const QModelIndex& index) const {

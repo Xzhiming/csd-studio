@@ -146,6 +146,9 @@ void ResourcePanel::importResources(const QString& targetDir) {
 }
 
 void ResourcePanel::duplicateCsd(const QString& filePath) {
+    bool proceed = true;
+    emit aboutToDuplicateCsd(filePath, &proceed);
+    if (!proceed) return;
     QString error;
     const QString created = duplicateCsdFile(filePath, &error);
     if (created.isEmpty()) {

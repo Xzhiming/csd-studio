@@ -333,6 +333,8 @@ void MainWindow::onRenameResource(const QString& path) {
     outputPanel_->appendLog(QStringLiteral("已重命名：%1 → %2")
                                 .arg(QDir::toNativeSeparators(path),
                                      QDir::toNativeSeparators(renamedPath)));
+    // The old path is gone, so the refresh would otherwise restore a missing row.
+    resourcePanel_->selectPathOnRefresh(renamedPath);
     resourcePanel_->refresh();
 }
 

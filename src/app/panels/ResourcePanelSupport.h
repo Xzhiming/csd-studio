@@ -32,7 +32,8 @@ inline QSize csdRootDesignSize(const QString& path) {
 }
 
 // Copies a .csd to a sibling named "<base>_0.csd". If that name is taken, tries
-// "_1", "_2", and so on. The copy is byte-for-byte identical to the source.
+// "_1", "_2", and so on. The copy matches the file currently on disk; callers
+// that have unsaved editor changes must write them first.
 inline QString duplicateCsdFile(const QString& filePath, QString* errorOut) {
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile() ||

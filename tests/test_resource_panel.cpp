@@ -38,6 +38,24 @@
 
 namespace {
 
+void triggerCopyFileAction(QTreeView* view, const QPoint& pos) {
+    QTimer popupTimer;
+    QObject::connect(&popupTimer, &QTimer::timeout, view, [view, &popupTimer]() {
+        auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!popup) return;
+        popupTimer.stop();
+        for (QAction* action : popup->actions()) {
+            if (!action->text().contains(QStringLiteral("复制文件"))) continue;
+            action->trigger();
+            break;
+        }
+        popup->close();
+    });
+    popupTimer.start(0);
+    emit view->customContextMenuRequested(pos);
+    popupTimer.stop();
+}
+
 bool writeFile(const QString& path, const QByteArray& bytes = QByteArray("x")) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return false;
@@ -817,6 +835,58 @@ int main(int argc, char* argv[]) {
                                                &error)
                   .isEmpty(),
               "non-csd files are not copied");
+    }
+
+    QTemporaryDir unsavedDir;
+    check(unsavedDir.isValid(), "unsaved duplicate temp dir");
+    if (unsavedDir.isValid()) {
+        const QDir unsavedRoot(unsavedDir.path());
+        const QString source = unsavedRoot.filePath(QStringLiteral("Dialog.csd"));
+        check(writeFile(source, QByteArray("disk-bytes")), "write unsaved source csd");
+        csdstudio::app::ResourcePanel unsavedPanel;
+        unsavedPanel.resize(360, 480);
+        unsavedPanel.show();
+        bool allowCopy = false;
+        QObject::connect(&unsavedPanel, &csdstudio::app::ResourcePanel::aboutToDuplicateCsd,
+                         &unsavedPanel, [&](const QString& path, bool* proceed) {
+                             if (!allowCopy) {
+                                 if (proceed) *proceed = false;
+                                 return;
+                             }
+                             check(writeFile(path, QByteArray("session-bytes")),
+                                   "save editor bytes before copy");
+                         });
+        unsavedPanel.setRootPath(unsavedDir.path());
+        QTreeView* unsavedView = unsavedPanel.findChild<QTreeView*>();
+        check(unsavedView != nullptr, "unsaved duplicate tree exists");
+        if (unsavedView) {
+            const QString unsavedRootName = QFileInfo(unsavedDir.path()).fileName();
+            auto unsavedWs = [&]() { return workspaceRootRow(unsavedView, unsavedRootName); };
+            check(waitFor([&]() {
+                QAbstractItemModel* m = unsavedView->model();
+                return m && unsavedWs().isValid() &&
+                       rowForName(m, unsavedWs(), QStringLiteral("Dialog.csd")) >= 0;
+            }), "unsaved source csd is listed");
+            QAbstractItemModel* m = unsavedView->model();
+            const int row = rowForName(m, unsavedWs(), QStringLiteral("Dialog.csd"));
+            const QModelIndex fileIdx = m->index(row, 0, unsavedWs());
+            unsavedView->setCurrentIndex(fileIdx);
+            unsavedView->scrollTo(fileIdx);
+            check(waitFor([&]() { return unsavedView->visualRect(fileIdx).isValid(); }),
+                  "unsaved source csd is visible");
+            const QPoint pos = unsavedView->visualRect(fileIdx).center();
+            triggerCopyFileAction(unsavedView, pos);
+            check(!QFileInfo::exists(unsavedRoot.filePath(QStringLiteral("Dialog_0.csd"))),
+                  "failed save aborts the copy");
+            allowCopy = true;
+            triggerCopyFileAction(unsavedView, pos);
+            check(waitFor([&]() {
+                      return QFileInfo::exists(unsavedRoot.filePath(QStringLiteral("Dialog_0.csd")));
+                  }), "copy appears after the editor is saved");
+            QFile copied(unsavedRoot.filePath(QStringLiteral("Dialog_0.csd")));
+            check(copied.open(QIODevice::ReadOnly) && copied.readAll() == QByteArray("session-bytes"),
+                  "copy includes the saved editor bytes");
+        }
     }
 
     QTemporaryDir selectDir;

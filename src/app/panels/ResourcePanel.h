@@ -39,7 +39,12 @@ public:
     void refreshAtlasMarkers();
     // Expands every folder that contains `path`, scrolls that row into view and
     // blinks its selection twice. Returns false when the file is outside the tree.
+    // A true result means the locate was accepted; folders may still be loading.
+    // If the row is not visible once that load times out, a status message is sent.
     bool locateFile(const QString& path);
+    // The next refresh selects this path. Used when the previously selected file
+    // has just been renamed and no longer exists.
+    void selectPathOnRefresh(const QString& path);
 
 signals:
     void csdFileActivated(const QString& csdFilePath);
@@ -51,6 +56,9 @@ signals:
     void renameRequested(const QString& filePath);
     void deleteRequested(const QString& filePath);
     void statusMessage(const QString& message);
+    // Fired before a CSD is copied from disk. The editor saves an open dirty
+    // document here; set *proceed to false to abort the copy.
+    void aboutToDuplicateCsd(const QString& filePath, bool* proceed);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -125,6 +133,7 @@ private:
     // scroll runs before that layout, so the viewport would otherwise land short.
     void revealLocatedRow(const QModelIndex& index);
     bool locateAncestorsPending(const QModelIndex& index) const;
+    bool locatedSelectionVisible() const;
     void flashLocatedSelection(const QModelIndex& index);
 
     QString imagePathAt(const QPoint& viewportPos) const;
@@ -184,6 +193,7 @@ private:
     QString locateTarget_;
     QPersistentModelIndex locateScrollIndex_;
     int locateScrollId_ = 0;
+    int locateRequestId_ = 0;
     // True while revealLocatedRow itself moves the scrollbar, so the range change
     // that movement emits does not schedule another scroll.
     bool locateScrolling_ = false;
