@@ -535,97 +535,101 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         return label;
     };
-    // Unit selector (px / %) for a Transform row; keeps the panel mode in sync.
-    auto makeUnitCombo = [](int mode, QWidget* parent) {
+    // Each of X / Y / W / H has its own px / % selector, as in Cocos Studio. The
+    // selection is the node's LayoutComponent flag, so it is saved with the file
+    // and undone like any other edit.
+    const csdstudio::core::SceneNode* layoutParent = doc_->session().parentOf(path);
+    const double parentW = layoutParent ? static_cast<double>(layoutParent->size.x) : 0.0;
+    const double parentH = layoutParent ? static_cast<double>(layoutParent->size.y) : 0.0;
+    const AxisPercent units = axisPercentOf(node);
+    auto makeUnitCombo = [this, path, rebuildTransformForm](TransformAxis axis, bool percent,
+                                                            double parentExtent,
+                                                            const QString& objectName,
+                                                            QWidget* parent) {
         auto* combo = new QComboBox(parent);
+        combo->setObjectName(objectName);
         combo->addItem(QStringLiteral("px"));
         combo->addItem(QStringLiteral("%"));
-        combo->setCurrentIndex(mode == 0 ? 0 : 1);
+        combo->setCurrentIndex(percent ? 1 : 0);
         combo->setFixedWidth(kUnitWidth);
-        combo->setToolTip(QStringLiteral("像素 / 相对父容器的百分比"));
+        if (parentExtent > 0.0 || percent) {
+            combo->setToolTip(QStringLiteral("像素 / 相对父容器的百分比"));
+        } else {
+            combo->setEnabled(false);
+            combo->setToolTip(QStringLiteral("父容器尺寸为 0，无法使用百分比"));
+        }
+        connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, path, axis, rebuildTransformForm](int idx) {
+                    if (applyAxisUnit(path, axis, idx == 1)) emit propertyEdited();
+                    // Rebuild either way: a refused switch puts the dropdown back.
+                    rebuildTransformForm();
+                });
         return combo;
+    };
+    // The spin boxes hold % only when there is a parent extent to measure against.
+    // A percent flag under a zero-sized parent stays editable in pixels, matching
+    // axisDisplayValue, instead of turning every typed value into 0.
+    AxisPercent shown = units;
+    shown.posX = units.posX && parentW > 0.0;
+    shown.posY = units.posY && parentH > 0.0;
+    shown.sizeW = units.sizeW && parentW > 0.0;
+    shown.sizeH = units.sizeH && parentH > 0.0;
+    auto setPercentStyle = [](QDoubleSpinBox* spin, bool percent) {
+        if (percent) spin->setSuffix(QStringLiteral(" %"));
+    };
+    // Spin value -> pixels, measured against the parent at edit time.
+    auto toPixels = [](double value, double parentExtent, bool percent) {
+        return (percent && parentExtent > 0.0) ? value / 100.0 * parentExtent : value;
     };
 
     // Position X / Y
     if (!node.isSceneRoot) {
-        const bool posPercent = posUnitMode_ == 1;
-        double posXValue = node.position.x;
-        double posYValue = node.position.y;
-        if (posPercent) {
-            // Show the true relative position computed from the current pixel value, so the
-            // reported % is always correct even when <PrePosition> hasn't been synced yet.
-            if (const auto* parent = doc_->session().parentOf(path)) {
-                if (parent->size.x > 0.0f) posXValue = node.position.x / parent->size.x * 100.0;
-                if (parent->size.y > 0.0f) posYValue = node.position.y / parent->size.y * 100.0;
-            }
-        }
-
         posRow = new QWidget(xfBox);
         auto* posLayout = new QHBoxLayout(posRow);
         posLayout->setContentsMargins(0, 0, 0, 0);
         posLayout->setSpacing(4);
-        auto* spPosX = makeFloatSpin(-99999.0, 99999.0, 1.0, 2, posXValue, posRow);
+        auto* spPosX = makeFloatSpin(-99999.0, 99999.0, 1.0, 2,
+                                     axisDisplayValue(node.position.x, parentW, units.posX), posRow);
         spPosX->setObjectName(QStringLiteral("spin_pos_x"));
-        auto* spPosY = makeFloatSpin(-99999.0, 99999.0, 1.0, 2, posYValue, posRow);
+        auto* spPosY = makeFloatSpin(-99999.0, 99999.0, 1.0, 2,
+                                     axisDisplayValue(node.position.y, parentH, units.posY), posRow);
         spPosY->setObjectName(QStringLiteral("spin_pos_y"));
-        if (posPercent) {
-            spPosX->setDecimals(2);
-            spPosY->setDecimals(2);
-            spPosX->setSuffix(QStringLiteral(" %"));
-            spPosY->setSuffix(QStringLiteral(" %"));
-        }
+        setPercentStyle(spPosX, shown.posX);
+        setPercentStyle(spPosY, shown.posY);
 
-        auto applyPos = [this, path, spPosX, spPosY, posPercent]() {
+        auto applyPos = [this, path, spPosX, spPosY, shown, toPixels]() {
             if (!doc_) return;
-            double x = spPosX->value();
-            double y = spPosY->value();
-            if (posPercent) {
-                if (const auto* parent = doc_->session().parentOf(path)) {
-                    x = x / 100.0 * parent->size.x;
-                    y = y / 100.0 * parent->size.y;
-                } else {
-                    return;
-                }
-                bool ok = editController_.setNodePosition(path,
-                                                          static_cast<float>(x),
-                                                          static_cast<float>(y),
-                                                          "insp-pos-percent");
-                if (ok) {
-                    // Flip the LayoutComponent percent flags on the same undo step.
-                    editController_.setNodeAttr(path, "PositionPercentXEnabled", "True",
-                                                "", "insp-pos-percent");
-                    editController_.setNodeAttr(path, "PositionPercentYEnabled", "True",
-                                                "", "insp-pos-percent");
-                    editController_.setNodeAttr(path, "PositionPercentXEnable", "True",
-                                                "", "insp-pos-percent");
-                    editController_.setNodeAttr(path, "PositionPercentYEnable", "True",
-                                                "", "insp-pos-percent");
-                    emit propertyEdited();
-                }
-            } else {
-                if (editController_.setNodePosition(path,
-                                                    static_cast<float>(x),
-                                                    static_cast<float>(y),
-                                                    "insp-pos")) {
-                    emit propertyEdited();
-                }
+            const auto* parent = doc_->session().parentOf(path);
+            const double pw = parent ? parent->size.x : 0.0;
+            const double ph = parent ? parent->size.y : 0.0;
+            const float x = static_cast<float>(toPixels(spPosX->value(), pw, shown.posX));
+            const float y = static_cast<float>(toPixels(spPosY->value(), ph, shown.posY));
+            // setNodePosition keeps an existing <PrePosition> in step. A zero ratio is
+            // omitted from the file, so a percent axis that started at 0 may have no
+            // <PrePosition> yet; write its ratio into the same undo step.
+            bool changed = editController_.setNodePosition(path, x, y, "insp-pos");
+            using csdstudio::core::CsdEditorSession;
+            if (shown.posX) {
+                changed |= editController_.setNodeChildAttr(
+                    path, "PrePosition", "X", CsdEditorSession::formatFloat4(x / pw), "", "insp-pos");
             }
+            if (shown.posY) {
+                changed |= editController_.setNodeChildAttr(
+                    path, "PrePosition", "Y", CsdEditorSession::formatFloat4(y / ph), "", "insp-pos");
+            }
+            if (changed) emit propertyEdited();
         };
         connect(spPosX, &QDoubleSpinBox::valueChanged, this, [applyPos](double) { applyPos(); });
         connect(spPosY, &QDoubleSpinBox::valueChanged, this, [applyPos](double) { applyPos(); });
 
-        auto* unitPos = makeUnitCombo(posUnitMode_, posRow);
-        connect(unitPos, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                [this, rebuildTransformForm](int idx) {
-                    posUnitMode_ = idx == 0 ? 0 : 1;
-                    rebuildTransformForm();
-                });
-
         posLayout->addWidget(makeAxisLabel(QStringLiteral("X"), posRow));
         posLayout->addWidget(spPosX, 1);
+        posLayout->addWidget(makeUnitCombo(TransformAxis::PosX, units.posX, parentW,
+                                           QStringLiteral("combo_unit_pos_x"), posRow));
         posLayout->addWidget(makeAxisLabel(QStringLiteral("Y"), posRow));
         posLayout->addWidget(spPosY, 1);
-        posLayout->addWidget(unitPos);
+        posLayout->addWidget(makeUnitCombo(TransformAxis::PosY, units.posY, parentH,
+                                           QStringLiteral("combo_unit_pos_y"), posRow));
     }
 
     // Size W / H
@@ -636,7 +640,6 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         const bool isReadOnlySize = core::schema::hasTextureDrivenSize(ct);
         const bool isTextLikeReset = (ct == "TextObjectData" || ct == "TextFieldObjectData");
         const bool isTextureReset = core::schema::resetsSizeOnTextureChange(ct);
-        const bool sizePercent = !isReadOnlySize && sizeUnitMode_ == 1;
         double sizeWValue = node.size.x;
         double sizeHValue = node.size.y;
         if (isSprite && assetCache_ && !node.fileData.path.empty()) {
@@ -674,11 +677,6 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
             if (!text.isEmpty()) {
                 sizeWValue = static_cast<double>(text.size() * node.charWidth);
                 sizeHValue = static_cast<double>(node.charHeight);
-            }
-        } else if (sizePercent) {
-            if (const auto* parent = doc_->session().parentOf(path)) {
-                if (parent->size.x > 0.0f) sizeWValue = node.size.x / parent->size.x * 100.0;
-                if (parent->size.y > 0.0f) sizeHValue = node.size.y / parent->size.y * 100.0;
             }
         }
 
@@ -725,74 +723,46 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
                 number->setToolTip(tip);
                 szLayout->addWidget(cap);
                 szLayout->addWidget(number, 1);
+                // Keeps W / H under X / Y, which each have a unit dropdown.
+                auto* unitGap = new QWidget(szRow);
+                unitGap->setFixedWidth(kUnitWidth);
+                szLayout->addWidget(unitGap);
             };
             addGrayNumber(QStringLiteral("W"), QStringLiteral("label_size_w"), sizeWValue);
             addGrayNumber(QStringLiteral("H"), QStringLiteral("label_size_h"), sizeHValue);
-            auto* unitGap = new QWidget(szRow);
-            unitGap->setFixedWidth(kUnitWidth);
-            szLayout->addWidget(unitGap);
         } else {
-            auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeWValue, szRow);
+            auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2,
+                                      axisDisplayValue(sizeWValue, parentW, units.sizeW), szRow);
             spW->setObjectName(QStringLiteral("spin_size_w"));
-            auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeHValue, szRow);
+            auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2,
+                                      axisDisplayValue(sizeHValue, parentH, units.sizeH), szRow);
             spH->setObjectName(QStringLiteral("spin_size_h"));
-            if (sizePercent) {
-                spW->setDecimals(2);
-                spH->setDecimals(2);
-                spW->setSuffix(QStringLiteral(" %"));
-                spH->setSuffix(QStringLiteral(" %"));
-            }
+            setPercentStyle(spW, shown.sizeW);
+            setPercentStyle(spH, shown.sizeH);
 
-            auto applySz = [this, path, spW, spH, sizePercent]() {
+            auto applySz = [this, path, spW, spH, shown, toPixels]() {
                 if (!doc_) return;
-                double w = spW->value();
-                double h = spH->value();
-                if (sizePercent) {
-                    if (const auto* parent = doc_->session().parentOf(path)) {
-                        w = w / 100.0 * parent->size.x;
-                        h = h / 100.0 * parent->size.y;
-                    } else {
-                        return;
-                    }
-                    bool ok = editController_.setNodeSize(path,
-                                                          static_cast<float>(w),
-                                                          static_cast<float>(h),
-                                                          "insp-size-percent");
-                    if (ok) {
-                        editController_.setNodeAttr(path, "PercentWidthEnabled", "True",
-                                                    "", "insp-size-percent");
-                        editController_.setNodeAttr(path, "PercentHeightEnabled", "True",
-                                                    "", "insp-size-percent");
-                        editController_.setNodeAttr(path, "PercentWidthEnable", "True",
-                                                    "", "insp-size-percent");
-                        editController_.setNodeAttr(path, "PercentHeightEnable", "True",
-                                                    "", "insp-size-percent");
-                        emit propertyEdited();
-                    }
-                } else {
-                    if (editController_.setNodeSize(path,
-                                                    static_cast<float>(w),
-                                                    static_cast<float>(h),
-                                                    "insp-size")) {
-                        emit propertyEdited();
-                    }
+                const auto* parent = doc_->session().parentOf(path);
+                const double pw = parent ? parent->size.x : 0.0;
+                const double ph = parent ? parent->size.y : 0.0;
+                // setNodeSize keeps <PreSize> in step with the new pixel size.
+                if (editController_.setNodeSize(
+                        path, static_cast<float>(toPixels(spW->value(), pw, shown.sizeW)),
+                        static_cast<float>(toPixels(spH->value(), ph, shown.sizeH)), "insp-size")) {
+                    emit propertyEdited();
                 }
             };
             connect(spW, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
             connect(spH, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
 
-            auto* unitSz = makeUnitCombo(sizeUnitMode_, szRow);
-            connect(unitSz, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                    [this, rebuildTransformForm](int idx) {
-                        sizeUnitMode_ = idx == 0 ? 0 : 1;
-                        rebuildTransformForm();
-                    });
-
             szLayout->addWidget(makeAxisLabel(QStringLiteral("W"), szRow));
             szLayout->addWidget(spW, 1);
+            szLayout->addWidget(makeUnitCombo(TransformAxis::SizeW, units.sizeW, parentW,
+                                              QStringLiteral("combo_unit_size_w"), szRow));
             szLayout->addWidget(makeAxisLabel(QStringLiteral("H"), szRow));
             szLayout->addWidget(spH, 1);
-            szLayout->addWidget(unitSz);
+            szLayout->addWidget(makeUnitCombo(TransformAxis::SizeH, units.sizeH, parentH,
+                                              QStringLiteral("combo_unit_size_h"), szRow));
         }
         szVLayout->addWidget(szRow);
 
