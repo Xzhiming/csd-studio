@@ -1026,10 +1026,26 @@ void testClipboardPasteAcrossDocuments() {
     assert(std::unique(tags.begin(), tags.end()) == tags.end());
     std::sort(actionTags.begin(), actionTags.end());
     assert(std::unique(actionTags.begin(), actionTags.end()) == actionTags.end());
-    // Re-indented to the destination depth.
-    assert(target.xmlDocument().source().find("\n          <AbstractNodeData Name=\"Text\"") !=
+    // The source node is already named "label", so both pastes take the next suffix.
+    assert(target.xmlDocument().source().find("\n          <AbstractNodeData Name=\"label_1\"") !=
            std::string::npos);
-    assert(target.xmlDocument().source().find("Name=\"Text_1\"") != std::string::npos);
+    assert(target.xmlDocument().source().find("Name=\"label_2\"") != std::string::npos);
+
+    // A document that does not already use the name keeps it; the next paste increments.
+    CsdEditorSession fresh;
+    assert(fresh.loadFromString(R"(<GameFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Node" ctype="GameNodeObjectData">
+      <Size X="0.0000" Y="0.0000" />
+    </ObjectData>
+  </Content></Content>
+</GameFile>)"));
+    std::vector<std::vector<int>> freshPaths;
+    assert(fresh.pasteNodesXml({}, {slice}, -1, &freshPaths));
+    assert(freshPaths.size() == 1);
+    assert(fresh.nodeAt(freshPaths[0])->name == "label");
+    assert(fresh.pasteNodesXml({}, {slice}, -1, &freshPaths));
+    assert(fresh.nodeAt(freshPaths[0])->name == "label_1");
 
     assert(target.undo());
     assert(target.xmlDocument().source() == originalBytes);

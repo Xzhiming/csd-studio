@@ -341,6 +341,10 @@ void MainWindow::setupDockPanels() {
             [this](const std::vector<int>&) { deleteSelectedNode(); });
     connect(hierarchyPanel_, &HierarchyPanel::duplicateNodeRequested, this,
             [this](const std::vector<int>&) { duplicateSelectedNode(); });
+    connect(hierarchyPanel_, &HierarchyPanel::copyNodesRequested, this,
+            &MainWindow::copySelectedNodes);
+    connect(hierarchyPanel_, &HierarchyPanel::pasteNodesRequested, this,
+            &MainWindow::pasteNodes);
     connect(hierarchyPanel_, &HierarchyPanel::renameNodeRequested, this,
             [this](const std::vector<int>& path, const QString& newName) {
                 auto* doc = activeDocument();
