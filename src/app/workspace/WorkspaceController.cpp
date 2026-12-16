@@ -38,6 +38,25 @@ int WorkspaceController::indexOfPath(const QString& filePath) const {
     return -1;
 }
 
+bool WorkspaceController::move(int from, int to) {
+    if (from == to) return from >= 0 && from < count();
+    if (from < 0 || to < 0 || from >= count() || to >= count()) return false;
+    EditorDocument* activeDoc = active();
+    std::unique_ptr<EditorDocument> document =
+        std::move(documents_[static_cast<std::size_t>(from)]);
+    documents_.erase(documents_.begin() + from);
+    documents_.insert(documents_.begin() + to, std::move(document));
+    if (activeDoc) {
+        for (int i = 0; i < count(); ++i) {
+            if (at(i) == activeDoc) {
+                activeIndex_ = i;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
 int WorkspaceController::add(std::unique_ptr<EditorDocument> document) {
     if (!document) return -1;
     documents_.push_back(std::move(document));

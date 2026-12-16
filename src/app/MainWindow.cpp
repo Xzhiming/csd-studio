@@ -145,7 +145,7 @@ void MainWindow::setupCenterWorkspace() {
 
     docTabBar_ = new QTabBar(centerContainer);
     docTabBar_->setTabsClosable(true);
-    docTabBar_->setMovable(false);
+    docTabBar_->setMovable(true);
     docTabBar_->setExpanding(false);
     docTabBar_->setDocumentMode(true);
     docTabBar_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -157,6 +157,7 @@ void MainWindow::setupCenterWorkspace() {
     setCentralWidget(centerContainer);
 
     connect(docTabBar_, &QTabBar::currentChanged, this, &MainWindow::switchActiveTab);
+    connect(docTabBar_, &QTabBar::tabMoved, this, &MainWindow::moveDocumentTab);
     connect(docTabBar_, &QTabBar::tabCloseRequested, this, &MainWindow::closeTabAt);
     connect(docTabBar_, &QTabBar::customContextMenuRequested, this,
             &MainWindow::showDocumentTabContextMenu);
@@ -298,6 +299,10 @@ void MainWindow::setupDockPanels() {
             });
     connect(resourcePanel_, &ResourcePanel::renameRequested, this, &MainWindow::onRenameResource);
     connect(resourcePanel_, &ResourcePanel::deleteRequested, this, &MainWindow::onDeleteResource);
+    connect(resourcePanel_, &ResourcePanel::aboutToDuplicateCsd, this,
+            [this](const QString& filePath, bool* proceed) {
+                if (proceed && !saveOpenCsdBeforeCopy(filePath)) *proceed = false;
+            });
     connect(resourcePanel_, &ResourcePanel::refreshed, this,
             &MainWindow::onResourceDirectoryRefreshed);
     connect(resourcePanel_, &ResourcePanel::statusMessage, this, [this](const QString& message) {
@@ -340,6 +345,10 @@ void MainWindow::setupDockPanels() {
             [this](const std::vector<int>&) { deleteSelectedNode(); });
     connect(hierarchyPanel_, &HierarchyPanel::duplicateNodeRequested, this,
             [this](const std::vector<int>&) { duplicateSelectedNode(); });
+    connect(hierarchyPanel_, &HierarchyPanel::copyNodesRequested, this,
+            &MainWindow::copySelectedNodes);
+    connect(hierarchyPanel_, &HierarchyPanel::pasteNodesRequested, this,
+            &MainWindow::pasteNodes);
     connect(hierarchyPanel_, &HierarchyPanel::renameNodeRequested, this,
             [this](const std::vector<int>& path, const QString& newName) {
                 auto* doc = activeDocument();
@@ -397,6 +406,8 @@ void MainWindow::setupDockPanels() {
         }
     });
     connect(inspectorPanel_, &InspectorPanel::openSubCsdRequested, this, &MainWindow::openCsdFile);
+    connect(inspectorPanel_, &InspectorPanel::locateResourceRequested, this,
+            &MainWindow::locateResourceInPanel);
     connect(inspectorPanel_, &InspectorPanel::replaySpineRequested, this,
             [this](const std::vector<int>& scenePath) {
                 if (viewport_) viewport_->restartSpinePlayback(scenePath);
@@ -1641,8 +1652,21 @@ bool MainWindow::openCsiFile(const QString& filePath) {
 }
 
 void MainWindow::switchActiveTab(int index) {
+    EditorDocument* showing = viewport_ ? viewport_->document() : nullptr;
     workspace_->setActiveIndex(index);
+    // Dragging a tab emits currentChanged after the documents have already been
+    // reordered. The editor is still showing that document, so do not reload it.
+    // A real tab change shows a different document and still reloads.
+    if (workspace_->active() == showing) return;
     syncAllViewsForActiveDocument(true, true);
+}
+
+void MainWindow::moveDocumentTab(int from, int to) {
+    // The tab bar has already moved the tab. Match the document order. currentChanged
+    // is emitted by the tab bar after this slot returns, so a signal blocker around
+    // the move cannot cover it; switchActiveTab ignores that emission when the
+    // visible document did not change.
+    workspace_->move(from, to);
 }
 
 void MainWindow::closeTabAt(int index) { closeDocumentTab(index); }
@@ -1718,9 +1742,11 @@ void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
     QAction* actSaveAll = menu.addAction(QStringLiteral("全部保存\t%1")
                                              .arg(shortcutText(actSaveAll_->shortcut())));
     menu.addSeparator();
+    QAction* actLocate = menu.addAction(QStringLiteral("定位到资源"));
     QAction* actReveal = menu.addAction(QStringLiteral("打开所在文件夹"));
 
     actCloseOthers->setEnabled(workspace_->count() > 1);
+    actLocate->setEnabled(info.exists() && info.isFile());
     actReveal->setEnabled(info.exists());
 
     connect(actClose, &QAction::triggered, this, [this, index]() { closeTabAt(index); });
@@ -1729,6 +1755,8 @@ void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
             [this, index]() { closeAllDocumentTabs(index); });
     connect(actSave, &QAction::triggered, this, [this, index]() { saveDocumentAt(index); });
     connect(actSaveAll, &QAction::triggered, this, [this]() { onSaveAll(); });
+    connect(actLocate, &QAction::triggered, this,
+            [this, index]() { locateOpenDocumentInResources(index); });
     connect(actReveal, &QAction::triggered, this,
             [this, index]() { revealDocumentInFolder(index); });
 
@@ -1788,17 +1816,17 @@ MainWindow::ExternalChangeAction MainWindow::resolveExternalChange(EditorDocumen
     return ExternalChangeAction::Cancel;
 }
 
-void MainWindow::saveDocumentAt(int index) {
-    if (index < 0 || index >= workspace_->count()) return;
+bool MainWindow::saveDocumentAt(int index) {
+    if (index < 0 || index >= workspace_->count()) return false;
     EditorDocument* doc = workspace_->at(index);
     const ExternalChangeAction action = resolveExternalChange(doc);
-    if (action == ExternalChangeAction::Cancel) return;
-    if (action == ExternalChangeAction::Reloaded) return;
+    if (action == ExternalChangeAction::Cancel) return false;
+    if (action == ExternalChangeAction::Reloaded) return true;
     QString err;
     if (!doc->save(&err)) {
         outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
         QMessageBox::critical(this, QStringLiteral("保存失败"), err);
-        return;
+        return false;
     }
     doc->runLint(csdLinter_);
     docTabBar_->setTabText(index, doc->displayTitle());
@@ -1807,6 +1835,19 @@ void MainWindow::saveDocumentAt(int index) {
         outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues());
         updateWindowAndTabTitles();
     }
+    return true;
+}
+
+bool MainWindow::saveOpenCsdBeforeCopy(const QString& filePath) {
+    const int index = workspace_->indexOfPath(filePath);
+    if (index < 0) return true;
+    EditorDocument* doc = workspace_->at(index);
+    if (!doc || !doc->session().isDirty()) return true;
+    if (saveDocumentAt(index)) return true;
+    outputPanel_->appendLog(QStringLiteral("复制已取消：%1 未能保存")
+                                .arg(QDir::toNativeSeparators(filePath)),
+                            true);
+    return false;
 }
 
 void MainWindow::revealDocumentInFolder(int index) {
@@ -1814,6 +1855,24 @@ void MainWindow::revealDocumentInFolder(int index) {
     const QFileInfo info(workspace_->at(index)->filePath());
     if (!info.exists()) return;
     QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
+}
+
+void MainWindow::locateOpenDocumentInResources(int index) {
+    if (index < 0 || index >= workspace_->count()) return;
+    locateResourceInPanel(workspace_->at(index)->filePath());
+}
+
+void MainWindow::locateResourceInPanel(const QString& path) {
+    if (path.isEmpty() || !resourcePanel_) return;
+    if (resourceDock_) {
+        resourceDock_->show();
+        resourceDock_->raise();
+    }
+    if (!resourcePanel_->locateFile(path)) {
+        outputPanel_->appendLog(QStringLiteral("资源栏中找不到：%1")
+                                    .arg(QDir::toNativeSeparators(path)),
+                                true);
+    }
 }
 
 void MainWindow::syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector) {

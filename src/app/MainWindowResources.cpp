@@ -222,27 +222,70 @@ void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
 void MainWindow::onRenameResource(const QString& path) {
     const QFileInfo info(path);
     if (!info.exists()) return;
-    if (!ensureNoResourceReferences(QStringLiteral("重命名"), path)) return;
-    const QString targetPath = info.absoluteFilePath();
-    const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
-    for (int i = 0; i < workspace_->count(); ++i) {
-        const EditorDocument* doc = workspace_->at(i);
-        const QString docPath = QFileInfo(doc->filePath()).absoluteFilePath();
-        const bool openInEditor = info.isDir() ? docPath.startsWith(subtreePrefix)
-                                               : docPath == targetPath;
-        if (openInEditor) {
-            QMessageBox::information(
-                this, QStringLiteral("重命名"),
-                QStringLiteral("该文件（或文件夹内的文件）正在编辑器中打开，"
-                               "请先关闭对应标签页再重命名。"));
+
+    // Ask for the new name before scanning references, so the dialog opens
+    // immediately. The scan of a large project is what made the click feel stuck.
+    const bool isFile = info.isFile();
+    const QString shownName = isFile ? info.completeBaseName() : info.fileName();
+    bool ok = false;
+    QString entered = QInputDialog::getText(
+        this, QStringLiteral("重命名"), QStringLiteral("新名称："),
+        QLineEdit::Normal, shownName, &ok);
+    if (!ok) return;
+    entered = entered.trimmed();
+    if (entered.isEmpty() || entered.contains('/') || entered.contains('\\')) {
+        QMessageBox::warning(this, QStringLiteral("重命名"),
+                             QStringLiteral("名称不能为空，也不能包含路径分隔符。"));
+        return;
+    }
+
+    // The box edits the base name only. The original suffix stays, so a CSD
+    // remains a CSD unless the file had no suffix to begin with.
+    QString newName = entered;
+    if (isFile && !info.suffix().isEmpty()) {
+        const QString dotSuffix = QLatin1Char('.') + info.suffix();
+        if (entered.endsWith(dotSuffix, Qt::CaseInsensitive)) entered.chop(dotSuffix.size());
+        if (entered.isEmpty() || entered.contains('/') || entered.contains('\\')) {
+            QMessageBox::warning(this, QStringLiteral("重命名"),
+                                 QStringLiteral("名称不能为空，也不能包含路径分隔符。"));
             return;
         }
+        newName = entered + dotSuffix;
+    }
+    if (newName == info.fileName()) return;
+
+    const QString targetCanonical = info.canonicalFilePath().isEmpty()
+                                        ? info.absoluteFilePath()
+                                        : info.canonicalFilePath();
+    const QString subtreePrefix = info.isDir() ? targetCanonical + QLatin1Char('/') : QString();
+    const bool renamingOpenCsd =
+        isFile && info.suffix().compare(QLatin1String("csd"), Qt::CaseInsensitive) == 0;
+    auto canonicalPath = [](const QString& filePath) {
+        const QString canonical = QFileInfo(filePath).canonicalFilePath();
+        return canonical.isEmpty() ? QFileInfo(filePath).absoluteFilePath() : canonical;
+    };
+    QList<int> openCsdTabs;
+    for (int i = 0; i < workspace_->count(); ++i) {
+        const EditorDocument* doc = workspace_->at(i);
+        const QString docPath = canonicalPath(doc->filePath());
+        const bool openInEditor = info.isDir() ? docPath.startsWith(subtreePrefix)
+                                               : docPath == targetCanonical;
+        if (!openInEditor) continue;
+        if (renamingOpenCsd) {
+            openCsdTabs.append(i);
+            continue;
+        }
+        QMessageBox::information(
+            this, QStringLiteral("重命名"),
+            QStringLiteral("该文件（或文件夹内的文件）正在编辑器中打开，"
+                           "请先关闭对应标签页再重命名。"));
+        return;
     }
 
     for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
-        const QString dialogPath = QFileInfo(dialog->filePath()).absoluteFilePath();
+        const QString dialogPath = canonicalPath(dialog->filePath());
         const bool openInEditor = info.isDir() ? dialogPath.startsWith(subtreePrefix)
-                                               : dialogPath == targetPath;
+                                               : dialogPath == targetCanonical;
         if (openInEditor) {
             QMessageBox::information(
                 this, QStringLiteral("重命名"),
@@ -252,27 +295,46 @@ void MainWindow::onRenameResource(const QString& path) {
         }
     }
 
-    bool ok = false;
-    QString newName = QInputDialog::getText(
-        this, QStringLiteral("重命名"), QStringLiteral("新名称："),
-        QLineEdit::Normal, info.fileName(), &ok);
-    if (!ok) return;
-    newName = newName.trimmed();
-    if (newName.isEmpty() || newName.contains('/') || newName.contains('\\')) {
+    if (!ensureNoResourceReferences(QStringLiteral("重命名"), path)) return;
+
+    const QString newPath = QDir(info.absolutePath()).filePath(newName);
+    const QString oldCanonical = info.canonicalFilePath();
+    const QString newCanonical = QFileInfo(newPath).canonicalFilePath();
+    const bool sameFile = !oldCanonical.isEmpty() && oldCanonical == newCanonical;
+    if (!sameFile && QFileInfo::exists(newPath)) {
         QMessageBox::warning(this, QStringLiteral("重命名"),
-                             QStringLiteral("名称不能为空，也不能包含路径分隔符。"));
+                             QStringLiteral("已存在同名文件：%1")
+                                 .arg(QDir::toNativeSeparators(newPath)));
         return;
     }
-    if (newName == info.fileName()) return;
     if (!QDir(info.absolutePath()).rename(info.fileName(), newName)) {
         QMessageBox::warning(this, QStringLiteral("重命名"),
                              QStringLiteral("无法重命名：%1").arg(QDir::toNativeSeparators(path)));
         return;
     }
+    const QString renamedPath = QFileInfo(newPath).canonicalFilePath().isEmpty()
+                                    ? newPath
+                                    : QFileInfo(newPath).canonicalFilePath();
+    for (int index : openCsdTabs) {
+        EditorDocument* doc = workspace_->at(index);
+        if (!doc) continue;
+        doc->retargetFilePath(renamedPath);
+        docTabBar_->setTabText(index, doc->displayTitle());
+        docTabBar_->setTabToolTip(index, renamedPath);
+    }
+    if (!openCsdTabs.isEmpty()) {
+        updateWindowAndTabTitles();
+        if (EditorDocument* active = activeDocument();
+            active && QFileInfo(active->filePath()).absoluteFilePath() ==
+                          QFileInfo(renamedPath).absoluteFilePath()) {
+            outputPanel_->setLintIssues(QFileInfo(renamedPath).fileName(), active->lintIssues());
+        }
+    }
     outputPanel_->appendLog(QStringLiteral("已重命名：%1 → %2")
                                 .arg(QDir::toNativeSeparators(path),
-                                     QDir::toNativeSeparators(
-                                         QDir(info.absolutePath()).filePath(newName))));
+                                     QDir::toNativeSeparators(renamedPath)));
+    // The old path is gone, so the refresh would otherwise restore a missing row.
+    resourcePanel_->selectPathOnRefresh(renamedPath);
     resourcePanel_->refresh();
 }
 

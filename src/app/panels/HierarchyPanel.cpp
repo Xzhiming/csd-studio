@@ -478,8 +478,12 @@ void HierarchyPanel::showContextMenu(const QPoint& viewportPos) {
     }
 
     if (!isRoot) {
-        connect(menu->addAction(QStringLiteral("复制节点 (%1)").arg(duplicateShortcutText())), &QAction::triggered,
-                this, [this, path]() { emit duplicateNodeRequested(path); });
+        connect(menu->addAction(QStringLiteral("复制节点 (%1)").arg(shortcutText(QKeySequence::Copy))),
+                &QAction::triggered, this, [this]() { emit copyNodesRequested(); });
+    }
+    connect(menu->addAction(QStringLiteral("粘贴节点 (%1)").arg(shortcutText(QKeySequence::Paste))),
+            &QAction::triggered, this, [this]() { emit pasteNodesRequested(); });
+    if (!isRoot) {
         connect(menu->addAction(QStringLiteral("删除节点 (Delete)")), &QAction::triggered,
                 this, [this, path]() { emit deleteNodeRequested(path); });
 

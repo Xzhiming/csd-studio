@@ -269,9 +269,24 @@ void InspectorPanel::addResourcePickerRow(QFormLayout* form, const std::vector<i
         thumb->setFixedSize(kPreview, kPreview);
         thumb->setAlignment(Qt::AlignCenter);
         thumb->setPixmap(pixmap);
-        thumb->setToolTip(QStringLiteral("%1 × %2")
-                              .arg(previewImage.width())
-                              .arg(previewImage.height()));
+        // 图集帧的 Path 是子图名，资源栏里对应的是 plist；普通图片则定位图片本身。
+        const bool atlasResource = !spec.plist.empty();
+        const std::string relative = atlasResource ? spec.plist : spec.path;
+        QString locatePath;
+        if (!relative.empty()) {
+            const auto resolved = paths_.resolveAsset(relative);
+            if (!resolved.empty()) locatePath = pathToQString(resolved);
+        }
+        QString tip = QStringLiteral("%1 × %2")
+                          .arg(previewImage.width())
+                          .arg(previewImage.height());
+        if (!locatePath.isEmpty()) {
+            thumb->setProperty("locatePath", locatePath);
+            thumb->setCursor(Qt::PointingHandCursor);
+            thumb->installEventFilter(this);
+            tip += QStringLiteral("\n点击定位到资源");
+        }
+        thumb->setToolTip(tip);
         thumb->setStyleSheet(QStringLiteral(
             "QLabel { background: transparent; border: none; }"));
         auto* previewRow = new QWidget(parent);

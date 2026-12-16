@@ -27,6 +27,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
@@ -446,6 +447,17 @@ void InspectorPanel::installInputEventFilter(QWidget* container) {
 }
 
 bool InspectorPanel::eventFilter(QObject* obj, QEvent* event) {
+    if (event->type() == QEvent::MouseButtonRelease) {
+        auto* thumb = qobject_cast<QLabel*>(obj);
+        if (thumb && thumb->objectName() == QLatin1String("label_resource_thumb")) {
+            const auto* mouse = static_cast<const QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                const QString path = thumb->property("locatePath").toString();
+                if (!path.isEmpty()) emit locateResourceRequested(path);
+                return true;
+            }
+        }
+    }
     if (event->type() == QEvent::Wheel) {
         // 数字框的滚轮事件落在内部 QLineEdit 上，外层过滤器收不到。
         // 沿父链找到真正会改值的控件：未点击选中时只滚动属性栏。
