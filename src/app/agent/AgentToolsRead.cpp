@@ -542,10 +542,24 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                       QStringLiteral("Only match this Tag (0 = ignore).")));
         properties.insert(QStringLiteral("limit"),
                           integerProp(1, 500, 50, QStringLiteral("Maximum matches.")));
+        properties.insert(QStringLiteral("resource"),
+                          stringProp(QStringLiteral("Resource path substring.")));
+        properties.insert(QStringLiteral("font"),
+                          stringProp(QStringLiteral("Font name or path substring.")));
+        properties.insert(QStringLiteral("text"),
+                          stringProp(QStringLiteral("Label/button text substring.")));
+        properties.insert(QStringLiteral("visible"),
+                          enumProp({QStringLiteral("visible"), QStringLiteral("hidden")},
+                                   QStringLiteral("Visibility filter."), QString()));
+        properties.insert(QStringLiteral("fields"),
+                          arrayProp(QStringLiteral("string"),
+                                    QStringLiteral("Return only these get_node fields.")));
+        properties.insert(QStringLiteral("countOnly"),
+                          boolProp(false, QStringLiteral("Return only the count.")));
         registry.add(
             makeMeta(
                 QStringLiteral("find_nodes"), QStringLiteral("查找节点"),
-                QStringLiteral("Find nodes by name substring, ctype or Tag."),
+                QStringLiteral("Find nodes by name, ctype, Tag, resource, font, text or visibility."),
                 {ToolEffect::DocumentRead}, QStringLiteral("node"),
                 objectSchema(properties, QStringList())),
             [&bridge](const QJsonObject& arguments, const ToolContext&) {
@@ -559,13 +573,72 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 const QString ctype =
                     arguments.value(QStringLiteral("ctype")).toString().trimmed();
                 const int tag = arguments.value(QStringLiteral("tag")).toInt(0);
-                if (query.isEmpty() && ctype.isEmpty() && tag == 0) {
+                const QString resource =
+                    arguments.value(QStringLiteral("resource")).toString().trimmed();
+                const QString font =
+                    arguments.value(QStringLiteral("font")).toString().trimmed();
+                const QString text =
+                    arguments.value(QStringLiteral("text")).toString().trimmed();
+                const QString visible =
+                    arguments.value(QStringLiteral("visible")).toString().trimmed();
+                if (!visible.isEmpty() && visible != QLatin1String("visible") &&
+                    visible != QLatin1String("hidden")) {
                     return ToolResult::failure(
                         QStringLiteral("INVALID_ARGS"),
-                        QStringLiteral("query、ctype、tag 至少提供一个。"));
+                        QStringLiteral("visible 只能是 visible 或 hidden。"));
+                }
+                if (query.isEmpty() && ctype.isEmpty() && tag == 0 &&
+                    resource.isEmpty() && font.isEmpty() && text.isEmpty() &&
+                    visible.isEmpty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("query、ctype、tag、resource、font、text、visible "
+                                       "至少提供一个。"));
                 }
                 const int limit = std::clamp(
                     arguments.value(QStringLiteral("limit")).toInt(50), 1, 500);
+                const bool countOnly = arguments.value(QStringLiteral("countOnly")).toBool(false);
+
+                QStringList fields;
+                if (arguments.contains(QStringLiteral("fields"))) {
+                    const QJsonValue value = arguments.value(QStringLiteral("fields"));
+                    if (!value.isArray()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("fields 必须是字段名数组。"));
+                    }
+                    static const QStringList kFields = {
+                        QStringLiteral("nodeId"),      QStringLiteral("stable"),
+                        QStringLiteral("scenePath"),   QStringLiteral("name"),
+                        QStringLiteral("ctype"),       QStringLiteral("tag"),
+                        QStringLiteral("actionTag"),   QStringLiteral("zOrder"),
+                        QStringLiteral("visible"),     QStringLiteral("position"),
+                        QStringLiteral("size"),        QStringLiteral("anchor"),
+                        QStringLiteral("scale"),       QStringLiteral("rotationSkew"),
+                        QStringLiteral("flipX"),       QStringLiteral("flipY"),
+                        QStringLiteral("alpha"),       QStringLiteral("color"),
+                        QStringLiteral("customClassName"), QStringLiteral("userData"),
+                        QStringLiteral("resources"),   QStringLiteral("fontName"),
+                        QStringLiteral("fontSize"),    QStringLiteral("hAlign"),
+                        QStringLiteral("vAlign"),      QStringLiteral("labelText"),
+                        QStringLiteral("buttonText"),  QStringLiteral("placeHolderText"),
+                        QStringLiteral("outlineEnabled"), QStringLiteral("outlineSize"),
+                        QStringLiteral("shadowEnabled"), QStringLiteral("shadowOffset")};
+                    for (const QJsonValue& item : value.toArray()) {
+                        if (!item.isString() || item.toString().trimmed().isEmpty()) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("fields 只能包含非空字段名。"));
+                        }
+                        const QString field = item.toString().trimmed();
+                        if (!kFields.contains(field)) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("未知字段：%1。").arg(field));
+                        }
+                        fields.append(field);
+                    }
+                }
 
                 const core::SceneNode* treeRoot = document->session().sceneRoot();
                 if (!treeRoot) {
@@ -576,9 +649,30 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
 
                 QJsonArray matches;
                 bool truncated = false;
+                int matchCount = 0;
+                auto eachResource = [](const core::SceneNode& node, auto&& fn) {
+                    fn(node.fileData);
+                    fn(node.imageFileData);
+                    fn(node.normalFileData);
+                    fn(node.pressedFileData);
+                    fn(node.disabledFileData);
+                    fn(node.fontResource);
+                    fn(node.bmFontFileData);
+                    fn(node.labelAtlasFileData);
+                    fn(node.normalBackFileData);
+                    fn(node.pressedBackFileData);
+                    fn(node.nodeNormalFileData);
+                    fn(node.disableBackFileData);
+                    fn(node.nodeDisableFileData);
+                    fn(node.barFileData);
+                    fn(node.progressBarData);
+                    fn(node.ballNormalData);
+                    fn(node.ballPressedData);
+                    fn(node.ballDisabledData);
+                };
                 std::function<void(const core::SceneNode&)> walk =
                     [&](const core::SceneNode& node) {
-                        if (matches.size() >= limit) {
+                        if (!countOnly && matches.size() >= limit) {
                             truncated = true;
                             return;
                         }
@@ -589,26 +683,84 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                             name.contains(query, Qt::CaseInsensitive);
                         const bool ctypeOk = ctype.isEmpty() || nodeCtype == ctype;
                         const bool tagOk = tag == 0 || node.tag == tag;
-                        if (nameOk && ctypeOk && tagOk) {
-                            QJsonObject entry;
-                            const QString nodeId =
-                                index.byPath.value(AgentBridge::pathKey(node.scenePath));
-                            entry.insert(QStringLiteral("nodeId"), nodeId);
-                            entry.insert(QStringLiteral("stable"),
-                                         !nodeId.startsWith(QLatin1String("path:")));
-                            entry.insert(QStringLiteral("name"), name);
-                            entry.insert(QStringLiteral("ctype"), nodeCtype);
-                            entry.insert(QStringLiteral("tag"), node.tag);
-                            entry.insert(QStringLiteral("actionTag"),
-                                         static_cast<qint64>(node.actionTag));
-                            QJsonArray scenePath;
-                            for (const int index : node.scenePath) scenePath.append(index);
-                            entry.insert(QStringLiteral("scenePath"), scenePath);
-                            matches.append(entry);
+                        bool resourceOk = resource.isEmpty();
+                        bool fontOk = font.isEmpty();
+                        bool textOk = text.isEmpty();
+                        if (!resourceOk || !fontOk) {
+                            eachResource(node, [&](const core::ResourceSpec& spec) {
+                                const QString path = QString::fromStdString(spec.path);
+                                const QString plist = QString::fromStdString(spec.plist);
+                                if (!resourceOk &&
+                                    (path.contains(resource, Qt::CaseInsensitive) ||
+                                     plist.contains(resource, Qt::CaseInsensitive))) {
+                                    resourceOk = true;
+                                }
+                                if (!fontOk &&
+                                    (&spec == &node.fontResource ||
+                                     &spec == &node.bmFontFileData ||
+                                     &spec == &node.labelAtlasFileData) &&
+                                    (path.contains(font, Qt::CaseInsensitive) ||
+                                     plist.contains(font, Qt::CaseInsensitive))) {
+                                    fontOk = true;
+                                }
+                            });
+                            if (!fontOk &&
+                                QString::fromStdString(node.fontName).contains(
+                                    font, Qt::CaseInsensitive)) {
+                                fontOk = true;
+                            }
+                        }
+                        if (!textOk) {
+                            textOk =
+                                QString::fromStdString(node.labelText)
+                                    .contains(text, Qt::CaseInsensitive) ||
+                                QString::fromStdString(node.buttonText)
+                                    .contains(text, Qt::CaseInsensitive) ||
+                                QString::fromStdString(node.placeHolderText)
+                                    .contains(text, Qt::CaseInsensitive);
+                        }
+                        const bool visibleOk =
+                            visible.isEmpty() ||
+                            (visible == QLatin1String("visible")
+                                 ? node.visibleForFrame
+                                 : !node.visibleForFrame);
+                        if (nameOk && ctypeOk && tagOk && resourceOk && fontOk &&
+                            textOk && visibleOk) {
+                            ++matchCount;
+                            if (!countOnly) {
+                                const QString nodeId =
+                                    index.byPath.value(AgentBridge::pathKey(node.scenePath));
+                                QJsonObject entry;
+                                if (fields.isEmpty()) {
+                                    entry.insert(QStringLiteral("nodeId"), nodeId);
+                                    entry.insert(QStringLiteral("stable"),
+                                                 !nodeId.startsWith(
+                                                     QLatin1String("path:")));
+                                    entry.insert(QStringLiteral("name"), name);
+                                    entry.insert(QStringLiteral("ctype"), nodeCtype);
+                                    entry.insert(QStringLiteral("tag"), node.tag);
+                                    entry.insert(QStringLiteral("actionTag"),
+                                                 static_cast<qint64>(node.actionTag));
+                                    QJsonArray scenePath;
+                                    for (const int index : node.scenePath) {
+                                        scenePath.append(index);
+                                    }
+                                    entry.insert(QStringLiteral("scenePath"), scenePath);
+                                } else {
+                                    const QJsonObject full =
+                                        bridge.nodeJson(node, nodeId, false);
+                                    for (const QString& field : fields) {
+                                        if (full.contains(field)) {
+                                            entry.insert(field, full.value(field));
+                                        }
+                                    }
+                                }
+                                matches.append(entry);
+                            }
                         }
                         for (const auto& child : node.children) {
                             if (child) walk(*child);
-                            if (matches.size() >= limit) {
+                            if (!countOnly && matches.size() >= limit) {
                                 truncated = true;
                                 return;
                             }
@@ -617,6 +769,13 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 walk(*treeRoot);
 
                 ToolResult result;
+                if (countOnly) {
+                    result.summary =
+                        QStringLiteral("找到 %1 个节点。").arg(matchCount);
+                    result.data.insert(QStringLiteral("docId"), docId);
+                    result.data.insert(QStringLiteral("count"), matchCount);
+                    return result;
+                }
                 result.summary =
                     QStringLiteral("找到 %1 个节点。").arg(matches.size());
                 result.data.insert(QStringLiteral("docId"), docId);

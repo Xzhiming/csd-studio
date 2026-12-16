@@ -49,9 +49,11 @@ const char* kCsdFixture = R"(<GameProjectFile>
   <Content ctype="GameProjectContent"><Content>
     <ObjectData Name="Root" ctype="GameNodeObjectData">
       <Children>
-        <AbstractNodeData Name="StartButton" Tag="1001" ActionTag="10" ctype="ButtonObjectData">
+        <AbstractNodeData Name="StartButton" Tag="1001" ActionTag="10" ctype="ButtonObjectData"
+                          LabelText="Start" FontName="Arial">
           <Size X="120" Y="40" />
           <Position X="10" Y="20" />
+          <NormalFileData Type="Normal" Path="images/bg.png" Plist="" />
           <Children/>
         </AbstractNodeData>
         <AbstractNodeData Name="Plain" Tag="1002" ctype="SingleNodeObjectData">
@@ -2024,6 +2026,90 @@ int main(int argc, char** argv) {
                                       .value(QStringLiteral("matches"))
                                       .toArray();
         assert(matches.size() == 1);
+    }
+    {
+        auto findData = [&](const QJsonObject& arguments) {
+            return callTool(port, turn.token.toLatin1(), sessionId,
+                            QStringLiteral("find_nodes"), arguments)
+                .value(QStringLiteral("structuredContent"))
+                .toObject();
+        };
+        QJsonObject byText;
+        byText.insert(QStringLiteral("text"), QStringLiteral("start"));
+        const QJsonObject textResult = findData(byText);
+        assert(textResult.value(QStringLiteral("ok")).toBool());
+        assert(textResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("matches"))
+                   .toArray()
+                   .size() == 1);
+
+        QJsonObject byFont;
+        byFont.insert(QStringLiteral("font"), QStringLiteral("arial"));
+        const QJsonObject fontResult = findData(byFont);
+        assert(fontResult.value(QStringLiteral("ok")).toBool());
+        assert(fontResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("matches"))
+                   .toArray()
+                   .size() == 1);
+
+        QJsonObject byResource;
+        byResource.insert(QStringLiteral("resource"), QStringLiteral("bg.png"));
+        byResource.insert(QStringLiteral("fields"),
+                          QJsonArray{QStringLiteral("name"), QStringLiteral("labelText")});
+        const QJsonObject resourceResult = findData(byResource);
+        assert(resourceResult.value(QStringLiteral("ok")).toBool());
+        const QJsonArray resourceMatches = resourceResult.value(QStringLiteral("data"))
+                                               .toObject()
+                                               .value(QStringLiteral("matches"))
+                                               .toArray();
+        assert(resourceMatches.size() == 1);
+        assert(resourceMatches.first().toObject().value(QStringLiteral("name")).toString() ==
+               QStringLiteral("StartButton"));
+        assert(resourceMatches.first()
+                   .toObject()
+                   .value(QStringLiteral("labelText"))
+                   .toString() == QStringLiteral("Start"));
+        assert(!resourceMatches.first().toObject().contains(QStringLiteral("ctype")));
+
+        QJsonObject countArgs;
+        countArgs.insert(QStringLiteral("resource"), QStringLiteral("bg.png"));
+        countArgs.insert(QStringLiteral("countOnly"), true);
+        const QJsonObject countResult = findData(countArgs);
+        assert(countResult.value(QStringLiteral("ok")).toBool());
+        assert(countResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("count"))
+                   .toInt() == 1);
+        assert(!countResult.value(QStringLiteral("data"))
+                    .toObject()
+                    .contains(QStringLiteral("matches")));
+
+        QJsonObject visibleArgs;
+        visibleArgs.insert(QStringLiteral("query"), QStringLiteral("plain"));
+        visibleArgs.insert(QStringLiteral("visible"), QStringLiteral("visible"));
+        assert(findData(visibleArgs).value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("matches"))
+                   .toArray()
+                   .size() == 1);
+        visibleArgs.insert(QStringLiteral("visible"), QStringLiteral("hidden"));
+        const QJsonObject hiddenResult = findData(visibleArgs);
+        assert(hiddenResult.value(QStringLiteral("ok")).toBool());
+        assert(hiddenResult.value(QStringLiteral("data"))
+                   .toObject()
+                   .value(QStringLiteral("matches"))
+                   .toArray()
+                   .isEmpty());
+
+        QJsonObject badVisible;
+        badVisible.insert(QStringLiteral("visible"), QStringLiteral("maybe"));
+        assert(!findData(badVisible).value(QStringLiteral("ok")).toBool());
+        QJsonObject badField;
+        badField.insert(QStringLiteral("query"), QStringLiteral("start"));
+        badField.insert(QStringLiteral("fields"), QJsonArray{QStringLiteral("nope")});
+        assert(!findData(badField).value(QStringLiteral("ok")).toBool());
     }
 
     // Resource enumeration and dimensions.

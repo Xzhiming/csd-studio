@@ -161,7 +161,7 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
 
 ### P3 暂缓（没有数据支持，属于产品方向选择）
 
-- [ ] `find_nodes` 增加按资源 / 字体 / 可见性 / 文本过滤、指定返回字段、只返回数量。
+- [x] `find_nodes` 增加按资源 / 字体 / 可见性 / 文本过滤、指定返回字段、只返回数量。
 - [ ] `batch_edit`：支持 `$ref` 引用本批新建节点、`dryRun`。可在 P0-1 之上扩展，等复测确认有需求再做。
 - [ ] 放宽同批写入的 revision 检查（只在改成并行执行时才需要）。
 - [x] `LiveContext.activeDocument` 补 `revision`（一行改动，收益小，可顺手做）。
@@ -207,3 +207,6 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
   Full 58 个 / 59977 字节。下一步：P1-2 新基线采集，或按复测结果决定 P3。
 - 2026-12-16：P3 顺手项：`LiveContext.activeDocument` 新增 `revision`，与写入工具返回的
   revision 口径一致；`test_agent_bridge` 补充断言。
+- 2026-12-16：P3 `find_nodes` 扩展：新增 `resource / font / text / visible` 过滤、
+  `fields` 指定返回字段与 `countOnly` 只返回数量；工具面 Edit 57 / 59510 字节、
+  Full 58 / 60491 字节（预算 60000 / 61000 内）。
