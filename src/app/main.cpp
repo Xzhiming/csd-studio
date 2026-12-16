@@ -44,6 +44,16 @@ int main(int argc, char* argv[]) {
     }
     csdstudio::core::WorkspacePaths paths(repoRoot);
 
+    // No project detected next to the executable: fall back to the directory the
+    // user mounted last time instead of asking again on every launch.
+    if (paths.csdRoot().empty()) {
+        const QString lastDir =
+            QSettings().value(QStringLiteral("workspace/lastCocosStudioDir")).toString();
+        if (!lastDir.isEmpty() && QDir(lastDir).exists()) {
+            paths.setCsdRoot(csdstudio::pathFromQString(lastDir));
+        }
+    }
+
     if (headlessCli) {
         const csdstudio::app::HeadlessCli::Result result =
             csdstudio::app::HeadlessCli::run(argc, argv, paths);
@@ -54,16 +64,6 @@ int main(int argc, char* argv[]) {
             std::fputs(result.stderrText.toLocal8Bit().constData(), stderr);
         }
         return result.exitCode;
-    }
-
-    // No project detected next to the executable: fall back to the directory the
-    // user mounted last time instead of asking again on every launch.
-    if (paths.csdRoot().empty()) {
-        const QString lastDir =
-            QSettings().value(QStringLiteral("workspace/lastCocosStudioDir")).toString();
-        if (!lastDir.isEmpty() && QDir(lastDir).exists()) {
-            paths.setCsdRoot(csdstudio::pathFromQString(lastDir));
-        }
     }
 
     // Terminal-only workspace audit: prints every missing resource reference and exits.

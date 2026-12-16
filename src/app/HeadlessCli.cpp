@@ -1,6 +1,5 @@
 #include "app/HeadlessCli.h"
 
-#include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -8,10 +7,7 @@
 #include <QRegularExpression>
 #include <QSize>
 #include <QStringList>
-#include <algorithm>
-#include <cstdio>
 #include <filesystem>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>

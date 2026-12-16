@@ -65,6 +65,14 @@ def main():
         assert payload["ok"] is True and payload["format"] == "csb"
         assert csb.exists() and csb.stat().st_size > 0
 
+        json_out = tmp / "demo.json"
+        proc = run_cli(binary, "export", str(csd), "--out", str(json_out),
+                       "--format", "json", "--json")
+        payload = json.loads(proc.stdout)
+        assert proc.returncode == 0, proc.stderr
+        assert payload["ok"] is True and payload["format"] == "json"
+        assert json_out.exists() and json_out.stat().st_size > 0
+
         png = tmp / "demo.png"
         proc = run_cli(binary, "render", str(csd), "--out", str(png), "--json")
         payload = json.loads(proc.stdout)
@@ -72,6 +80,14 @@ def main():
         assert payload["ok"] is True
         assert payload["width"] > 0 and payload["height"] > 0
         assert png.exists() and png.stat().st_size > 0
+
+        node_png = tmp / "node.png"
+        proc = run_cli(binary, "render", str(csd), "--out", str(node_png),
+                       "--node-path", "0", "--json")
+        payload = json.loads(proc.stdout)
+        assert proc.returncode == 0, proc.stderr
+        assert payload["ok"] is True and payload["width"] > 0
+        assert node_png.exists() and node_png.stat().st_size > 0
 
         proc = run_cli(binary, "lint", str(tmp / "missing.csd"), "--json")
         payload = json.loads(proc.stdout)
