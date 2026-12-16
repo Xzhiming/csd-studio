@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QFileSystemModel>
+#include <QPersistentModelIndex>
 #include <QHash>
 #include <QLabel>
 #include <QPoint>
@@ -36,6 +37,9 @@ public:
     void refreshAll();
     // Re-scans .csi atlas projects and repaints the violet "atlas source" badges.
     void refreshAtlasMarkers();
+    // Expands every folder that contains `path`, scrolls that row into view and
+    // blinks its selection twice. Returns false when the file is outside the tree.
+    bool locateFile(const QString& path);
 
 signals:
     void csdFileActivated(const QString& csdFilePath);
@@ -115,6 +119,13 @@ private:
     void revealInFinder(const QString& path);
     // Copies the CSD next to itself as "<name>_0.csd", then "_1", "_2", ...
     void duplicateCsd(const QString& filePath);
+    // Continues locateFile once lazily loaded directories become available.
+    void tryLocateTarget();
+    // Scrolls the located row after expanded folders finish loading. The first
+    // scroll runs before that layout, so the viewport would otherwise land short.
+    void revealLocatedRow(const QModelIndex& index);
+    bool locateAncestorsPending(const QModelIndex& index) const;
+    void flashLocatedSelection(const QModelIndex& index);
 
     QString imagePathAt(const QPoint& viewportPos) const;
     bool hoverTargetAt(const QPoint& viewportPos, QString* pathOut,
@@ -169,6 +180,14 @@ private:
     QString selectPathAfterRefresh_;
     // The copy stays selected without moving the resource tree's scrollbar.
     bool scrollToRestoredSelection_ = true;
+    // File locateFile is still trying to reveal. Cleared once the row is selected.
+    QString locateTarget_;
+    QPersistentModelIndex locateScrollIndex_;
+    int locateScrollId_ = 0;
+    // True while revealLocatedRow itself moves the scrollbar, so the range change
+    // that movement emits does not schedule another scroll.
+    bool locateScrolling_ = false;
+    int locateFlashId_ = 0;
     // Guards the recursive collapse so programmatic collapses do not re-enter it.
     bool collapsingDescendants_ = false;
     QLabel* rootLabel_ = nullptr;

@@ -170,6 +170,8 @@ private:
     void showDocumentTabContextMenu(const QPoint& pos);
     void saveDocumentAt(int index);
     void revealDocumentInFolder(int index);
+    void locateOpenDocumentInResources(int index);
+    void locateResourceInPanel(const QString& path);
     void syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector);
     void updateWindowAndTabTitles();
 

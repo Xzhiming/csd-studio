@@ -11,6 +11,8 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIdentityProxyModel>
+#include <QItemSelectionModel>
+#include <QList>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
@@ -660,6 +662,7 @@ void ResourcePanel::createModels() {
             // first-mount expansion now if it could not resolve before.
             if (pendingInitialExpand_) expandWorkspaceRootRow();
         }
+        if (!locateTarget_.isEmpty()) tryLocateTarget();
         if (!filterEdit_ || filterEdit_->text().trimmed().isEmpty()) return;
         const QModelIndex src = fsModel_->index(dir);
         if (!src.isValid()) return;
@@ -825,6 +828,178 @@ void ResourcePanel::refreshAtlasMarkers() {
     hoverPreviewCache_.clear();
     hideHoverPreview();
     treeView_->viewport()->update();
+}
+
+bool ResourcePanel::locateFile(const QString& path) {
+    if (path.isEmpty() || rootPath_.isEmpty() || !treeView_ || !fsModel_ || !treeModel_) {
+        return false;
+    }
+    // Stay on the same path spelling the file model was rooted with. A canonical
+    // path can point at the real filesystem parent of a symlinked root, and the
+    // tree would then select a row that is not under the workspace folder.
+    const QString rootCanon = QFileInfo(rootPath_).canonicalFilePath();
+    const QString fileCanon = QFileInfo(path).canonicalFilePath();
+    const QString rootSlash = QDir::fromNativeSeparators(rootCanon);
+    const QString fileSlash = QDir::fromNativeSeparators(fileCanon);
+    if (rootSlash.isEmpty() || fileSlash.isEmpty() || !QFileInfo::exists(path)) return false;
+    if (fileSlash != rootSlash && !fileSlash.startsWith(rootSlash + QLatin1Char('/'))) {
+        return false;
+    }
+    const QString relative = QDir(rootCanon).relativeFilePath(fileCanon);
+    locateTarget_ = (relative == QLatin1String(".")) ? rootPath_
+                                                     : QDir(rootPath_).filePath(relative);
+    if (filterEdit_ && !filterEdit_->text().isEmpty()) {
+        // Clearing applies immediately and would otherwise hide the row we want.
+        filterEdit_->clear();
+    }
+    tryLocateTarget();
+    return true;
+}
+
+void ResourcePanel::tryLocateTarget() {
+    if (locateTarget_.isEmpty() || !treeView_ || !treeModel_ || !fsModel_) return;
+
+    QStringList folders;
+    const QString root = normalizedFilePath(rootPath_);
+    QString cursor = QFileInfo(locateTarget_).absolutePath();
+    while (!cursor.isEmpty()) {
+        folders.prepend(cursor);
+        if (normalizedFilePath(cursor) == root) break;
+        const QString parent = QFileInfo(cursor).absolutePath();
+        if (parent == cursor) break;
+        cursor = parent;
+    }
+    for (const QString& folder : folders) {
+        if (locateTarget_.isEmpty()) return;
+        const QModelIndex idx = viewIndexForPath(folder);
+        if (!idx.isValid()) return;
+        treeView_->expand(idx);
+        if (treeModel_->canFetchMore(idx)) treeModel_->fetchMore(idx);
+    }
+
+    QModelIndex fileIdx = viewIndexForPath(locateTarget_);
+    if (!fileIdx.isValid() || locateTarget_.isEmpty()) return;
+    for (QModelIndex parent = fileIdx.parent(); parent.isValid(); parent = parent.parent()) {
+        treeView_->expand(parent);
+        if (treeModel_->canFetchMore(parent)) treeModel_->fetchMore(parent);
+    }
+    fileIdx = viewIndexForPath(locateTarget_);
+    if (!fileIdx.isValid() || locateTarget_.isEmpty()) return;
+    locateTarget_.clear();
+
+    // Selecting with auto-scroll uses the pre-layout row position and leaves the
+    // viewport on the wrong folder. Scrolling is deferred until the expand settles.
+    const bool autoScroll = treeView_->hasAutoScroll();
+    treeView_->setAutoScroll(false);
+    if (QItemSelectionModel* selection = treeView_->selectionModel()) {
+        selection->setCurrentIndex(fileIdx, QItemSelectionModel::ClearAndSelect |
+                                                QItemSelectionModel::Rows);
+    } else {
+        treeView_->setCurrentIndex(fileIdx);
+    }
+    treeView_->setAutoScroll(autoScroll);
+    revealLocatedRow(fileIdx);
+}
+
+bool ResourcePanel::locateAncestorsPending(const QModelIndex& index) const {
+    if (!treeModel_) return false;
+    for (QModelIndex parent = index.parent(); parent.isValid(); parent = parent.parent()) {
+        if (treeModel_->canFetchMore(parent)) return true;
+    }
+    return false;
+}
+
+void ResourcePanel::revealLocatedRow(const QModelIndex& index) {
+    if (!treeView_ || !index.isValid()) return;
+    locateScrollIndex_ = index;
+    const int scrollId = ++locateScrollId_;
+    auto* settle = new QTimer(this);
+    settle->setSingleShot(true);
+    // The file model sorts a directory shortly after it first loads, and that
+    // layout moves the row. Wait until those updates stop, then scroll once.
+    settle->setInterval(100);
+    auto finished = std::make_shared<bool>(false);
+    auto connections = std::make_shared<QList<QMetaObject::Connection>>();
+    auto stop = [connections, settle]() {
+        for (const QMetaObject::Connection& connection : *connections) disconnect(connection);
+        connections->clear();
+        settle->stop();
+        settle->deleteLater();
+    };
+    auto scrollOnce = [this, scrollId]() {
+        if (scrollId != locateScrollId_ || !treeView_ || !locateScrollIndex_.isValid()) return;
+        if (locateScrolling_) return;
+        locateScrolling_ = true;
+        treeView_->scrollTo(locateScrollIndex_, QAbstractItemView::PositionAtCenter);
+        locateScrolling_ = false;
+    };
+    auto finish = std::make_shared<std::function<void()>>();
+    *finish = [this, scrollId, finished, stop, scrollOnce]() {
+        if (*finished || scrollId != locateScrollId_) return;
+        *finished = true;
+        scrollOnce();
+        stop();
+        if (locateScrollIndex_.isValid()) flashLocatedSelection(locateScrollIndex_);
+    };
+    auto kick = [this, scrollId, finished, settle, scrollOnce, stop]() {
+        if (scrollId != locateScrollId_) {
+            stop();
+            return;
+        }
+        if (*finished) return;
+        scrollOnce();
+        settle->start();
+    };
+    if (treeModel_) {
+        connections->push_back(connect(
+            treeModel_, &QAbstractItemModel::layoutChanged, this,
+            [kick](const QList<QPersistentModelIndex>&, QAbstractItemModel::LayoutChangeHint) {
+                kick();
+            }));
+        connections->push_back(connect(treeModel_, &QAbstractItemModel::rowsInserted, this,
+                                        [kick](const QModelIndex&, int, int) { kick(); }));
+    }
+    if (QScrollBar* bar = treeView_->verticalScrollBar()) {
+        connections->push_back(
+            connect(bar, &QScrollBar::rangeChanged, this, [kick](int, int) { kick(); }));
+    }
+    connections->push_back(connect(settle, &QTimer::timeout, this, [this, scrollId, finished, settle, finish]() {
+        if (*finished || scrollId != locateScrollId_) return;
+        if (locateScrollIndex_.isValid() && locateAncestorsPending(locateScrollIndex_)) {
+            settle->start();
+            return;
+        }
+        (*finish)();
+    }));
+    // A directory that is still listing keeps the settle timer alive. Stop following
+    // if that listing never finishes, so a locate cannot scroll the tree forever.
+    QTimer::singleShot(8000, this, [this, scrollId, finish]() {
+        if (scrollId != locateScrollId_) return;
+        (*finish)();
+    });
+    kick();
+}
+
+void ResourcePanel::flashLocatedSelection(const QModelIndex& index) {
+    if (!treeView_ || !index.isValid()) return;
+    const QPersistentModelIndex row(index);
+    const int flashId = ++locateFlashId_;
+    // Two blinks, ending selected: off, on, off, on.
+    const int steps[] = {140, 280, 420, 560};
+    for (int step = 0; step < 4; ++step) {
+        const bool select = (step % 2) == 1;
+        QTimer::singleShot(steps[step], this, [this, row, flashId, select]() {
+            if (flashId != locateFlashId_ || !treeView_ || !row.isValid()) return;
+            QItemSelectionModel* selection = treeView_->selectionModel();
+            if (!selection) return;
+            selection->select(row, (select ? QItemSelectionModel::Select
+                                           : QItemSelectionModel::Deselect) |
+                                       QItemSelectionModel::Rows);
+            if (select) {
+                selection->setCurrentIndex(row, QItemSelectionModel::NoUpdate);
+            }
+        });
+    }
 }
 
 bool ResourcePanel::isAtlasSourcePath(const QString& path) const {

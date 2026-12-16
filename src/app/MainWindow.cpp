@@ -397,6 +397,8 @@ void MainWindow::setupDockPanels() {
         }
     });
     connect(inspectorPanel_, &InspectorPanel::openSubCsdRequested, this, &MainWindow::openCsdFile);
+    connect(inspectorPanel_, &InspectorPanel::locateResourceRequested, this,
+            &MainWindow::locateResourceInPanel);
     connect(inspectorPanel_, &InspectorPanel::replaySpineRequested, this,
             [this](const std::vector<int>& scenePath) {
                 if (viewport_) viewport_->restartSpinePlayback(scenePath);
@@ -1718,9 +1720,11 @@ void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
     QAction* actSaveAll = menu.addAction(QStringLiteral("全部保存\t%1")
                                              .arg(shortcutText(actSaveAll_->shortcut())));
     menu.addSeparator();
+    QAction* actLocate = menu.addAction(QStringLiteral("定位到资源"));
     QAction* actReveal = menu.addAction(QStringLiteral("打开所在文件夹"));
 
     actCloseOthers->setEnabled(workspace_->count() > 1);
+    actLocate->setEnabled(info.exists() && info.isFile());
     actReveal->setEnabled(info.exists());
 
     connect(actClose, &QAction::triggered, this, [this, index]() { closeTabAt(index); });
@@ -1729,6 +1733,8 @@ void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
             [this, index]() { closeAllDocumentTabs(index); });
     connect(actSave, &QAction::triggered, this, [this, index]() { saveDocumentAt(index); });
     connect(actSaveAll, &QAction::triggered, this, [this]() { onSaveAll(); });
+    connect(actLocate, &QAction::triggered, this,
+            [this, index]() { locateOpenDocumentInResources(index); });
     connect(actReveal, &QAction::triggered, this,
             [this, index]() { revealDocumentInFolder(index); });
 
@@ -1814,6 +1820,24 @@ void MainWindow::revealDocumentInFolder(int index) {
     const QFileInfo info(workspace_->at(index)->filePath());
     if (!info.exists()) return;
     QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
+}
+
+void MainWindow::locateOpenDocumentInResources(int index) {
+    if (index < 0 || index >= workspace_->count()) return;
+    locateResourceInPanel(workspace_->at(index)->filePath());
+}
+
+void MainWindow::locateResourceInPanel(const QString& path) {
+    if (path.isEmpty() || !resourcePanel_) return;
+    if (resourceDock_) {
+        resourceDock_->show();
+        resourceDock_->raise();
+    }
+    if (!resourcePanel_->locateFile(path)) {
+        outputPanel_->appendLog(QStringLiteral("资源栏中找不到：%1")
+                                    .arg(QDir::toNativeSeparators(path)),
+                                true);
+    }
 }
 
 void MainWindow::syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector) {
