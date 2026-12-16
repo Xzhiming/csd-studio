@@ -2802,6 +2802,11 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("docId"))
                    .toString() == docId);
+        assert(context.value(QStringLiteral("activeDocument"))
+                   .toObject()
+                   .value(QStringLiteral("revision"))
+                   .toInteger() ==
+               bridge.document(docId)->session().revision());
         assert(context.value(QStringLiteral("permissions"))
                    .toObject()
                    .value(QStringLiteral("profile"))
