@@ -112,6 +112,8 @@ private:
     void createFolder(const QString& targetDir);
     void importResources(const QString& targetDir);
     void revealInFinder(const QString& path);
+    // Copies the CSD next to itself as "<name>_0.csd", then "_1", "_2", ...
+    void duplicateCsd(const QString& filePath);
 
     QString imagePathAt(const QPoint& viewportPos) const;
     bool hoverTargetAt(const QPoint& viewportPos, QString* pathOut,

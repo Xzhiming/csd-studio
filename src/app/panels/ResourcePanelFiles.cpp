@@ -67,6 +67,12 @@ void ResourcePanel::showContextMenu(const QPoint& pos) {
     QAction* actRename = menu.addAction(QStringLiteral("重命名 (Rename)…"), this,
                                         [this, targetPath]() { emit renameRequested(targetPath); });
     actRename->setEnabled(hasTarget && !targetIsRoot && !isFrame);
+    const bool isCsdFile = hasTarget && targetInfo.isFile() &&
+        targetInfo.suffix().compare(QLatin1String("csd"), Qt::CaseInsensitive) == 0;
+    if (isCsdFile) {
+        menu.addAction(QStringLiteral("复制文件 (Duplicate)"), this,
+                       [this, targetPath]() { duplicateCsd(targetPath); });
+    }
     QAction* actDelete = menu.addAction(QStringLiteral("删除 (Delete)"), this,
                                         [this, targetPath]() { emit deleteRequested(targetPath); });
     actDelete->setEnabled(hasTarget && !targetIsRoot && !isFrame);
@@ -137,6 +143,17 @@ void ResourcePanel::importResources(const QString& targetDir) {
                            .arg(imported, 0)
                            .arg(QDir::toNativeSeparators(targetDir))
                            .arg(skipped > 0 ? QStringLiteral("（跳过 %1 个）").arg(skipped) : QString()));
+}
+
+void ResourcePanel::duplicateCsd(const QString& filePath) {
+    QString error;
+    const QString created = duplicateCsdFile(filePath, &error);
+    if (created.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("复制文件"), error);
+        return;
+    }
+    refresh();
+    emit statusMessage(QStringLiteral("已复制：%1").arg(QDir::toNativeSeparators(created)));
 }
 
 void ResourcePanel::revealInFinder(const QString& path) {

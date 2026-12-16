@@ -31,6 +31,7 @@
 #include "app/DragDrop.h"
 #include "app/ImageViewerDialog.h"
 #include "app/panels/ResourcePanel.h"
+#include "app/panels/ResourcePanelSupport.h"
 
 namespace {
 
@@ -790,6 +791,29 @@ int main(int argc, char* argv[]) {
                       "refresh keeps the scrollbar near its previous position");
             }
         }
+    }
+
+    QTemporaryDir dupDir;
+    check(dupDir.isValid(), "duplicate temp dir");
+    if (dupDir.isValid()) {
+        const QDir dupRoot(dupDir.path());
+        const QByteArray body("same-csd-bytes");
+        const QString source = dupRoot.filePath(QStringLiteral("Dialog.csd"));
+        check(writeFile(source, body), "write source csd");
+        QString error;
+        const QString first = csdstudio::app::duplicateCsdFile(source, &error);
+        check(first == dupRoot.filePath(QStringLiteral("Dialog_0.csd")),
+              "first copy is named _0");
+        QFile copied(first);
+        check(copied.open(QIODevice::ReadOnly) && copied.readAll() == body,
+              "copy keeps the same bytes");
+        const QString second = csdstudio::app::duplicateCsdFile(source, &error);
+        check(second == dupRoot.filePath(QStringLiteral("Dialog_1.csd")),
+              "second copy skips the existing _0 name");
+        check(csdstudio::app::duplicateCsdFile(dupRoot.filePath(QStringLiteral("missing.png")),
+                                               &error)
+                  .isEmpty(),
+              "non-csd files are not copied");
     }
 
     if (failures == 0) std::printf("test_resource_panel ok\n");
