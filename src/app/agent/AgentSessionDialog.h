@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <functional>
 #include <QWidget>
@@ -250,6 +251,7 @@ private:
     QString token_;
     QString configPath_;
     QStringList externalMcpConfigPaths_;
+    QVector<ExternalMcpBackup> externalMcpBackups_;
     QString fallbackCommand_;
     QString lastError_;
     QString reviewTurnId_;

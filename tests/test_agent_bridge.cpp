@@ -2984,10 +2984,20 @@ int main(int argc, char** argv) {
         assert(existing.open(QIODevice::WriteOnly));
         existing.write(R"({"mcpServers":{"other":{"type":"stdio","command":"other"}}})");
         existing.close();
+        QFile originalFile(root + QStringLiteral("/.mcp.json"));
+        assert(originalFile.open(QIODevice::ReadOnly));
+        const QByteArray originalContent = originalFile.readAll();
+        originalFile.close();
+#ifndef Q_OS_WIN
+        const QFile::Permissions originalPermissions =
+            QFile::permissions(root + QStringLiteral("/.mcp.json"));
+#endif
 
         QStringList written;
         QString error;
-        assert(bridge.writeExternalMcpConfig(turn, root, &written, &error));
+        QVector<ExternalMcpBackup> backups;
+        assert(bridge.writeExternalMcpConfig(turn, root, &written, &error, &backups));
+        assert(backups.size() == 2);
         assert(error.isEmpty());
         assert(written.size() == 2);
         for (const QString& path : written) assert(QFileInfo::exists(path));
@@ -3015,6 +3025,22 @@ int main(int argc, char** argv) {
                                             .toObject();
             assert(servers.contains(QStringLiteral("other")));
         }
+
+        // Ending the external session restores the user's original file byte for
+        // byte and removes the one this session created.
+        QString restoreError;
+        assert(bridge.restoreExternalMcpConfig(backups, &restoreError));
+        assert(restoreError.isEmpty());
+        {
+            QFile file(root + QStringLiteral("/.mcp.json"));
+            assert(file.open(QIODevice::ReadOnly));
+            assert(file.readAll() == originalContent);
+        }
+#ifndef Q_OS_WIN
+        assert(QFile::permissions(root + QStringLiteral("/.mcp.json")) ==
+               originalPermissions);
+#endif
+        assert(!QFileInfo::exists(root + QStringLiteral("/.cursor/mcp.json")));
 
         QTemporaryDir badDir;
         assert(badDir.isValid());

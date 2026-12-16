@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QFileDevice>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMetaType>
@@ -8,6 +9,15 @@
 #include <vector>
 
 namespace csdstudio::app::agent {
+
+// Snapshot of a project MCP config file taken before an external-session write,
+// so the original user file can be restored when that session ends.
+struct ExternalMcpBackup {
+    QString path;
+    QByteArray content;
+    QFileDevice::Permissions permissions = {};
+    bool existed = false;
+};
 
 // Tool effects mirror the design doc (section 5.4). They drive profile checks,
 // tool cards, Review grouping and audit categories.

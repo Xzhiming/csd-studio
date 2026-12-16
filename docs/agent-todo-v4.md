@@ -168,9 +168,10 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
 - [x] 外部 MCP 持久模式：token 不随轮次失效、外部写入的撤销 / Review 归属、
   `GET /mcp` 返回 405 的客户端兼容性、一键生成 `.mcp.json` / `.cursor/mcp.json`。
   （实现：面板「更多 → 生成外部 MCP 配置」复用当前轮 token，向工程根写入并合并
-  `.mcp.json` / `.cursor/mcp.json`（0600，保留其他 server；结束会话删除）；外部工具调用
-  仍归入该轮 Review，可整轮撤销；`GET /mcp` 405 + `Allow` 已有测试。token 生命周期仍是
-  「面板会话内」而非应用重启后持久。）
+  `.mcp.json` / `.cursor/mcp.json`（0600，保留其他 server；结束会话时恢复原文件、删除本次
+  新建文件）；外部工具调用仍归入该轮 Review，可整轮撤销；生成后暂停面板发送，需「停止会话」
+  结束外部连接；`GET /mcp` 405 + `Allow` 已有测试。token 生命周期仍是「面板会话内」而非
+  应用重启后持久。）
 - [x] 无头 CLI：统一 `lint / audit / export / render` 子命令，`--json` 输出（`CSDStudio --cli ...`，无显示环境自动用 offscreen）。
 - [x] 模态弹窗看门狗：主线程被模态窗口卡住时快速返回 `EDITOR_BLOCKED_BY_MODAL`。
 
@@ -223,4 +224,4 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
   Review，且无实际写入时不提示 redo 风险）。审查后补充 `NodeCreate` 效果标记。
   工具面 Edit 57 / 59640 字节、Full 58 / 60621 字节（预算 60000 / 61000 内）。
 - 2026-12-16：P3 无头 CLI：新增 `CSDStudio --cli <lint|audit|export|render>`，支持 `--json` 机器输出、退出码 0/1/2、无显示环境自动切 offscreen；`scripts/test_headless_cli.py` 由 CTest 覆盖 lint / export / render / 错误路径（40/40 通过）。
-- 2026-12-16：P3 外部 MCP 持久模式：新增 `AgentBridge::writeExternalMcpConfig` 合并写入 `.mcp.json` / `.cursor/mcp.json`（0600、保留其他 server、损坏 JSON 不改写），`AgentSessionDialog` 增加「更多 → 生成外部 MCP 配置」，复用当前轮 token，外部调用归入同一轮 Review/撤销；`GET /mcp` 405 兼容性已有测试。40/40 通过。
+- 2026-12-16：P3 外部 MCP 持久模式：新增 `AgentBridge::writeExternalMcpConfig` / `restoreExternalMcpConfig` 合并写入并快照 `.mcp.json` / `.cursor/mcp.json`（0600、保留其他 server、损坏 JSON 不改写，结束会话恢复原文件/删除新建文件），`AgentSessionDialog` 增加「更多 → 生成外部 MCP 配置」，复用当前轮 token，外部调用归入同一轮 Review/撤销；生成后暂停面板发送/重新开始，需停止会话结束外部连接；`GET /mcp` 405 兼容性已有测试。审查补充原文件备份恢复、consume 轮次换新 token、面板互斥。40/40 通过。

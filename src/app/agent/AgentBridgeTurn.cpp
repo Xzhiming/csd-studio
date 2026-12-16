@@ -621,7 +621,8 @@ void AgentBridge::removeMcpConfig(const QString& turnId) {
 }
 
 bool AgentBridge::writeExternalMcpConfig(const Turn& turn, const QString& projectRoot,
-                                         QStringList* writtenPaths, QString* errorOut) {
+                                         QStringList* writtenPaths, QString* errorOut,
+                                         QVector<ExternalMcpBackup>* backups) {
     auto fail = [errorOut](const QString& message) {
         if (errorOut) *errorOut = message;
         return false;
@@ -643,25 +644,35 @@ bool AgentBridge::writeExternalMcpConfig(const Turn& turn, const QString& projec
                                  QDir(projectRoot).filePath(
                                      QStringLiteral(".cursor/mcp.json"))};
 
-    // Load and validate every existing file first: a malformed one must not leave
-    // the other file half-updated.
+    // Snapshot and validate every existing file first: a malformed one must not
+    // leave the other file half-updated, and the caller needs the original bytes
+    // to restore the user's files when the external session ends.
     std::vector<QJsonObject> roots;
+    QVector<ExternalMcpBackup> snapshots;
     roots.reserve(static_cast<std::size_t>(targets.size()));
+    snapshots.reserve(targets.size());
     for (const QString& path : targets) {
+        ExternalMcpBackup backup;
+        backup.path = path;
         QJsonObject root;
         if (QFileInfo::exists(path)) {
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly)) {
                 return fail(QStringLiteral("无法读取现有配置：%1").arg(path));
             }
+            const QByteArray raw = file.readAll();
             QJsonParseError parseError;
-            const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
+            const QJsonDocument document = QJsonDocument::fromJson(raw, &parseError);
             if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
                 return fail(QStringLiteral("现有配置不是合法的 JSON 对象：%1").arg(path));
             }
             root = document.object();
+            backup.existed = true;
+            backup.content = raw;
+            backup.permissions = QFile::permissions(path);
         }
         roots.push_back(root);
+        snapshots.push_back(backup);
     }
 
     for (int i = 0; i < targets.size(); ++i) {
@@ -674,10 +685,12 @@ bool AgentBridge::writeExternalMcpConfig(const Turn& turn, const QString& projec
         QDir().mkpath(QFileInfo(path).absolutePath());
         QSaveFile output(path);
         if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            restoreExternalMcpConfig(snapshots);
             return fail(QStringLiteral("无法写入配置：%1").arg(path));
         }
         const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
         if (output.write(payload) != payload.size() || !output.commit()) {
+            restoreExternalMcpConfig(snapshots);
             return fail(QStringLiteral("无法写入配置：%1").arg(path));
         }
 #ifndef Q_OS_WIN
@@ -685,8 +698,34 @@ bool AgentBridge::writeExternalMcpConfig(const Turn& turn, const QString& projec
 #endif
     }
 
+    if (backups) *backups = snapshots;
     if (writtenPaths) *writtenPaths = targets;
     return true;
+}
+
+bool AgentBridge::restoreExternalMcpConfig(const QVector<ExternalMcpBackup>& backups,
+                                           QString* errorOut) {
+    bool ok = true;
+    QStringList failed;
+    for (const ExternalMcpBackup& backup : backups) {
+        if (backup.existed) {
+            QFile file(backup.path);
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+                file.write(backup.content) != backup.content.size()) {
+                ok = false;
+                failed.push_back(backup.path);
+            } else if (backup.permissions != QFileDevice::Permissions()) {
+                QFile::setPermissions(backup.path, backup.permissions);
+            }
+        } else if (QFileInfo::exists(backup.path) && !QFile::remove(backup.path)) {
+            ok = false;
+            failed.push_back(backup.path);
+        }
+    }
+    if (!ok && errorOut) {
+        *errorOut = QStringLiteral("无法恢复配置：%1").arg(failed.join(QStringLiteral("、")));
+    }
+    return ok;
 }
 
 void AgentBridge::setAuditDirectory(const QString& directory) {

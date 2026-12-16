@@ -1293,6 +1293,12 @@ void AgentSessionDialog::startAgent() {
         appendLog(QStringLiteral("[%1] Agent 已在运行。").arg(timestamp()));
         return;
     }
+    if (!externalMcpConfigPaths_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 外部 MCP 会话进行中；如需在面板内发送，"
+                                 "请先点击「停止会话」结束外部连接。")
+                      .arg(timestamp()));
+        return;
+    }
     // Validate and confirm before any side effect: an empty send or a declined
     // budget prompt must not leave replay mode (or start the bridge) behind.
     const QString prompt = promptEdit_->toPlainText().trimmed();
@@ -1487,6 +1493,11 @@ void AgentSessionDialog::startAgent() {
 }
 
 void AgentSessionDialog::restartAgent() {
+    if (!externalMcpConfigPaths_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 外部 MCP 会话进行中；请先点击「停止会话」再重新开始。")
+                      .arg(timestamp()));
+        return;
+    }
     if (replayMode_) exitReplay();
     // 新建会话 never needs a prompt: clearing the transcript and starting a fresh
     // turn is itself the point. A prompt already typed is sent right away.
@@ -1727,8 +1738,17 @@ void AgentSessionDialog::exportExternalMcpConfig() {
                       .arg(timestamp()));
         return;
     }
+    if (!externalMcpConfigPaths_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 外部 MCP 配置已生成并在使用中；"
+                                 "如需重新生成或回到面板对话，请先停止会话。")
+                      .arg(timestamp()));
+        return;
+    }
     if (replayMode_) exitReplay();
-    startSession();
+    if (!bridge_->isRunning()) startSession();
+    // A consumed turn's token belongs to a finished run: external calls must get
+    // a fresh turn so their Review/undo stay separate from the previous agent.
+    if (turnId_.isEmpty() || turnConsumed_) prepareTurn();
     if (!bridge_->isRunning() || turnId_.isEmpty()) {
         appendLog(QStringLiteral("[%1] 无法生成外部 MCP 配置：桥接或本轮未就绪。")
                       .arg(timestamp()));
@@ -1743,21 +1763,36 @@ void AgentSessionDialog::exportExternalMcpConfig() {
     const QString projectRoot = bridge_->host() ? bridge_->host()->projectRoot() : QString();
     QStringList paths;
     QString error;
-    if (!bridge_->writeExternalMcpConfig(*turn, projectRoot, &paths, &error)) {
+    QVector<ExternalMcpBackup> backups;
+    if (!bridge_->writeExternalMcpConfig(*turn, projectRoot, &paths, &error, &backups)) {
         appendLog(QStringLiteral("[%1] 生成外部 MCP 配置失败：%2").arg(timestamp(), error));
         return;
     }
     externalMcpConfigPaths_ = paths;
+    externalMcpBackups_ = backups;
     if (configEdit_) configEdit_->setText(paths.join(QStringLiteral("、")));
     appendLog(QStringLiteral(
                   "[%1] 已生成外部 MCP 配置：%2\n"
                   "在 Claude Code / Cursor 中打开该工程即可连接；文件含临时 token，"
-                  "请勿提交到版本库。结束会话（停止桥接）后 token 失效，配置文件会一并删除。")
+                  "请勿提交到版本库。生成后面板暂停发送；点击「停止会话」结束外部连接，"
+                  "原配置文件会被恢复。")
                   .arg(timestamp(), paths.join(QStringLiteral("、"))));
 }
 
 void AgentSessionDialog::removeExternalMcpConfigFiles() {
-    for (const QString& path : externalMcpConfigPaths_) QFile::remove(path);
+    if (!externalMcpBackups_.isEmpty()) {
+        QString error;
+        if (bridge_ && !bridge_->restoreExternalMcpConfig(externalMcpBackups_, &error)) {
+            appendLog(QStringLiteral("[%1] 恢复外部 MCP 配置文件失败：%2")
+                          .arg(timestamp(), error));
+        }
+        externalMcpBackups_.clear();
+    } else if (!externalMcpConfigPaths_.isEmpty()) {
+        // No snapshot (e.g. a record from an older build): never delete a file
+        // that may contain the user's own servers.
+        appendLog(QStringLiteral("[%1] 缺少外部 MCP 配置备份，保留现有文件：%2")
+                      .arg(timestamp(), externalMcpConfigPaths_.join(QStringLiteral("、"))));
+    }
     externalMcpConfigPaths_.clear();
 }
 
