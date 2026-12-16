@@ -92,9 +92,7 @@ QJsonObject patchFieldSchemas() {
                             QStringLiteral("{enabled?,offset?{x,y},color?}.")));
     QJsonObject propsSchema = schemaProp(QStringLiteral("object"),
                                          QStringLiteral("Whitelisted attrs: ZOrder, "
-                                                        "VisibleForFrame, IconVisible, "
-                                                        "TouchEnable, CascadeColorEnabled, "
-                                                        "CascadeOpacityEnabled, UserData."));
+                                                        "VisibleForFrame, etc."));
     propsSchema.insert(QStringLiteral("additionalProperties"), true);
     props.insert(QStringLiteral("props"), propsSchema);
     props.insert(QStringLiteral("resource"),

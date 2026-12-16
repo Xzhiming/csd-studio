@@ -7046,6 +7046,184 @@ int main(int argc, char** argv) {
             assert(imageNode->scale9Width == 80.0f && imageNode->scale9Height == 40.0f);
         }
 
+        // dryRun rehearses creates and edits, then rolls everything back.
+        {
+            const std::string sourceBefore = host.document.session().xmlDocument().source();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            const qint64 revisionBefore = currentRevision();
+            const int reviewBefore = bridge.turnReview(patchTurn.turnId).nodeChanges.size();
+            const std::size_t countBefore = host.document.session().sceneNodeCount();
+            QJsonObject createItem;
+            createItem.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            createItem.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            createItem.insert(QStringLiteral("ref"), QStringLiteral("dry"));
+            createItem.insert(QStringLiteral("name"), QStringLiteral("DryNode"));
+            QJsonObject editItem;
+            editItem.insert(QStringLiteral("nodeId"), otherId);
+            editItem.insert(QStringLiteral("alpha"), 77);
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{createItem, editItem});
+            arguments.insert(QStringLiteral("dryRun"), true);
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("dryRun")).toBool());
+            assert(!data.value(QStringLiteral("changed")).toBool());
+            assert(data.value(QStringLiteral("wouldChange")).toBool());
+            assert(data.value(QStringLiteral("changedNodes")).toInt() == 2);
+            assert(data.value(QStringLiteral("nodes")).toArray().size() == 2);
+            assert(host.document.session().xmlDocument().source() == sourceBefore);
+            assert(host.document.session().undoCursor() == cursorBefore);
+            assert(currentRevision() == revisionBefore);
+            assert(host.document.session().sceneNodeCount() == countBefore);
+            assert(host.document.session().findByName("DryNode") == nullptr);
+            assert(bridge.turnReview(patchTurn.turnId).nodeChanges.size() == reviewBefore);
+        }
+
+        // A batch can create nodes, chain $ref between them, and patch them in
+        // the same single undo step.
+        {
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            const std::size_t countBefore = host.document.session().sceneNodeCount();
+            QJsonObject createItem;
+            createItem.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            createItem.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            createItem.insert(QStringLiteral("ref"), QStringLiteral("btn"));
+            createItem.insert(QStringLiteral("name"), QStringLiteral("BatchChild"));
+            createItem.insert(QStringLiteral("position"),
+                              QJsonObject{{QStringLiteral("x"), 100},
+                                          {QStringLiteral("y"), 50}});
+            createItem.insert(QStringLiteral("size"),
+                              QJsonObject{{QStringLiteral("width"), 80},
+                                          {QStringLiteral("height"), 40}});
+            createItem.insert(QStringLiteral("alpha"), 180);
+            QJsonObject childItem;
+            childItem.insert(QStringLiteral("parentNodeId"), QStringLiteral("$ref:btn"));
+            childItem.insert(QStringLiteral("ctype"), QStringLiteral("SingleNodeObjectData"));
+            childItem.insert(QStringLiteral("ref"), QStringLiteral("child"));
+            childItem.insert(QStringLiteral("name"), QStringLiteral("BatchGrandchild"));
+            QJsonObject patchChild;
+            patchChild.insert(QStringLiteral("nodeId"), QStringLiteral("$ref:child"));
+            patchChild.insert(QStringLiteral("props"),
+                              QJsonObject{{QStringLiteral("TouchEnable"), true}});
+            QJsonObject patchBtn;
+            patchBtn.insert(QStringLiteral("nodeId"), QStringLiteral("$ref:btn"));
+            patchBtn.insert(QStringLiteral("alpha"), 90);
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"),
+                             QJsonArray{createItem, childItem, patchChild, patchBtn});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(structured.value(QStringLiteral("ok")).toBool());
+            const QJsonObject data = structured.value(QStringLiteral("data")).toObject();
+            assert(data.value(QStringLiteral("changed")).toBool());
+            assert(data.value(QStringLiteral("changedNodes")).toInt() == 2);
+            const QJsonArray nodes = data.value(QStringLiteral("nodes")).toArray();
+            assert(nodes.size() == 4);
+            assert(nodes.at(0).toObject().value(QStringLiteral("ref")).toString() ==
+                   QStringLiteral("btn"));
+            assert(nodes.at(0).toObject().value(QStringLiteral("created")).toBool());
+            assert(nodes.at(1).toObject().value(QStringLiteral("ref")).toString() ==
+                   QStringLiteral("child"));
+            assert(host.document.session().sceneNodeCount() == countBefore + 2);
+            assert(host.document.session().undoCursor() == cursorBefore + 1);
+            const csdstudio::core::SceneNode* btn =
+                host.document.session().findByName("BatchChild");
+            const csdstudio::core::SceneNode* child =
+                host.document.session().findByName("BatchGrandchild");
+            assert(btn != nullptr && child != nullptr);
+            assert(btn->alpha == 90);
+            assert(std::fabs(btn->position.x - 100.0f) < 1e-4f);
+            assert(std::fabs(btn->size.x - 80.0f) < 1e-4f);
+            assert(child->touchEnabled);
+            assert(btn->children.size() == 1);
+            assert(btn->children[0]->name == "BatchGrandchild");
+        }
+
+        // Invalid references/ctype fail before any write.
+        {
+            const std::string sourceBefore = host.document.session().xmlDocument().source();
+            const std::size_t countBefore = host.document.session().sceneNodeCount();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            QJsonObject createItem;
+            createItem.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            createItem.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            createItem.insert(QStringLiteral("ref"), QStringLiteral("dup"));
+            QJsonObject duplicate = createItem;
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"), QJsonArray{createItem, duplicate});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            assert(errorCode(callPatch(QStringLiteral("patch_nodes"), arguments)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject undefinedRef;
+            undefinedRef.insert(QStringLiteral("nodeId"), QStringLiteral("$ref:missing"));
+            undefinedRef.insert(QStringLiteral("alpha"), 10);
+            arguments.insert(QStringLiteral("patches"), QJsonArray{undefinedRef});
+            assert(errorCode(callPatch(QStringLiteral("patch_nodes"), arguments)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject mixed;
+            mixed.insert(QStringLiteral("nodeId"), otherId);
+            mixed.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            mixed.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            arguments.insert(QStringLiteral("patches"), QJsonArray{mixed});
+            assert(errorCode(callPatch(QStringLiteral("patch_nodes"), arguments)) ==
+                   QStringLiteral("INVALID_ARGS"));
+
+            QJsonObject badCtype;
+            badCtype.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            badCtype.insert(QStringLiteral("ctype"), QStringLiteral("NotAType"));
+            arguments.insert(QStringLiteral("patches"), QJsonArray{badCtype});
+            assert(errorCode(callPatch(QStringLiteral("patch_nodes"), arguments)) ==
+                   QStringLiteral("UNSUPPORTED"));
+
+            assert(host.document.session().xmlDocument().source() == sourceBefore);
+            assert(host.document.session().sceneNodeCount() == countBefore);
+            assert(host.document.session().undoCursor() == cursorBefore);
+        }
+
+        // A semantic failure in a created node's initial fields rolls back the
+        // creation and any earlier item in the same batch.
+        {
+            const std::string sourceBefore = host.document.session().xmlDocument().source();
+            const std::size_t countBefore = host.document.session().sceneNodeCount();
+            const std::size_t cursorBefore = host.document.session().undoCursor();
+            const int reviewBefore = bridge.turnReview(patchTurn.turnId).nodeChanges.size();
+            QJsonObject editItem;
+            editItem.insert(QStringLiteral("nodeId"), otherId);
+            editItem.insert(QStringLiteral("alpha"), 55);
+            QJsonObject createItem;
+            createItem.insert(QStringLiteral("parentNodeId"), QStringLiteral("root"));
+            createItem.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            createItem.insert(QStringLiteral("ref"), QStringLiteral("bad"));
+            createItem.insert(QStringLiteral("name"), QStringLiteral("BatchBad"));
+            QJsonObject childItem;
+            childItem.insert(QStringLiteral("parentNodeId"), QStringLiteral("$ref:bad"));
+            childItem.insert(QStringLiteral("ctype"), QStringLiteral("ButtonObjectData"));
+            childItem.insert(QStringLiteral("ref"), QStringLiteral("badChild"));
+            QJsonObject patchChild;
+            patchChild.insert(QStringLiteral("nodeId"), QStringLiteral("$ref:badChild"));
+            patchChild.insert(QStringLiteral("resource"),
+                              QJsonObject{{QStringLiteral("slot"),
+                                           QStringLiteral("NormalFileData")},
+                                          {QStringLiteral("path"),
+                                           QStringLiteral("images/missing.png")}});
+            QJsonObject arguments;
+            arguments.insert(QStringLiteral("patches"),
+                             QJsonArray{editItem, createItem, childItem, patchChild});
+            arguments.insert(QStringLiteral("expectedRevision"), currentRevision());
+            const QJsonObject structured = callPatch(QStringLiteral("patch_nodes"), arguments);
+            assert(!structured.value(QStringLiteral("ok")).toBool());
+            assert(errorCode(structured) == QStringLiteral("NOT_FOUND"));
+            assert(host.document.session().xmlDocument().source() == sourceBefore);
+            assert(host.document.session().sceneNodeCount() == countBefore);
+            assert(host.document.session().undoCursor() == cursorBefore);
+            assert(host.document.session().findByName("BatchBad") == nullptr);
+            assert(bridge.turnReview(patchTurn.turnId).nodeChanges.size() == reviewBefore);
+        }
+
         assert(bridge.endTurn(patchTurn.turnId));
         QString undoError;
         assert(bridge.undoTurn(patchTurn.turnId, &undoError));

@@ -382,6 +382,10 @@ public:
     // Content revision: bumped on every content change (user edit, agent write,
     // undo/redo). Saving does not change it. Starts at 1 after load.
     std::uint64_t revision() const { return revision_; }
+    // Dry-run support: a rehearsed edit is applied then undone, which bumps the
+    // revision twice even though the content ends up unchanged. Restore the
+    // pre-rehearsal value so agents do not see a phantom content change.
+    void restoreRevisionForDryRun(std::uint64_t revision) { revision_ = revision; }
 
     // Origin/turn tagging for subsequent edits. The agent path sets "agent" + turnId
     // before dispatching a tool; everything else stays "user".

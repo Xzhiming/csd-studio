@@ -162,7 +162,7 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
 ### P3 暂缓（没有数据支持，属于产品方向选择）
 
 - [x] `find_nodes` 增加按资源 / 字体 / 可见性 / 文本过滤、指定返回字段、只返回数量。
-- [ ] `batch_edit`：支持 `$ref` 引用本批新建节点、`dryRun`。可在 P0-1 之上扩展，等复测确认有需求再做。
+- [x] `batch_edit`：支持 `$ref` 引用本批新建节点、`dryRun`。（在 `patch_nodes` 上实现：项内 `parentNodeId`+`ctype` 创建节点，`ref` 占位供后续 `nodeId: "$ref:<ref>"` 引用；`dryRun` 预演后回滚。）
 - [ ] 放宽同批写入的 revision 检查（只在改成并行执行时才需要）。
 - [x] `LiveContext.activeDocument` 补 `revision`（一行改动，收益小，可顺手做）。
 - [ ] 外部 MCP 持久模式：token 不随轮次失效、外部写入的撤销 / Review 归属、
@@ -213,3 +213,7 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
 - 2026-12-16：P3 模态弹窗看门狗：`AgentBridge::dispatchTool` 检测到
   `QGuiApplication::modalWindow()` 时直接返回 `EDITOR_BLOCKED_BY_MODAL`，避免在
   模态弹窗嵌套事件循环中执行/写入；工具面字节不变，`test_agent_bridge` 补充断言。
+- 2026-12-16：P3 `batch_edit` 完成（`patch_nodes` 扩展）：支持创建项
+  （`parentNodeId`+`ctype`，可选 `ref` 占位）与后续 `$ref:<ref>` 链式引用，创建/修改
+  仍合并为一个撤销步骤；新增 `dryRun` 预演（应用后回滚、还原 revision、不写 Review）。
+  工具面 Edit 57 / 59626 字节、Full 58 / 60607 字节（预算 60000 / 61000 内）。
