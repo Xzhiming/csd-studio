@@ -553,7 +553,8 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                    QStringLiteral("Visibility filter."), QString()));
         properties.insert(QStringLiteral("fields"),
                           arrayProp(QStringLiteral("string"),
-                                    QStringLiteral("Return only these get_node fields.")));
+                                    QStringLiteral("Return these get_node fields; nodeId is "
+                                                   "always included.")));
         properties.insert(QStringLiteral("countOnly"),
                           boolProp(false, QStringLiteral("Return only the count.")));
         registry.add(
@@ -637,6 +638,11 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                 QStringLiteral("未知字段：%1。").arg(field));
                         }
                         fields.append(field);
+                    }
+                    if (fields.isEmpty()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("fields 不能为空数组。"));
                     }
                 }
 
@@ -726,8 +732,9 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                  : !node.visibleForFrame);
                         if (nameOk && ctypeOk && tagOk && resourceOk && fontOk &&
                             textOk && visibleOk) {
-                            ++matchCount;
-                            if (!countOnly) {
+                            if (countOnly) {
+                                ++matchCount;
+                            } else {
                                 const QString nodeId =
                                     index.byPath.value(AgentBridge::pathKey(node.scenePath));
                                 QJsonObject entry;
@@ -747,9 +754,13 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                     }
                                     entry.insert(QStringLiteral("scenePath"), scenePath);
                                 } else {
+                                    // nodeId is always returned: a match without it
+                                    // cannot be passed to get_node / patch_nodes.
+                                    entry.insert(QStringLiteral("nodeId"), nodeId);
                                     const QJsonObject full =
                                         bridge.nodeJson(node, nodeId, false);
                                     for (const QString& field : fields) {
+                                        if (field == QLatin1String("nodeId")) continue;
                                         if (full.contains(field)) {
                                             entry.insert(field, full.value(field));
                                         }

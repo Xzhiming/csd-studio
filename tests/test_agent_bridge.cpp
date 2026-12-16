@@ -2071,6 +2071,10 @@ int main(int argc, char** argv) {
                    .toObject()
                    .value(QStringLiteral("labelText"))
                    .toString() == QStringLiteral("Start"));
+        assert(resourceMatches.first()
+                   .toObject()
+                   .value(QStringLiteral("nodeId"))
+                   .toString() == QStringLiteral("tag:1001"));
         assert(!resourceMatches.first().toObject().contains(QStringLiteral("ctype")));
 
         QJsonObject countArgs;
@@ -2110,6 +2114,10 @@ int main(int argc, char** argv) {
         badField.insert(QStringLiteral("query"), QStringLiteral("start"));
         badField.insert(QStringLiteral("fields"), QJsonArray{QStringLiteral("nope")});
         assert(!findData(badField).value(QStringLiteral("ok")).toBool());
+        QJsonObject emptyFields;
+        emptyFields.insert(QStringLiteral("query"), QStringLiteral("start"));
+        emptyFields.insert(QStringLiteral("fields"), QJsonArray());
+        assert(!findData(emptyFields).value(QStringLiteral("ok")).toBool());
     }
 
     // Resource enumeration and dimensions.
