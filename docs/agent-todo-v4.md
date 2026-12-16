@@ -167,7 +167,7 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
 - [x] `LiveContext.activeDocument` 补 `revision`（一行改动，收益小，可顺手做）。
 - [ ] 外部 MCP 持久模式：token 不随轮次失效、外部写入的撤销 / Review 归属、
   `GET /mcp` 返回 405 的客户端兼容性、一键生成 `.mcp.json` / `.cursor/mcp.json`。
-- [ ] 无头 CLI：统一 `lint / audit / export / render` 子命令，`--json` 输出。
+- [x] 无头 CLI：统一 `lint / audit / export / render` 子命令，`--json` 输出（`CSDStudio --cli ...`，无显示环境自动用 offscreen）。
 - [x] 模态弹窗看门狗：主线程被模态窗口卡住时快速返回 `EDITOR_BLOCKED_BY_MODAL`。
 
 ## 4. 建议顺序
@@ -218,3 +218,4 @@ P1-1 另有 16 次 shell 用途是“裁剪截图后用 Read 看细节”，说�
   仍合并为一个撤销步骤；新增 `dryRun` 预演（应用后回滚、成功或失败都还原 revision、不写
   Review，且无实际写入时不提示 redo 风险）。审查后补充 `NodeCreate` 效果标记。
   工具面 Edit 57 / 59640 字节、Full 58 / 60621 字节（预算 60000 / 61000 内）。
+- 2026-12-16：P3 无头 CLI：新增 `CSDStudio --cli <lint|audit|export|render>`，支持 `--json` 机器输出、退出码 0/1/2、无显示环境自动切 offscreen；`scripts/test_headless_cli.py` 由 CTest 覆盖 lint / export / render / 错误路径（40/40 通过）。
