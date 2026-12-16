@@ -154,6 +154,7 @@ private:
 
     EditorDocument* activeDocument() const;
     void switchActiveTab(int index);
+    void moveDocumentTab(int from, int to);
     void closeTabAt(int index);
     // Lazily creates the read-only Agent bridge and opens its session window.
     void showAgentBridgeDialog();
@@ -318,6 +319,9 @@ private:
 
     // Center Workspace
     QTabBar* docTabBar_ = nullptr;
+    // Set while a drag reorders tabs, so the following currentChanged does not
+    // reload the editor for a document that is already showing.
+    bool movingDocumentTabs_ = false;
     SceneViewport* viewport_ = nullptr;
     QComboBox* designResCombo_ = nullptr;
     QLabel* zoomStatusLabel_ = nullptr;

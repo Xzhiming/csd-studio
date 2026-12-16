@@ -45,8 +45,10 @@ int main(int argc, char** argv) {
     assert(temporary.isValid());
     const QString firstPath = temporary.path() + QStringLiteral("/First.csd");
     const QString secondPath = temporary.path() + QStringLiteral("/Second.csd");
+    const QString thirdPath = temporary.path() + QStringLiteral("/Third.csd");
     writeFile(firstPath);
     writeFile(secondPath);
+    writeFile(thirdPath);
 
     WorkspaceController workspace;
     assert(workspace.isEmpty());
@@ -66,6 +68,33 @@ int main(int argc, char** argv) {
     assert(workspace.indexOfPath(firstPath) == 0);
     assert(workspace.indexOfPath(secondPath) == 1);
     assert(workspace.indexOfPath(temporary.path() + QStringLiteral("/Missing.csd")) == -1);
+    assert(workspace.at(2) == nullptr);
+
+    const int thirdIndex = workspace.add(open(thirdPath));
+    assert(thirdIndex == 2);
+    workspace.setActiveIndex(1);
+    EditorDocument* activeBeforeMove = workspace.active();
+    assert(workspace.move(0, 2));
+    assert(workspace.at(0)->filePath() == secondPath);
+    assert(workspace.at(1)->filePath() == thirdPath);
+    assert(workspace.at(2)->filePath() == firstPath);
+    assert(workspace.active() == activeBeforeMove);
+    assert(workspace.activeIndex() == 0);
+    assert(workspace.move(2, 0));
+    assert(workspace.at(0)->filePath() == firstPath);
+    assert(workspace.at(1)->filePath() == secondPath);
+    assert(workspace.at(2)->filePath() == thirdPath);
+    assert(workspace.active() == activeBeforeMove);
+    assert(workspace.activeIndex() == 1);
+    assert(workspace.move(1, 1));
+    assert(!workspace.move(-1, 0));
+    assert(!workspace.move(0, 3));
+    assert(workspace.at(1)->filePath() == secondPath);
+    std::unique_ptr<EditorDocument> third = workspace.takeAt(2);
+    assert(third && third->filePath() == thirdPath);
+    third.reset();
+    assert(workspace.count() == 2);
+    assert(workspace.activeIndex() == 1);
 
     workspace.setActiveIndex(0);
     assert(workspace.activeIndex() == 0);

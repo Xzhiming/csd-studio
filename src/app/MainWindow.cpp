@@ -145,7 +145,7 @@ void MainWindow::setupCenterWorkspace() {
 
     docTabBar_ = new QTabBar(centerContainer);
     docTabBar_->setTabsClosable(true);
-    docTabBar_->setMovable(false);
+    docTabBar_->setMovable(true);
     docTabBar_->setExpanding(false);
     docTabBar_->setDocumentMode(true);
     docTabBar_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -157,6 +157,7 @@ void MainWindow::setupCenterWorkspace() {
     setCentralWidget(centerContainer);
 
     connect(docTabBar_, &QTabBar::currentChanged, this, &MainWindow::switchActiveTab);
+    connect(docTabBar_, &QTabBar::tabMoved, this, &MainWindow::moveDocumentTab);
     connect(docTabBar_, &QTabBar::tabCloseRequested, this, &MainWindow::closeTabAt);
     connect(docTabBar_, &QTabBar::customContextMenuRequested, this,
             &MainWindow::showDocumentTabContextMenu);
@@ -1643,8 +1644,20 @@ bool MainWindow::openCsiFile(const QString& filePath) {
 }
 
 void MainWindow::switchActiveTab(int index) {
+    if (movingDocumentTabs_) {
+        movingDocumentTabs_ = false;
+        return;
+    }
     workspace_->setActiveIndex(index);
     syncAllViewsForActiveDocument(true, true);
+}
+
+void MainWindow::moveDocumentTab(int from, int to) {
+    // The tab bar has already moved the tab. Match the document order and skip the
+    // currentChanged that the move emits, so dragging does not reload the editor.
+    movingDocumentTabs_ = true;
+    workspace_->move(from, to);
+    QTimer::singleShot(0, this, [this]() { movingDocumentTabs_ = false; });
 }
 
 void MainWindow::closeTabAt(int index) { closeDocumentTab(index); }
