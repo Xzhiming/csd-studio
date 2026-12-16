@@ -221,7 +221,8 @@ QStringList ResourcePanel::expandedFilePaths() const {
 }
 
 void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
-                                     const QString& currentPath) {
+                                     const QString& currentPath,
+                                     bool scrollToSelection) {
     if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
     for (const QString& path : expandedPaths) {
         // A folder may have been deleted since the previous model was snapshot.
@@ -240,8 +241,18 @@ void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
     // Programmatic restore must not invalidate the pending scroll anchor; the
     // scrollbar change it triggers is not a user scroll.
     applyingScroll_ = true;
-    treeView_->setCurrentIndex(modelIdx);
-    treeView_->scrollTo(modelIdx);
+    const bool autoScroll = treeView_->hasAutoScroll();
+    if (!scrollToSelection) treeView_->setAutoScroll(false);
+    if (QItemSelectionModel* selection = treeView_->selectionModel()) {
+        selection->setCurrentIndex(modelIdx, QItemSelectionModel::ClearAndSelect |
+                                                 QItemSelectionModel::Rows);
+    } else {
+        treeView_->setCurrentIndex(modelIdx);
+    }
+    if (scrollToSelection) {
+        treeView_->scrollTo(modelIdx, QAbstractItemView::EnsureVisible);
+    }
+    treeView_->setAutoScroll(autoScroll);
     applyingScroll_ = false;
 }
 

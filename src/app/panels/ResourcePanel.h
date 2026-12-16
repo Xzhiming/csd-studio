@@ -93,7 +93,8 @@ private:
     // `preserveScroll` re-applies the viewport position afterwards, so a manual
     // refresh does not snap the tree back to the top.
     void rebuildModel(bool preserveScroll = true);
-    void restoreViewState(const QStringList& expandedPaths, const QString& currentPath);
+    void restoreViewState(const QStringList& expandedPaths, const QString& currentPath,
+                          bool scrollToSelection = true);
     // Saves the viewport's top row (path + pixel offset) before the models are torn
     // down. A path survives the rebuild; a raw scrollbar value does not.
     void captureScrollState();
@@ -164,6 +165,10 @@ private:
     // True while rebuildModel tears down and re-creates the models; the scrollbar
     // reset it causes must not cancel the position saved just before it.
     bool rebuildingModel_ = false;
+    // When set, the next refresh selects this file instead of the previous row.
+    QString selectPathAfterRefresh_;
+    // The copy stays selected without moving the resource tree's scrollbar.
+    bool scrollToRestoredSelection_ = true;
     // Guards the recursive collapse so programmatic collapses do not re-enter it.
     bool collapsingDescendants_ = false;
     QLabel* rootLabel_ = nullptr;

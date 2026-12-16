@@ -714,13 +714,18 @@ void ResourcePanel::rebuildModel(bool preserveScroll) {
     }
     // Remember where the user was looking before the models are torn down; the
     // scrollbar itself is reset by setModel(nullptr).
+    const QString preferredSelection = selectPathAfterRefresh_;
+    selectPathAfterRefresh_.clear();
+    const bool scrollToSelection = scrollToRestoredSelection_;
+    scrollToRestoredSelection_ = true;
     if (preserveScroll) {
         captureScrollState();
     } else {
         pendingScroll_ = ScrollAnchor{};
     }
     rebuildingModel_ = true;
-    const QString currentPath = selectedFilePath();
+    const QString currentPath =
+        preferredSelection.isEmpty() ? selectedFilePath() : preferredSelection;
     const QStringList expandedPaths = expandedFilePaths();
     // First mount reveals the workspace contents; later reloads restore what the
     // user had open (including a deliberately collapsed workspace row).
@@ -741,7 +746,7 @@ void ResourcePanel::rebuildModel(bool preserveScroll) {
 
     fsModel_->setRootPath(rootPath_);
     syncTreeRootIndex();
-    restoreViewState(expandedPaths, currentPath);
+    restoreViewState(expandedPaths, currentPath, scrollToSelection);
     // restoreViewState scrolls to the restored selection; put the viewport back on
     // the row the user was actually looking at. The fresh model may not have that
     // row yet, so retry as the scrollbar range grows and force the raw offset later.
@@ -759,18 +764,30 @@ void ResourcePanel::rebuildModel(bool preserveScroll) {
     // A fresh model populates directories asynchronously, so saved indexes may not
     // resolve yet. Restore once more as soon as the root directory has been read.
     const QString rootAbs = normalizedFilePath(rootPath_);
+    const QString selectionDir =
+        currentPath.isEmpty() ? QString()
+                              : normalizedFilePath(QFileInfo(currentPath).absolutePath());
     auto connection = std::make_shared<QMetaObject::Connection>();
     *connection = connect(fsModel_, &QFileSystemModel::directoryLoaded, this,
-                          [this, connection, expandedPaths, currentPath, rootAbs](
-                              const QString& loadedPath) {
-                              if (!fsModel_ ||
-                                  normalizedFilePath(loadedPath) != rootAbs) {
+                          [this, connection, expandedPaths, currentPath, rootAbs, selectionDir,
+                           scrollToSelection](const QString& loadedPath) {
+                              if (!fsModel_) {
+                                  disconnect(*connection);
                                   return;
                               }
-                              disconnect(*connection);
-                              restoreViewState(expandedPaths, currentPath);
+                              const QString loaded = normalizedFilePath(loadedPath);
+                              const bool relevant = loaded == rootAbs ||
+                                  (!selectionDir.isEmpty() && loaded == selectionDir);
+                              if (!relevant) return;
+                              restoreViewState(expandedPaths, currentPath, scrollToSelection);
                               if (pendingScroll_.valid) applyPendingScroll();
                               if (pendingInitialExpand_) expandWorkspaceRootRow();
+                              // Nested folders arrive after the workspace root. Keep
+                              // listening until the row we want can be selected.
+                              if (currentPath.isEmpty() || viewIndexForPath(currentPath).isValid() ||
+                                  loaded == selectionDir) {
+                                  disconnect(*connection);
+                              }
                           });
 
     hasBuiltTree_ = true;

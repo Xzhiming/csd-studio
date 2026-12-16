@@ -27,6 +27,8 @@ public:
     bool hasExternalChange() const;
 
     QString filePath() const { return QString::fromStdString(session_.filePath()); }
+    // Keeps the open document after its file is renamed on disk.
+    void retargetFilePath(const QString& filePath);
     QString displayTitle() const;
 
     // Stable identity for the lifetime of this document instance. Unlike the

@@ -152,6 +152,8 @@ void ResourcePanel::duplicateCsd(const QString& filePath) {
         QMessageBox::warning(this, QStringLiteral("复制文件"), error);
         return;
     }
+    selectPathAfterRefresh_ = created;
+    scrollToRestoredSelection_ = false;
     refresh();
     emit statusMessage(QStringLiteral("已复制：%1").arg(QDir::toNativeSeparators(created)));
 }

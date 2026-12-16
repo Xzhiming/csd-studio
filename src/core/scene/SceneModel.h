@@ -354,6 +354,8 @@ public:
     bool saveToFile(const std::string& targetPath = "", std::string* errorOut = nullptr);
 
     const std::string& filePath() const { return filePath_; }
+    // Points later saves at a new path without reloading or discarding edits.
+    void setFilePath(const std::string& filePath) { filePath_ = filePath; }
     const XmlDocument& xmlDocument() const { return xmlDoc_; }
     const CsdHeaderInfo& header() const { return header_; }
     const SceneNode* sceneRoot() const { return sceneRoot_.get(); }

@@ -2,8 +2,11 @@
 // the user hits 刷新, the tree must re-read the directory even if QFileSystemModel's
 // watcher missed the change, and expanded folders / selection should survive.
 
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QMenu>
+#include <QTimer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -814,6 +817,50 @@ int main(int argc, char* argv[]) {
                                                &error)
                   .isEmpty(),
               "non-csd files are not copied");
+    }
+
+    QTemporaryDir selectDir;
+    check(selectDir.isValid(), "duplicate selection temp dir");
+    if (selectDir.isValid()) {
+        const QDir selectRoot(selectDir.path());
+        check(writeFile(selectRoot.filePath(QStringLiteral("Dialog.csd")),
+                        QByteArray("select-me")),
+              "write csd to select after copy");
+        csdstudio::app::ResourcePanel selectPanel;
+        selectPanel.resize(360, 480);
+        selectPanel.show();
+        selectPanel.setRootPath(selectDir.path());
+        QTreeView* selectView = selectPanel.findChild<QTreeView*>();
+        check(selectView != nullptr, "duplicate selection tree exists");
+        if (selectView) {
+            const QString selectRootName = QFileInfo(selectDir.path()).fileName();
+            auto selectWs = [&]() { return workspaceRootRow(selectView, selectRootName); };
+            check(waitFor([&]() {
+                QAbstractItemModel* m = selectView->model();
+                return m && selectWs().isValid() &&
+                       rowForName(m, selectWs(), QStringLiteral("Dialog.csd")) >= 0;
+            }), "source csd is listed before copy");
+            QAbstractItemModel* m = selectView->model();
+            const int row = rowForName(m, selectWs(), QStringLiteral("Dialog.csd"));
+            const QModelIndex fileIdx = m->index(row, 0, selectWs());
+            selectView->setCurrentIndex(fileIdx);
+            selectView->scrollTo(fileIdx);
+            const QPoint pos = selectView->visualRect(fileIdx).center();
+            QTimer::singleShot(0, selectView, [selectView]() {
+                auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!popup) return;
+                for (QAction* action : popup->actions()) {
+                    if (!action->text().contains(QStringLiteral("复制文件"))) continue;
+                    action->trigger();
+                    break;
+                }
+            });
+            emit selectView->customContextMenuRequested(pos);
+            check(waitFor([&]() {
+                      return currentName(selectView) == QStringLiteral("Dialog_0.csd");
+                  }, 15000),
+                  "selection moves to the copied csd");
+        }
     }
 
     if (failures == 0) std::printf("test_resource_panel ok\n");
