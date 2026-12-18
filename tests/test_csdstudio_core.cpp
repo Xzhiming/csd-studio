@@ -2714,6 +2714,20 @@ void testEmptyChildrenRemovedWithLastChild() {
     assert(session.nodeAt({0})->children.empty());
     assert(session.undo());
     assert(session.xmlDocument().source() == original);
+
+    // Dragging the last child out of an ImageView used to leave the empty wrapper.
+    assert(session.loadFromString(fixture));
+    const std::string beforeMove = session.xmlDocument().source();
+    std::vector<int> moved;
+    assert(session.moveNode({0, 0}, {}, -1, &moved));
+    assert(moved == std::vector<int>({1}));
+    const std::string& movedSrc = session.xmlDocument().source();
+    const auto movedFrame = movedSrc.find("Name=\"Frame\"");
+    assert(movedFrame != std::string::npos);
+    assert(movedSrc.find("<Children>", movedFrame) == std::string::npos);
+    assert(session.nodeAt({0})->children.empty());
+    assert(session.undo());
+    assert(session.xmlDocument().source() == beforeMove);
 }
 
 } // namespace

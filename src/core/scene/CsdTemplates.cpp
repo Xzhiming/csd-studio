@@ -63,8 +63,6 @@ std::string makeCsdTemplate(NewFileKind kind, const std::string& name, const std
         << "      <Animation Duration=\"0\" Speed=\"1.0000\" />\n"
         << "      <ObjectData Name=\"" << def.rootName << "\" Tag=\"1\" ctype=\"" << def.ctype << "\">\n"
         << "        <Size X=\"" << formatSize(def.width) << "\" Y=\"" << formatSize(def.height) << "\" />\n"
-        << "        <Children>\n"
-        << "        </Children>\n"
         << "      </ObjectData>\n"
         << "    </Content>\n"
         << "  </Content>\n"

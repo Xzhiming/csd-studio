@@ -1621,9 +1621,8 @@ bool CsdEditorSession::removeNode(const std::vector<int>& scenePath) {
     const SceneNode* node = nodeAt(scenePath);
     if (!node || node->isSceneRoot) return false;
     const SceneNode* parent = parentOf(scenePath);
-    // A leaf left with <Children></Children> makes Cocos Studio 2.3 reject the file.
-    const bool dropEmptyChildren =
-        parent && !parent->isSceneRoot && parent->children.size() == 1;
+    // A node left with <Children></Children> makes Cocos Studio 2.3 reject the file.
+    const bool dropEmptyChildren = parent && parent->children.size() == 1;
     const XmlElement* el = xmlDoc_.elementAt(node->xmlPath);
     if (!el) return false;
 
@@ -1684,6 +1683,10 @@ bool CsdEditorSession::moveNode(const std::vector<int>& scenePath,
         "Move " + (node->name.empty() ? node->shortTypeName() : node->name);
     const SceneNode* oldParent = parentOf(scenePath);
     if (!oldParent) return false;
+    const std::vector<int> oldParentPath(scenePath.begin(), scenePath.end() - 1);
+    // Moving the last child out must not leave an empty <Children> behind.
+    const bool dropEmptyChildren =
+        oldParent->children.size() == 1 && newParentScenePath != oldParentPath;
 
     // Refuse to move a node into itself or one of its own descendants.
     if (newParentScenePath.size() >= scenePath.size() &&
@@ -1717,7 +1720,6 @@ bool CsdEditorSession::moveNode(const std::vector<int>& scenePath,
     }
     bool indexShifted = false;
     if (insertIndex >= 0) {
-        const std::vector<int> oldParentPath(scenePath.begin(), scenePath.end() - 1);
         if (newParentScenePath == oldParentPath && insertIndex > scenePath.back()) {
             --insertIndex;
             indexShifted = true;
@@ -1726,6 +1728,34 @@ bool CsdEditorSession::moveNode(const std::vector<int>& scenePath,
     (void)indexShifted;
 
     rebuildSceneTree();
+
+    UndoStep step;
+    step.label = moveLabel;
+    step.forwardPatches.push_back(removePatch);
+    step.inversePatches.push_back(std::move(inverseRemove));
+
+    if (dropEmptyChildren) {
+        const SceneNode* oldParentAfter = nodeAt(oldParentPath);
+        const XmlElement* oldParentElAfter =
+            oldParentAfter ? xmlDoc_.elementAt(oldParentAfter->xmlPath) : nullptr;
+        const XmlElement* childrenEl =
+            oldParentElAfter ? oldParentElAfter->findFirstChild("Children") : nullptr;
+        if (childrenEl && childrenEl->children.empty()) {
+            const BytePatch drop = xmlDoc_.makeRemoveElementPatch(*childrenEl);
+            BytePatch inverseDrop;
+            XmlDocument dropped = xmlDoc_.applyPatch(drop, &inverseDrop);
+            if (!dropped.root()) {
+                xmlDoc_ = backup;
+                rebuildSceneTree();
+                return false;
+            }
+            xmlDoc_ = std::move(dropped);
+            step.forwardPatches.push_back(drop);
+            step.inversePatches.push_back(std::move(inverseDrop));
+            rebuildSceneTree();
+        }
+    }
+
     const SceneNode* newParent = nodeAt(adjustedParent);
     if (!newParent) {
         xmlDoc_ = backup;
@@ -1777,11 +1807,7 @@ bool CsdEditorSession::moveNode(const std::vector<int>& scenePath,
         return false;
     }
 
-    UndoStep step;
-    step.label = moveLabel;
-    step.forwardPatches.push_back(removePatch);
     step.forwardPatches.push_back(insertPatch);
-    step.inversePatches.push_back(inverseRemove);
     step.inversePatches.push_back(inverseInsert);
 
     xmlDoc_ = std::move(moved);
