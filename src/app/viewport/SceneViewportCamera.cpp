@@ -470,7 +470,11 @@ QTransform SceneViewport::computeNodeToParent(const csdstudio::core::SceneNode& 
                    ? csdstudio::core::Vec2f{static_cast<float>(layoutPosition->x()),
                                             static_cast<float>(layoutPosition->y())}
                    : node.position);
-    const auto& scale = (anim && anim->hasScale) ? anim->scale : node.scale;
+    // FlipX / FlipY negate scale so the content reflects through the anchor.
+    // The anchor stays on the node's position; the picture swings to the other side.
+    csdstudio::core::Vec2f scale = (anim && anim->hasScale) ? anim->scale : node.scale;
+    if (node.flipX) scale.x = -scale.x;
+    if (node.flipY) scale.y = -scale.y;
     const auto& rotation = (anim && anim->hasRotationSkew) ? anim->rotationSkew : node.rotationSkew;
 
     const double ax = node.anchorPoint.x * nodeSize.width();

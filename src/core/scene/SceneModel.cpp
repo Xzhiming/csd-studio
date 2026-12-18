@@ -497,10 +497,13 @@ Affine2 nodeLocalToParent(const SceneNode& node) {
     const double cy = std::cos(radY);
     const double sy = std::sin(radY);
 
-    const double m11 = cy * node.scale.x;
-    const double m12 = sy * node.scale.x;
-    const double m21 = -sx * node.scale.y;
-    const double m22 = cx * node.scale.y;
+    // Same anchor reflection as the canvas: FlipX / FlipY negate scale.
+    const double scaleX = node.flipX ? -node.scale.x : node.scale.x;
+    const double scaleY = node.flipY ? -node.scale.y : node.scale.y;
+    const double m11 = cy * scaleX;
+    const double m12 = sy * scaleX;
+    const double m21 = -sx * scaleY;
+    const double m22 = cx * scaleY;
     return Affine2{m11,
                    m12,
                    m21,
