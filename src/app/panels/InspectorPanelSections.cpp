@@ -639,7 +639,7 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
         const bool isTextAtlas = (ct == "TextAtlasObjectData");
         const bool isReadOnlySize = core::schema::hasTextureDrivenSize(ct);
         const bool isTextLikeReset = (ct == "TextObjectData" || ct == "TextFieldObjectData");
-        const bool isTextureReset = core::schema::resetsSizeOnTextureChange(ct);
+        const bool isTextureReset = core::schema::offersTextureSizeReset(ct);
         double sizeWValue = node.size.x;
         double sizeHValue = node.size.y;
         if (isSprite && assetCache_ && !node.fileData.path.empty()) {
@@ -795,7 +795,7 @@ void InspectorPanel::buildTransformSection(QWidget* container, QVBoxLayout* main
                     const auto* cur = doc_->session().nodeAt(path);
                     if (!cur) return;
                     const auto [curTag, curSpec] = primaryTextureOf(*cur);
-                    if (curSpec && syncNodeSizeToTexture(path, curTag, *curSpec)) {
+                    if (curSpec && syncNodeSizeToTexture(path, curTag, *curSpec, true)) {
                         emit propertyEdited();
                         scheduleInspectorRebuild();
                     }

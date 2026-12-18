@@ -45,12 +45,14 @@ void testCtypeClassification() {
 
 void testCapabilityPredicates() {
     REQUIRE(hasTextureDrivenSize("SpriteObjectData"));
-    REQUIRE(hasTextureDrivenSize("ImageViewObjectData"));
+    REQUIRE(!hasTextureDrivenSize("ImageViewObjectData"));
     REQUIRE(hasTextureDrivenSize("TextBMFontObjectData"));
     REQUIRE(hasTextureDrivenSize("TextAtlasObjectData"));
     REQUIRE(!hasTextureDrivenSize("ButtonObjectData"));
 
-    REQUIRE(resetsSizeOnTextureChange("ImageViewObjectData"));
+    REQUIRE(offersTextureSizeReset("ImageViewObjectData"));
+    REQUIRE(!resetsSizeOnTextureChange("ImageViewObjectData"));
+    REQUIRE(offersTextureSizeReset("ButtonObjectData"));
     REQUIRE(resetsSizeOnTextureChange("ButtonObjectData"));
     REQUIRE(resetsSizeOnTextureChange("CheckBoxObjectData"));
     REQUIRE(resetsSizeOnTextureChange("SliderObjectData"));
