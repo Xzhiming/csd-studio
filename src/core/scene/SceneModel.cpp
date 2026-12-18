@@ -555,12 +555,6 @@ Vec2f ctypeDefaultSize(const std::string& ctype) {
     return {100.0f, 100.0f};
 }
 
-bool ctypeHasChildrenBlock(const std::string& ctype) {
-    return ctype == "PanelObjectData" || ctype == "ScrollViewObjectData" ||
-           ctype == "ListViewObjectData" || ctype == "PageViewObjectData" ||
-           ctype == "ButtonObjectData" || ctype == "SingleNodeObjectData";
-}
-
 std::string uniqueChildName(const SceneNode* parent, const std::string& base) {
     auto taken = [parent](const std::string& candidate) {
         if (!parent) return false;
@@ -1490,10 +1484,8 @@ std::string CsdEditorSession::buildNewNodeXmlSnippet(const std::string& ctype,
     std::string out;
     out += indent + "<AbstractNodeData" + attrs + ">" + eol;
     out += inner + "<Size X=\"" + formatFloat4(size.x) + "\" Y=\"" + formatFloat4(size.y) + "\" />" + eol;
-    if (ctypeHasChildrenBlock(ctype)) {
-        out += inner + "<Children>" + eol;
-        out += inner + "</Children>" + eol;
-    }
+    // Cocos Studio 2.3 rejects an empty <Children></Children>. The block is
+    // created only when the first real child is inserted.
     out += inner + "<AnchorPoint ScaleX=\"0.5000\" ScaleY=\"0.5000\" />" + eol;
     out += inner + "<Position X=\"" + formatFloat4(position.x) + "\" Y=\"" + formatFloat4(position.y) + "\" />" + eol;
     out += inner + "<Scale ScaleX=\"1.0000\" ScaleY=\"1.0000\" />" + eol;
@@ -1628,20 +1620,45 @@ bool CsdEditorSession::addNode(const std::vector<int>& parentScenePath,
 bool CsdEditorSession::removeNode(const std::vector<int>& scenePath) {
     const SceneNode* node = nodeAt(scenePath);
     if (!node || node->isSceneRoot) return false;
+    const SceneNode* parent = parentOf(scenePath);
+    // A leaf left with <Children></Children> makes Cocos Studio 2.3 reject the file.
+    const bool dropEmptyChildren =
+        parent && !parent->isSceneRoot && parent->children.size() == 1;
     const XmlElement* el = xmlDoc_.elementAt(node->xmlPath);
     if (!el) return false;
 
+    const std::string label =
+        "Delete " + (node->name.empty() ? node->shortTypeName() : node->name);
     const BytePatch patch = xmlDoc_.makeRemoveElementPatch(*el);
     BytePatch inverse;
     XmlDocument nextDoc = xmlDoc_.applyPatch(patch, &inverse);
     if (!nextDoc.root()) return false;
 
     UndoStep step;
-    step.label = "Delete " + (node->name.empty() ? node->shortTypeName() : node->name);
+    step.label = label;
     step.forwardPatches.push_back(patch);
     step.inversePatches.push_back(std::move(inverse));
 
     xmlDoc_ = std::move(nextDoc);
+    if (dropEmptyChildren) {
+        rebuildSceneTree();
+        const std::vector<int> parentPath(scenePath.begin(), scenePath.end() - 1);
+        const SceneNode* parentAfter = nodeAt(parentPath);
+        const XmlElement* parentEl =
+            parentAfter ? xmlDoc_.elementAt(parentAfter->xmlPath) : nullptr;
+        const XmlElement* childrenEl =
+            parentEl ? parentEl->findFirstChild("Children") : nullptr;
+        if (childrenEl && childrenEl->children.empty()) {
+            const BytePatch drop = xmlDoc_.makeRemoveElementPatch(*childrenEl);
+            BytePatch inverseDrop;
+            XmlDocument dropped = xmlDoc_.applyPatch(drop, &inverseDrop);
+            if (dropped.root()) {
+                xmlDoc_ = std::move(dropped);
+                step.forwardPatches.push_back(drop);
+                step.inversePatches.push_back(std::move(inverseDrop));
+            }
+        }
+    }
     commitStep(std::move(step));
     return true;
 }
