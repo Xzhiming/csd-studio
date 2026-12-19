@@ -67,6 +67,20 @@ qint64 fileStamp(const std::filesystem::path& path) {
     return path.empty() ? -1 : fileStamp(pathToQString(path));
 }
 
+quint64 hashFileContents(const std::filesystem::path& path) {
+    QFile file(pathToQString(path));
+    if (!file.open(QIODevice::ReadOnly)) return 0;
+    quint64 hash = 14695981039346656037ULL;
+    while (!file.atEnd()) {
+        const QByteArray chunk = file.read(64 * 1024);
+        for (const char byte : chunk) {
+            hash ^= static_cast<unsigned char>(byte);
+            hash *= 1099511628211ULL;
+        }
+    }
+    return hash == 0 ? 1 : hash;
+}
+
 } // namespace
 
 AssetCache::AssetCache(const csdstudio::core::WorkspacePaths& paths) : paths_(paths) {}
@@ -353,13 +367,18 @@ const csdstudio::core::CsdEditorSession* AssetCache::getProjectNodeCsd(const std
     }
 
     const qint64 stamp = fileStamp(resolved);
+    // Same-length rewrites can keep the Windows timestamp unchanged. The file
+    // bytes decide whether the cached session is still the one on disk.
+    const quint64 contentHash = resolved.empty() ? 0 : hashFileContents(resolved);
     auto it = subCsdCache_.find(relativeCsdPath);
-    if (it != subCsdCache_.end() && it->second.stamp == stamp) {
+    if (it != subCsdCache_.end() && it->second.stamp == stamp &&
+        it->second.contentHash == contentHash) {
         return it->second.session.get();
     }
 
     CachedSubCsd entry;
     entry.stamp = stamp;
+    entry.contentHash = contentHash;
     if (!resolved.empty()) {
         auto session = std::make_unique<csdstudio::core::CsdEditorSession>();
         if (session->loadFromFile(pathToUtf8(resolved))) {

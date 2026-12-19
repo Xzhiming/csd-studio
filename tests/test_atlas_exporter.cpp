@@ -15,6 +15,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 using csdstudio::app::AtlasExportResult;
 using csdstudio::app::SpriteSheetDocument;
@@ -570,6 +571,8 @@ int main(int argc, char** argv) {
         "  </Content>\n"
         "</GameFile>\n");
     if (!expect(writeFile(subPath, subXmlV1), "write sub csd v1")) return 1;
+    const auto subV1WriteTime = std::filesystem::last_write_time(
+        std::filesystem::u8path(subPath.toStdString()));
 
     csdstudio::renderer::AssetCache subCache(paths);
     const auto* subFirst = subCache.getProjectNodeCsd("ui/sub/sub.csd");
@@ -579,6 +582,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!expect(writeFile(subPath, subXmlV2), "rewrite sub csd v2")) return 1;
+    // v1 and v2 are the same length. Put the old mtime back to reproduce the
+    // Windows case where a rapid same-size rewrite keeps the same timestamp
+    // (NTFS timestamps only advance every ~15 ms) and therefore the same stamp.
+    {
+        std::error_code ec;
+        std::filesystem::last_write_time(std::filesystem::u8path(subPath.toStdString()),
+                                         subV1WriteTime, ec);
+        if (!expect(!ec, "restore sub csd v1 mtime")) return 1;
+    }
     const auto* subSecond = subCache.getProjectNodeCsd("ui/sub/sub.csd");
     if (!expect(subSecond && subSecond->sceneRoot() &&
                     std::abs(subSecond->sceneRoot()->size.x - 64.0f) < 0.01f,
