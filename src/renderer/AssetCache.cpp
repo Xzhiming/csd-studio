@@ -11,27 +11,56 @@
 #include <QTextStream>
 #include <filesystem>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
 namespace csdstudio::renderer {
 
 namespace {
 
+qint64 mixStamp(qint64 ticks, quint64 size) {
+    const quint64 mixed = static_cast<quint64>(ticks) ^ (size * 0x9E3779B97F4A7C15ULL);
+    return static_cast<qint64>(mixed);
+}
+
 // File identity used to invalidate caches when images / atlases are regenerated
-// outside the editor. The filesystem clock's own ticks tell apart a rewrite that
-// keeps the same length; Qt's millisecond clock often does not. Do not convert
-// those ticks to nanoseconds: MSVC counts file time from 1601, and that many
-// nanoseconds does not fit in 64 bits. Size still distinguishes rewrites on
-// volumes whose timestamps are coarser than one tick.
+// outside the editor. OS timestamps tell apart a rewrite that keeps the same
+// length; Qt's millisecond clock often does not. Size still distinguishes
+// rewrites on volumes whose timestamps are coarser than one tick.
 qint64 fileStamp(const QString& path) {
     if (path.isEmpty()) return -1;
-    const QFileInfo info(path);
-    if (!info.exists() || !info.isFile()) return -1;
-    std::error_code ec;
-    const auto written = std::filesystem::last_write_time(info.filesystemAbsoluteFilePath(), ec);
-    const qint64 ticks = ec ? info.lastModified().toMSecsSinceEpoch()
-                            : static_cast<qint64>(written.time_since_epoch().count());
-    const quint64 mixed = static_cast<quint64>(ticks) ^
-                          (static_cast<quint64>(info.size()) * 0x9E3779B97F4A7C15ULL);
-    return static_cast<qint64>(mixed);
+#ifdef _WIN32
+    const QString native = QDir::toNativeSeparators(path);
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(reinterpret_cast<LPCWSTR>(native.utf16()), GetFileExInfoStandard,
+                              &data)) {
+        return -1;
+    }
+    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return -1;
+    ULARGE_INTEGER written;
+    written.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    written.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    const quint64 size =
+        (static_cast<quint64>(data.nFileSizeHigh) << 32) | static_cast<quint64>(data.nFileSizeLow);
+    return mixStamp(static_cast<qint64>(written.QuadPart), size);
+#else
+    const QByteArray encoded = QFile::encodeName(path);
+    struct stat st {};
+    if (::stat(encoded.constData(), &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+#if defined(__APPLE__)
+    const qint64 ticks =
+        static_cast<qint64>(st.st_mtimespec.tv_sec) * 1000000000LL + st.st_mtimespec.tv_nsec;
+#else
+    const qint64 ticks = static_cast<qint64>(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
+    return mixStamp(ticks, static_cast<quint64>(st.st_size));
+#endif
 }
 
 qint64 fileStamp(const std::filesystem::path& path) {

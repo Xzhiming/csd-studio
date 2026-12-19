@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 
 #include <cmath>
+#include <cstdio>
 
 using csdstudio::app::AtlasExportResult;
 using csdstudio::app::SpriteSheetDocument;
@@ -22,7 +23,12 @@ using csdstudio::app::exportAtlas;
 namespace {
 
 bool expect(bool condition, const char* message) {
-    if (!condition) qCritical().noquote() << "FAILED:" << message;
+    if (!condition) {
+        // Windows CI does not attach a console, so Qt sends qCritical to the
+        // debug stream and ctest --output-on-failure shows an empty failure.
+        std::fprintf(stderr, "FAILED: %s\n", message);
+        qCritical().noquote() << "FAILED:" << message;
+    }
     return condition;
 }
 
