@@ -9,7 +9,6 @@
 #include <QRawFont>
 #include <QRegularExpression>
 #include <QTextStream>
-#include <chrono>
 #include <filesystem>
 
 namespace csdstudio::renderer {
@@ -17,9 +16,11 @@ namespace csdstudio::renderer {
 namespace {
 
 // File identity used to invalidate caches when images / atlases are regenerated
-// outside the editor. Nanosecond mtime tells apart a rewrite that keeps the
-// same length; Qt's millisecond clock often does not. Size still distinguishes
-// rewrites on volumes whose timestamps are coarser than that.
+// outside the editor. The filesystem clock's own ticks tell apart a rewrite that
+// keeps the same length; Qt's millisecond clock often does not. Do not convert
+// those ticks to nanoseconds: MSVC counts file time from 1601, and that many
+// nanoseconds does not fit in 64 bits. Size still distinguishes rewrites on
+// volumes whose timestamps are coarser than one tick.
 qint64 fileStamp(const QString& path) {
     if (path.isEmpty()) return -1;
     const QFileInfo info(path);
@@ -27,9 +28,7 @@ qint64 fileStamp(const QString& path) {
     std::error_code ec;
     const auto written = std::filesystem::last_write_time(info.filesystemAbsoluteFilePath(), ec);
     const qint64 ticks = ec ? info.lastModified().toMSecsSinceEpoch()
-                            : std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                  written.time_since_epoch())
-                                  .count();
+                            : static_cast<qint64>(written.time_since_epoch().count());
     const quint64 mixed = static_cast<quint64>(ticks) ^
                           (static_cast<quint64>(info.size()) * 0x9E3779B97F4A7C15ULL);
     return static_cast<qint64>(mixed);
