@@ -39,4 +39,4 @@ start "" "%DBG%\CSDStudio.exe"
 
 echo.
 echo 已启动。要重新看效果：改完代码，再双击本文件即可（增量编译，很快）。
-timeout /t 3 >nul
+pause

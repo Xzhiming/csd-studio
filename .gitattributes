@@ -4,3 +4,6 @@ packaging/agent/skills/** text eol=lf
 # Shell scripts must stay LF on all platforms (CRLF breaks bash on macOS).
 *.sh text eol=lf
 *.command text eol=lf
+
+# Windows batch files must stay CRLF (LF breaks cmd.exe / double-click).
+*.bat text eol=crlf
