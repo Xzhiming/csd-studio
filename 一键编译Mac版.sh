@@ -58,10 +58,23 @@ if ! command -v brew >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> [2/5] 安装依赖：cmake / ninja 走 brew；Qt6 走 Qt 官方镜像（绕开 gnome.org）"
-# cmake / ninja 是小包，brew 装没问题。
-# 注意：不再执行 brew cleanup —— 避免清掉你 brew 里其它包的旧版本（含 Ruby / 开发环境）。
-brew install cmake ninja
+echo "==> [2/5] 检查依赖：cmake / ninja（已装则跳过，全程零下载）；Qt6 同理"
+# 关键：已装就完全跳过，不跑 brew install —— brew install 即使对已装包也会联网检查更新。
+# 注意：不执行 brew cleanup —— 避免清掉 brew 里其它包的旧版本（含 Ruby / 开发环境）。
+MISSING=""
+for tool in cmake ninja; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    echo "    已装 $tool：$("$tool" --version 2>/dev/null | head -1) （跳过）"
+  else
+    MISSING="$MISSING $tool"
+  fi
+done
+if [ -n "$MISSING" ]; then
+  echo "    缺少依赖:$MISSING ，用 brew 安装..."
+  brew install $MISSING
+else
+  echo "    cmake / ninja 都已就绪，跳过 brew install（无联网下载）。"
+fi
 
 # 关键：优先复用你已装好的 Qt6（手动安装 / 上次编译留下的都行），找不到才自动下载。
 # 不用 brew 装 Qt：brew 的 qt 会拉 glib/gobject-introspection 等 GNOME 依赖，
