@@ -30,8 +30,8 @@ inline void applyCocosStudioDarkTheme(QApplication& app) {
         }
         QMainWindow::separator {
             background: #191a1d;
-            width: 3px;
-            height: 3px;
+            width: 6px;
+            height: 6px;
         }
         QMainWindow::separator:hover {
             background: #3d6cb9;

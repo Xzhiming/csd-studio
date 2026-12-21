@@ -213,10 +213,10 @@ void MainWindow::setupDockPanels() {
     hierarchyDock_->setObjectName(QStringLiteral("Dock_Hierarchy"));
     hierarchyPanel_ = new HierarchyPanel(hierarchyDock_);
     hierarchyDock_->setWidget(hierarchyPanel_);
-    // The tree's name column is Stretch with a hidden header, so it cannot be
-    // widened by hand. Without a floor, squeezing the dock collapses that column
-    // to ~0 and node names become invisible (and drops become hard to hit).
-    hierarchyDock_->setMinimumWidth(220);
+    // Keep a small floor so the tree's name column stays readable, but don't
+    // lock the dock: a large floor used to pin the whole left column and stop
+    // the splitter from being dragged when the window was small.
+    hierarchyDock_->setMinimumWidth(140);
 
     widgetBoxDock_ = new QDockWidget(QStringLiteral("控件"), this);
     widgetBoxDock_->setObjectName(QStringLiteral("Dock_Widgets"));
@@ -234,9 +234,9 @@ void MainWindow::setupDockPanels() {
     inspectorDock_->setObjectName(QStringLiteral("Dock_Inspector"));
     inspectorPanel_ = new InspectorPanel(paths_, assetCache_.get(), inspectorDock_);
     inspectorDock_->setWidget(inspectorPanel_);
-    // Keep the property form readable instead of clipping its fields when the dock
-    // is squeezed by a preset layout.
-    inspectorDock_->setMinimumWidth(340);
+    // Small floor keeps the property form readable; low enough that the
+    // splitter stays draggable in a narrow window.
+    inspectorDock_->setMinimumWidth(200);
 
     // 4. Bottom: 输出与静态检查 (Output / Lint)
     outputDock_ = new QDockWidget(QStringLiteral("输出与静态检查"), this);
@@ -260,9 +260,21 @@ void MainWindow::setupDockPanels() {
     agentDock_->setFeatures(QDockWidget::DockWidgetMovable |
                             QDockWidget::DockWidgetFloatable |
                             QDockWidget::DockWidgetClosable);
-    agentDock_->setMinimumWidth(360);
+    agentDock_->setMinimumWidth(220);
     agentDock_->installEventFilter(this);
     agentDock_->hide();
+
+    // Make every panel fully draggable: move by its title bar, float out, and
+    // resize via the splitter handle. This is the default, but set explicitly
+    // so a saved layout or preset can never leave a panel pinned.
+    const QDockWidget::DockWidgetFeatures allFeatures =
+        QDockWidget::DockWidgetMovable |
+        QDockWidget::DockWidgetFloatable |
+        QDockWidget::DockWidgetClosable;
+    for (QDockWidget* dock : {hierarchyDock_, widgetBoxDock_, resourceDock_, inspectorDock_,
+                              outputDock_, timelineDock_, agentDock_}) {
+        if (dock) dock->setFeatures(allFeatures);
+    }
 
     connect(timelinePanel_, &TimelinePanel::previewFrameRequested, this, [this](int frame) {
         if (auto* doc = activeDocument()) {
