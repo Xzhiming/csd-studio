@@ -213,10 +213,7 @@ void MainWindow::setupDockPanels() {
     hierarchyDock_->setObjectName(QStringLiteral("Dock_Hierarchy"));
     hierarchyPanel_ = new HierarchyPanel(hierarchyDock_);
     hierarchyDock_->setWidget(hierarchyPanel_);
-    // Keep a small floor so the tree's name column stays readable, but don't
-    // lock the dock: a large floor used to pin the whole left column and stop
-    // the splitter from being dragged when the window was small.
-    hierarchyDock_->setMinimumWidth(140);
+    // 不设最小/最大宽度：所有面板都能自由拖到任意宽度。
 
     widgetBoxDock_ = new QDockWidget(QStringLiteral("控件"), this);
     widgetBoxDock_->setObjectName(QStringLiteral("Dock_Widgets"));
@@ -234,9 +231,7 @@ void MainWindow::setupDockPanels() {
     inspectorDock_->setObjectName(QStringLiteral("Dock_Inspector"));
     inspectorPanel_ = new InspectorPanel(paths_, assetCache_.get(), inspectorDock_);
     inspectorDock_->setWidget(inspectorPanel_);
-    // Small floor keeps the property form readable; low enough that the
-    // splitter stays draggable in a narrow window.
-    inspectorDock_->setMinimumWidth(200);
+    // 不设最小/最大宽度：所有面板都能自由拖到任意宽度。
 
     // 4. Bottom: 输出与静态检查 (Output / Lint)
     outputDock_ = new QDockWidget(QStringLiteral("输出与静态检查"), this);
@@ -260,7 +255,7 @@ void MainWindow::setupDockPanels() {
     agentDock_->setFeatures(QDockWidget::DockWidgetMovable |
                             QDockWidget::DockWidgetFloatable |
                             QDockWidget::DockWidgetClosable);
-    agentDock_->setMinimumWidth(220);
+    // 不设最小/最大宽度：所有面板都能自由拖到任意宽度。
     agentDock_->installEventFilter(this);
     agentDock_->hide();
 

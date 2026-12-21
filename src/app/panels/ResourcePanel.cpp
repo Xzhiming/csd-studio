@@ -438,6 +438,12 @@ ResourcePanel::ResourcePanel(QWidget* parent)
 
     rootLabel_ = new QLabel(QStringLiteral("未绑定工程目录"), this);
     rootLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
+    // The label shows the full root path, so its default minimumSizeHint can be
+    // ~350px and pin the whole dock (making the splitter undraggable in a small
+    // window). Let it shrink and elide instead of forcing the panel wide.
+    rootLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    rootLabel_->setMinimumWidth(0);
+    rootLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     topBar->addWidget(rootLabel_, 1);
 
     auto* btnChangeRoot = new QPushButton(QStringLiteral("目录…"), this);

@@ -3,7 +3,7 @@
 
 # C++ / CMake / Qt build
 build/
-build-debug/
+build-*/
 cmake-build-*/
 csd2csb/build/
 *.o
@@ -20,6 +20,8 @@ out/
 # Temp / test outputs
 tmp/
 .tmp/
+out310.csb
+smokeproj/
 
 # Python bytecode (scripts/)
 __pycache__/

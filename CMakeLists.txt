@@ -17,6 +17,14 @@ endif()
 
 # Source files contain UTF-8 Chinese literals; MSVC needs /utf-8 to read them.
 if(MSVC)
+    # Debug info goes into the .obj files (/Z7) instead of a shared vc143.pdb.
+    # This removes C1041 entirely: no two CL.EXE ever compete for one PDB,
+    # and a stale/locked PDB can never block an incremental build again.
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+    foreach(_cfg DEBUG RELWITHDEBINFO)
+        string(REPLACE "/Zi" "/Z7" CMAKE_CXX_FLAGS_${_cfg} "${CMAKE_CXX_FLAGS_${_cfg}}")
+        string(REPLACE "/Zi" "/Z7" CMAKE_C_FLAGS_${_cfg} "${CMAKE_C_FLAGS_${_cfg}}")
+    endforeach()
     add_compile_options(/utf-8)
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()

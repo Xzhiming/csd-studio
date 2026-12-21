@@ -13,6 +13,9 @@ set "QT=C:\Qt\6.8.3\msvc2022_64"
 set "DBG=build-gui\Debug"
 set "JOBS=8"
 
+echo [0/3] 关闭上次遗留的 Debug 程序（否则链接器写不进 CSDStudio.exe，报 LNK1168）...
+powershell -NoProfile -Command "& {$p = Get-CimInstance Win32_Process -Filter 'name=''CSDStudio.exe''' | Where-Object { $_.ExecutablePath -like '*build-gui\Debug\CSDStudio.exe' }; foreach ($x in $p) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host ('  已关闭旧进程 PID ' + $x.ProcessId) }}"
+
 echo [1/3] 增量编译 Debug 版（只编主程序 + helper，改哪个编哪个）...
 cmake --build build-gui --config Debug --target CSDStudio csd2csb310_helper --parallel %JOBS%
 if errorlevel 1 (
