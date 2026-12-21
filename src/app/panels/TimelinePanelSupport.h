@@ -44,7 +44,7 @@ inline bool supportsFileDataTrack(const csdstudio::core::SceneNode* node) {
     return node && (node->ctype == "SpriteObjectData" || node->ctype == "ImageViewObjectData");
 }
 
-inline inline int propertyOrder(const std::string& property) {
+inline int propertyOrder(const std::string& property) {
     if (property == "Position") return 0;
     if (property == "Scale") return 1;
     if (property == "RotationSkew") return 2;

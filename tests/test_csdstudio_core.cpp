@@ -692,6 +692,26 @@ void testNewFileTemplates() {
         assert(std::filesystem::exists(csbPath));
     }
 
+    // Passing a portrait design resolution must size the new Scene accordingly
+    // (the project-settings -> new-template link that used to be hard-coded).
+    {
+        const auto portraitPath = dir / "Portrait.csdsrc";
+        const std::string portraitXml = makeCsdTemplate(
+            NewFileKind::Scene, "Portrait", "11111111-2222-3333-4444-555555555556",
+            750.0, 1334.0);
+        {
+            std::ofstream out(portraitPath, std::ios::binary);
+            assert(out.good());
+            out << portraitXml;
+        }
+        CsdEditorSession session;
+        std::string err;
+        assert(session.loadFromFile(portraitPath.u8string(), &err));
+        const SceneNode* root = session.sceneRoot();
+        assert(root != nullptr);
+        assert(root->size.x == 750.0 && root->size.y == 1334.0);
+    }
+
     const auto csiPath = dir / "atlas.csi";
     const std::string csi = makeCsiTemplate("atlas", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     {

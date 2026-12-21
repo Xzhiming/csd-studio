@@ -1,9 +1,16 @@
 #include "app/panels/OutputPanel.h"
 
 #include <QAbstractItemModel>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
 #include <QHBoxLayout>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QStandardPaths>
+#include <QTextStream>
 #include <QVBoxLayout>
 
 namespace csdstudio::app {
@@ -14,6 +21,25 @@ constexpr int kRoleIssueNodeName = Qt::UserRole + 1;
 }
 
 OutputPanel::OutputPanel(QWidget* parent) : QWidget(parent) {
+    // Auto-flushed log file. On Windows next to the exe (portable-friendly);
+    // elsewhere in the user app-data dir. Truncated on each app start so the
+    // file always reflects the current session.
+#ifdef Q_OS_WIN
+    const QString logDir = QCoreApplication::applicationDirPath();
+#else
+    const QString logDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QDir().mkpath(logDir);
+#endif
+    logPath_ = QDir(logDir).filePath(QStringLiteral("CSDStudio-运行日志.txt"));
+    {
+        QFile f(logPath_);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QTextStream ts(&f);  // Qt6 QTextStream 默认 UTF-8
+            ts << QStringLiteral("CSD Studio 运行日志  ") << QDateTime::currentDateTime().toString(Qt::ISODate)
+               << QStringLiteral("\n============================================================\n");
+        }
+    }
+
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(3);
@@ -24,6 +50,12 @@ OutputPanel::OutputPanel(QWidget* parent) : QWidget(parent) {
     auto* topBar = new QHBoxLayout();
     topBar->setContentsMargins(0, 0, 0, 0);
     topBar->addStretch(1);
+    auto* saveButton = new QPushButton(QStringLiteral("导出日志"), this);
+    saveButton->setObjectName(QStringLiteral("outputSaveButton"));
+    saveButton->setFixedHeight(22);
+    saveButton->setToolTip(QStringLiteral("把全部输出日志保存为文本文件（同时也在程序目录实时记录 CSDStudio-运行日志.txt）"));
+    connect(saveButton, &QPushButton::clicked, this, &OutputPanel::saveLogToFile);
+    topBar->addWidget(saveButton);
     auto* clearButton = new QPushButton(QStringLiteral("清除"), this);
     clearButton->setObjectName(QStringLiteral("outputClearButton"));
     clearButton->setFixedHeight(22);
@@ -89,19 +121,59 @@ void OutputPanel::setLintIssues(const QString& docName,
         if (!hasFile) {
             item->setData(kRoleIssueNodeName, QString::fromStdString(issue.nodeName));
         }
+        writeLogLine(QStringLiteral("[WARN ] %1").arg(text));
     }
     list_->scrollToBottom();
 }
 
+void OutputPanel::writeLogLine(const QString& line) {
+    if (logPath_.isEmpty()) return;
+    QFile f(logPath_);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Append)) return;
+    QTextStream ts(&f);  // Qt6 默认 UTF-8
+    ts << line << QStringLiteral("\n");
+}
+
 void OutputPanel::appendLog(const QString& message, bool isError) {
     const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
-    auto* item = new QListWidgetItem(QStringLiteral("[%1] %2").arg(ts, message), list_);
+    const QString line = QStringLiteral("[%1] %2").arg(ts, message);
+    auto* item = new QListWidgetItem(line, list_);
     item->setForeground(isError ? QColor(235, 95, 90) : QColor(165, 175, 190));
     list_->scrollToBottom();
+    writeLogLine(QStringLiteral("%1 %2").arg(isError ? QStringLiteral("[ERROR]") : QStringLiteral("[INFO ]"), line));
 }
 
 void OutputPanel::clearLogs() {
     list_->clear();
+}
+
+QString OutputPanel::logFilePath() const {
+    return logPath_;
+}
+
+void OutputPanel::saveLogToFile() {
+    const QString suggested =
+        QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+            .filePath(QStringLiteral("CSDStudio-运行日志.txt"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出日志"), suggested,
+        QStringLiteral("文本文件 (*.txt);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+    QFile src(logPath_);
+    if (!src.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, QStringLiteral("导出日志"),
+                             QStringLiteral("无法读取运行日志文件：%1").arg(logPath_));
+        return;
+    }
+    QFile dst(path);
+    if (!dst.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, QStringLiteral("导出日志"),
+                             QStringLiteral("无法写入：%1").arg(path));
+        return;
+    }
+    dst.write(src.readAll());
+    QMessageBox::information(this, QStringLiteral("导出日志"),
+                             QStringLiteral("日志已保存到：\n%1").arg(path));
 }
 
 } // namespace csdstudio::app

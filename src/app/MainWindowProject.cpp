@@ -441,7 +441,7 @@ void MainWindow::onPublishProject() {
     };
 
     const std::filesystem::path csdRoot = paths_.csdRoot();
-    csd2csb::BatchRunner runner(csdSerializer_, csdLinter_);
+    csd2csb::BatchRunner runner(csdSerializer_, csdLinter_, csbWriter());
 
     int atlasFailed = 0;
     if (atlasCheck->isChecked()) {
@@ -483,6 +483,19 @@ void MainWindow::onPublishProject() {
             .arg(exported.failed)
             .arg(QDir::toNativeSeparators(outDir)),
         exported.failed > 0);
+    // 逐条列出每个失败文件的具体原因（之前只报总数，看不到细节）。
+    for (const auto& file : exported.files) {
+        if (!file.error.empty()) {
+            outputPanel_->appendLog(QStringLiteral("导出失败 %1：%2")
+                                        .arg(QString::fromStdString(file.csdPath),
+                                             QString::fromStdString(file.error)),
+                                    true);
+        }
+    }
+    if (!exported.scanError.empty()) {
+        outputPanel_->appendLog(QStringLiteral("扫描失败：%1")
+                                    .arg(QString::fromStdString(exported.scanError)), true);
+    }
 
     int copied = 0;
     int skipped = 0;
@@ -493,7 +506,22 @@ void MainWindow::onPublishProject() {
             outputPanel_->appendLog(QStringLiteral("发布已取消（已复制的文件保留）"));
             return;
         }
-        const QStringList assets = collectReferencedAssets(paths_);
+        QStringList assets = collectReferencedAssets(paths_);
+        // Some atlases are loaded dynamically from code and never referenced by
+        // a .csd, so they are absent from collectReferencedAssets. Publish every
+        // .csi-generated plist too (its texture is followed by copyAssetsToDirectory).
+        if (atlasCheck->isChecked()) {
+            for (const QString& plist : collectAllAtlasPlists(paths_)) {
+                if (!assets.contains(plist, Qt::CaseInsensitive)) assets.append(plist);
+            }
+        }
+        // Engine default control images (Default/Button_*.png, ImageFile.png,
+        // Sprite.png, ...) are used as fallbacks by widgets with no custom image
+        // and are almost never named by a .csd. Copy the whole set so the output
+        // directory has everything Cocos Studio would have written.
+        for (const QString& def : collectDefaultResources(paths_)) {
+            if (!assets.contains(def, Qt::CaseInsensitive)) assets.append(def);
+        }
         const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, outDir);
         copied = copy.copied;
         skipped = copy.skipped;

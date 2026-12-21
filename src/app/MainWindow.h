@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 
+#include "app/CsbExport.h"
 #include "app/EditorDocument.h"
 #include "app/ProjectSettings.h"
 #include "app/agent/AgentHost.h"
@@ -197,6 +198,11 @@ private:
     void onSaveCurrent();
     bool onSaveAll();
     void onExportCurrentCsb();
+    // Sets the active CSB schema from the export-format menu (3.3 / 3.10).
+    void onCsbSchemaChanged(bool is310);
+    // Returns a CSB writer bound to the in-process 3.3 serializer plus the
+    // runtime format router (used by batch export).
+    csdstudio::app::CsbExport::Serializer csbWriter();
     // Packs any CSD-referenced atlas that has never been exported into the workspace
     // res root, so the exported CSB finds its .plist and texture.
     void ensureReferencedAtlases(const QStringList& atlasPlists);
@@ -299,6 +305,8 @@ private:
     QAction* actExport_ = nullptr;
     QAction* actExportAll_ = nullptr;
     QAction* actExportDir_ = nullptr;
+    QAction* actCsbSchema33_ = nullptr;
+    QAction* actCsbSchema310_ = nullptr;
     QAction* actUndo_ = nullptr;
     QAction* actRedo_ = nullptr;
     QAction* actDeleteNode_ = nullptr;

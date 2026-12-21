@@ -34,7 +34,7 @@ if (-not $SkipBuild) {
     Write-Host "==> Building CSD Studio $Version ($Arch)"
     cmake -S $Root -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release
     if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-    cmake --build $BuildDir --target CSDStudio --parallel
+    cmake --build $BuildDir --target CSDStudio csd2csb310_helper --parallel
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 }
 
@@ -65,6 +65,20 @@ if (Test-Path $Dist) { Remove-Item $Dist -Recurse -Force }
 if (Test-Path $Zip) { Remove-Item $Zip -Force }
 New-Item -ItemType Directory -Path $Dist | Out-Null
 Copy-Item $Exe (Join-Path $Dist "CSDStudio.exe")
+# 3.10 export helper (plain C++ binary, no Qt runtime deps). Placed next to the
+# exe so CsbExport resolves it via QCoreApplication::applicationDirPath().
+$Helper = @(
+    (Join-Path $BuildDir "csd2csb\csd2csb310_helper.exe"),
+    (Join-Path $BuildDir "csd2csb\Release\csd2csb310_helper.exe"),
+    (Join-Path $BuildDir "csd2csb310_helper.exe"),
+    (Join-Path $BuildDir "Release\csd2csb310_helper.exe")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($Helper) {
+    Copy-Item $Helper (Join-Path $Dist "csd2csb310_helper.exe")
+    Write-Host "    3.10 helper: $Helper"
+} else {
+    Write-Warning "3.10 export helper not found; 3.10 export menu will report helper-not-found."
+}
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Dist "LICENSE.txt") -ErrorAction SilentlyContinue
 # Built-in Agent Skills are read from <app>/agent/skills at run time.
 New-Item -ItemType Directory -Path (Join-Path $Dist "agent") -Force | Out-Null

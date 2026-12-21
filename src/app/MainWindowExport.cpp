@@ -87,6 +87,25 @@ void MainWindow::ensureReferencedAtlases(const QStringList& atlasPlists) {
     }
 }
 
+void MainWindow::onCsbSchemaChanged(bool is310) {
+    csdstudio::app::CsbExport::setSchema(
+        is310 ? csdstudio::app::CsbSchema::V310 : csdstudio::app::CsbSchema::V33);
+    const QString label = csdstudio::app::CsbExport::label(csdstudio::app::CsbExport::schema());
+    statusBar()->showMessage(QStringLiteral("CSB 导出格式已切换为：%1").arg(label), 5000);
+    if (outputPanel_) {
+        outputPanel_->appendLog(QStringLiteral("CSB 导出格式已切换为：%1").arg(label));
+    }
+}
+
+csdstudio::app::CsbExport::Serializer MainWindow::csbWriter() {
+    // Bind the in-process 3.3 serializer; the router picks 3.3 or the 3.10
+    // helper at call time according to the active schema.
+    return csdstudio::app::CsbExport::writer(
+        [this](const std::string& csd, const std::string& csb) {
+            return csdSerializer_.serializeFile(csd, csb);
+        });
+}
+
 void MainWindow::onExportCurrentCsb() {
     EditorDocument* doc = activeDocument();
     if (!doc) return;
@@ -117,7 +136,7 @@ void MainWindow::onExportCurrentCsb() {
             ? csdJsonSerializer_.serializeFile(
                   pathToUtf8(csdFile), pathToUtf8(outFile), pathToUtf8(paths_.csdRoot()),
                   pathToUtf8(paths_.csbRoot()))
-            : csdSerializer_.serializeFile(pathToUtf8(csdFile), pathToUtf8(outFile));
+            : csbWriter()(pathToUtf8(csdFile), pathToUtf8(outFile));
     const qint64 elapsedMs = timer.elapsed();
 
     if (!err.empty()) {
@@ -213,8 +232,7 @@ bool MainWindow::exportAgentDocument(const QString& docId, const QString& format
         exportJson ? csdJsonSerializer_.serializeFile(
                          pathToUtf8(csdFile), pathToUtf8(outFile),
                          pathToUtf8(paths_.csdRoot()), pathToUtf8(paths_.csbRoot()))
-                   : csdSerializer_.serializeFile(pathToUtf8(csdFile),
-                                                  pathToUtf8(outFile));
+                   : csbWriter()(pathToUtf8(csdFile), pathToUtf8(outFile));
     if (!err.empty()) {
         if (errorOut) *errorOut = QString::fromStdString(err);
         return false;
@@ -279,7 +297,7 @@ void MainWindow::onExportAllCsb() {
     ensureReferencedAtlases(collectReferencedAtlasPlists(paths_));
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
-    csd2csb::BatchRunner runner(csdSerializer_, csdLinter_);
+    csd2csb::BatchRunner runner(csdSerializer_, csdLinter_, csbWriter());
     const csd2csb::ExportFormat runnerFormat =
         exportJson ? csd2csb::ExportFormat::Json : csd2csb::ExportFormat::Csb;
     const csd2csb::BatchSummary summary =

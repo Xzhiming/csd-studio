@@ -21,11 +21,18 @@ public:
     void appendLog(const QString& message, bool isError = false);
     void clearLogs();
 
+    // Write the full current log (with timestamps) to a text file chosen by
+    // the user. Also exposes the auto-flushed log file path.
+    void saveLogToFile();
+    QString logFilePath() const;
+
 signals:
     void jumpToNodeByName(const QString& nodeName);
 
 private:
+    void writeLogLine(const QString& line);
     QListWidget* list_ = nullptr;
+    QString logPath_;
 };
 
 } // namespace csdstudio::app

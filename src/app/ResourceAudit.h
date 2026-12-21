@@ -101,6 +101,17 @@ QStringList collectReferencedAtlasPlists(const core::WorkspacePaths& paths);
 QStringList collectDocumentAtlasPlists(const core::WorkspacePaths& paths,
                                        const QString& documentFile);
 
+// Every .plist generated from a .csi under the workspace, as workspace-relative
+// paths, including atlases not referenced by any .csd (e.g. loaded dynamically
+// from code). Used when publishing so all atlases reach the output directory.
+QStringList collectAllAtlasPlists(const core::WorkspacePaths& paths);
+
+// Engine default control resources under csbRoot/Default (Button_Normal,
+// Button_Press, Button_Disable, ImageFile, Sprite, ...). Cocos Studio writes this
+// set to the export root for widgets with no custom images; most are not named
+// by any .csd, so publishing must copy the whole set to the output directory.
+QStringList collectDefaultResources(const core::WorkspacePaths& paths);
+
 struct AssetCopyResult {
     int copied = 0;
     int skipped = 0;
