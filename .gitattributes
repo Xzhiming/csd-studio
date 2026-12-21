@@ -1,2 +1,6 @@
 # Keep packaged Agent Skill files LF across platforms so raw hashes and diffs stay consistent.
 packaging/agent/skills/** text eol=lf
+
+# Shell scripts must stay LF on all platforms (CRLF breaks bash on macOS).
+*.sh text eol=lf
+*.command text eol=lf
