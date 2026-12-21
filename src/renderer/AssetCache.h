@@ -121,6 +121,7 @@ private:
     struct CachedSubCsd {
         std::unique_ptr<csdstudio::core::CsdEditorSession> session;
         qint64 stamp = -1;
+        quint64 contentHash = 0;
     };
     struct CachedParticle {
         ParticleSystemDesc desc;

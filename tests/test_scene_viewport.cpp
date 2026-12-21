@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
@@ -124,6 +125,50 @@ constexpr const char* kMixedParentsXml = R"(<GameProjectFile>
     </ObjectData>
   </Content></Content>
 </GameProjectFile>)";
+
+// Flip reflects the box through the anchor. Anchor (0.25, 0) on an 80×40 node at
+// (200, 100) stays put; the box swings to the other side of that point.
+void testFlipReflectsThroughAnchor() {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="1334" Y="750" />
+      <Children>
+        <AbstractNodeData Name="Img" ctype="ImageViewObjectData">
+          <Size X="80" Y="40" />
+          <Position X="200" Y="100" />
+          <AnchorPoint ScaleX="0.25" ScaleY="0" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+    core::WorkspacePaths paths(pathFromQString(QDir::tempPath()));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+
+    auto bounds = [&]() {
+        const auto boxes = viewport.layoutBounds(QSize(), {{0}});
+        assert(boxes.size() == 1);
+        return boxes.front();
+    };
+    auto near = [](const QRectF& actual, const QRectF& expected) {
+        assert(std::abs(actual.x() - expected.x()) < 1e-3);
+        assert(std::abs(actual.y() - expected.y()) < 1e-3);
+        assert(std::abs(actual.width() - expected.width()) < 1e-3);
+        assert(std::abs(actual.height() - expected.height()) < 1e-3);
+    };
+
+    near(bounds(), QRectF(180, 100, 80, 40));
+    assert(doc.session().setNodeAttr({0}, "FlipX", "True"));
+    near(bounds(), QRectF(140, 100, 80, 40));
+    assert(doc.session().setNodeAttr({0}, "FlipY", "True"));
+    near(bounds(), QRectF(140, 60, 80, 40));
+    assert(doc.session().setNodeAttr({0}, "FlipX", "False"));
+    near(bounds(), QRectF(180, 60, 80, 40));
+}
 
 // Dragging a plain image from the resource tree onto the canvas must request a
 // Sprite for that image (the node itself is created by MainWindow).
@@ -450,5 +495,6 @@ int main(int argc, char** argv) {
     testLayoutReferences(dir.path());
     testAlignMixedParents(dir.path());
     testLayoutBounds(dir.path());
+    testFlipReflectsThroughAnchor();
     return 0;
 }

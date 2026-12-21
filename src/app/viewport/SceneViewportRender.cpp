@@ -513,21 +513,11 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     p.save();
     p.setOpacity(std::clamp(static_cast<double>(effectiveOpacity), 0.0, 1.0));
 
-    // Set transform so (0,0) is top-left and (W,H) is bottom-right of the node's upright visual space
+    // (0,0) is the top-left and (W,H) the bottom-right of the node's upright box.
+    // FlipX / FlipY are already negative scale on nodeWorld, so they reflect this
+    // box through the anchor instead of mirroring it inside itself.
     QTransform drawXf = QTransform::fromScale(1.0, -1.0);
     drawXf.translate(0.0, -sz.height());
-    if (node.flipX) {
-        QTransform fx;
-        fx.translate(sz.width(), 0.0);
-        fx.scale(-1.0, 1.0);
-        drawXf = fx * drawXf;
-    }
-    if (node.flipY) {
-        QTransform fy;
-        fy.translate(0.0, sz.height());
-        fy.scale(1.0, -1.0);
-        drawXf = fy * drawXf;
-    }
     p.setTransform(drawXf * nodeWorld * worldToScreenTransform());
 
     const std::string& ct = node.ctype;

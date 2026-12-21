@@ -717,8 +717,12 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
         const double rotY = selNode ? selNode->rotationSkew.y : 0.0;
         const double radX = -degToRad(rotX);
         const double radY = -degToRad(rotY);
-        // Skewed axes are not orthogonal. Resolve the delta in the same basis as computeNodeToParent.
-        const QTransform basis(std::cos(radY), std::sin(radY), -std::sin(radX), std::cos(radX), 0, 0);
+        // Flip is negative scale around the anchor. Include that sign so a drag
+        // along the visible edge still grows the stored (positive) scale.
+        const double flipX = (selNode && selNode->flipX) ? -1.0 : 1.0;
+        const double flipY = (selNode && selNode->flipY) ? -1.0 : 1.0;
+        const QTransform basis(std::cos(radY) * flipX, std::sin(radY) * flipX,
+                               -std::sin(radX) * flipY, std::cos(radX) * flipY, 0, 0);
         bool invertible = false;
         const QTransform inverse = basis.inverted(&invertible);
         if (!invertible) return;

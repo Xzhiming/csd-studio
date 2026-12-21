@@ -99,13 +99,16 @@ private:
                             bool displayState);
     void addBlendFuncRows(QFormLayout* form, const std::vector<int>& path, QWidget* parent,
                           int blendSrc, int blendDst);
-    // Adopts the assigned texture's natural size for Sprite / ImageView nodes.
+    // Adopts the assigned texture's natural size. Sprite and widgets such as
+    // Button do this when the picture changes. ImageView keeps its current size
+    // unless `manualReset` is set (the 重置尺寸 button).
     // Handles both loose images and plist sub-frames (uses the final displayed
     // image, so trimmed/rotated atlas frames resolve to their sourceSize).
     // Returns true when the node size changed.
     bool syncNodeSizeToTexture(const std::vector<int>& scenePath,
                                const std::string& xmlTag,
-                               const csdstudio::core::ResourceSpec& spec);
+                               const csdstudio::core::ResourceSpec& spec,
+                               bool manualReset = false);
     // Opens the pixel-level nine-slice editor and writes all Scale9 attributes in
     // one undo group when the dialog is accepted.
     void openScale9Editor(const std::vector<int>& scenePath);

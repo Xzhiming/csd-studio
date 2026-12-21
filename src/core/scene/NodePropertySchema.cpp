@@ -11,9 +11,8 @@ namespace {
 const std::array<const char*, 2> kSpriteCtypes{"SpriteObjectData", "ImageViewObjectData"};
 const std::array<const char*, 2> kTextDrivenSizeCtypes{"TextBMFontObjectData",
                                                        "TextAtlasObjectData"};
-const std::array<const char*, 5> kTextureResetCtypes{
-    "ImageViewObjectData", "ButtonObjectData", "CheckBoxObjectData", "SliderObjectData",
-    "LoadingBarObjectData"};
+const std::array<const char*, 4> kTextureResetCtypes{
+    "ButtonObjectData", "CheckBoxObjectData", "SliderObjectData", "LoadingBarObjectData"};
 const std::array<const char*, 6> kScale9Ctypes{
     "ImageViewObjectData", "ButtonObjectData",  "PanelObjectData",
     "ScrollViewObjectData", "ListViewObjectData", "PageViewObjectData"};
@@ -66,7 +65,11 @@ bool isSpriteCtype(const std::string& ctype) {
 }
 
 bool hasTextureDrivenSize(const std::string& ctype) {
-    return isSpriteCtype(ctype) || contains(kTextDrivenSizeCtypes, ctype);
+    return ctype == "SpriteObjectData" || contains(kTextDrivenSizeCtypes, ctype);
+}
+
+bool offersTextureSizeReset(const std::string& ctype) {
+    return ctype == "ImageViewObjectData" || resetsSizeOnTextureChange(ctype);
 }
 
 bool resetsSizeOnTextureChange(const std::string& ctype) {
