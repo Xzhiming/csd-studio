@@ -15,8 +15,8 @@ if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 
 # ===== 可按需调整 =====
-# 并行编译数。内存紧张就保持 2（甚至 1）；内存 16GB+ 可改 4~8 提速。
-JOBS=2
+# 并行编译数。默认 8（16GB+ 内存跑满最快）；内存小就往下降：8GB 改 4，4GB 改 2。
+JOBS=8
 # 导出格式：一个 app 同时内置两套后端，运行时用「文件 → CSB 导出格式」菜单切换：
 #   3.3  = cocos2d-x 3.3 格式（quick3.3 / Cocos Studio 2.0.6 可读，默认）
 #   3.10 = Cocos Studio 3.10 格式（原版引擎可读，经内置 helper 进程导出）
