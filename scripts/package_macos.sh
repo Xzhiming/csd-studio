@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 用 sh 调用时自动切回 bash（pipefail 是 bash 专有选项，sh 不支持）
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 # Build a self-contained, ad-hoc-signed macOS .app and a drag-to-Applications DMG.
 #
 #   ./scripts/package_macos.sh

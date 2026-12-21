@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 用 sh 调用时自动切回 bash（pipefail 是 bash 专有选项，sh 不支持）
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 # =============================================================================
 # 一键在 macOS 本地编译「CSD Studio 编辑器」（已内置 quick-cocos2d-x 3.3 导出）
 # 用法：把这个文件放到仓库根目录，双击运行；或在终端执行 ./一键编译Mac版.command
