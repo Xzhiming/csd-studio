@@ -542,9 +542,22 @@ void registerAtlasTools(ToolRegistry& registry, AgentBridge& bridge) {
     properties.insert(
         QStringLiteral("side"),
         integerProp(0, 4096, 0,
-                    QStringLiteral("Square texture side 128..4096; rounds up to a "
-                                   "power of two. 0 keeps the existing side (1024 for "
-                                   "a new atlas).")));
+                    QStringLiteral("Shorthand: sets both texture width and height to "
+                                   "this value (128..4096, rounds up to a power of "
+                                   "two). 0 keeps the existing size. width/height "
+                                   "override it per axis.")));
+    properties.insert(
+        QStringLiteral("width"),
+        integerProp(0, 4096, 0,
+                    QStringLiteral("Texture width 128..4096; rounds up to a power of "
+                                   "two. 0 keeps the existing width (1024 for a new "
+                                   "atlas).")));
+    properties.insert(
+        QStringLiteral("height"),
+        integerProp(0, 4096, 0,
+                    QStringLiteral("Texture height 128..4096; rounds up to a power "
+                                   "of two. 0 keeps the existing height (1024 for a "
+                                   "new atlas).")));
     properties.insert(
         QStringLiteral("padding"),
         integerProp(-1, 64, -1,
@@ -615,11 +628,30 @@ void registerAtlasTools(ToolRegistry& registry, AgentBridge& bridge) {
 
         ToolResult error;
         const QJsonValue sideValue = arguments.value(QStringLiteral("side"));
+        const QJsonValue widthValue = arguments.value(QStringLiteral("width"));
+        const QJsonValue heightValue = arguments.value(QStringLiteral("height"));
+        int side = 0;
         if (!sideValue.isUndefined()) {
-            if (!readInteger(sideValue, 0, 4096, &request.side, &error,
+            if (!readInteger(sideValue, 0, 4096, &side, &error,
                              QStringLiteral("side"))) {
                 return error;
             }
+        }
+        if (!widthValue.isUndefined()) {
+            if (!readInteger(widthValue, 0, 4096, &request.width, &error,
+                             QStringLiteral("width"))) {
+                return error;
+            }
+        }
+        if (!heightValue.isUndefined()) {
+            if (!readInteger(heightValue, 0, 4096, &request.height, &error,
+                             QStringLiteral("height"))) {
+                return error;
+            }
+        }
+        if (side != 0) {
+            if (widthValue.isUndefined()) request.width = side;
+            if (heightValue.isUndefined()) request.height = side;
         }
 
         const QJsonValue paddingValue = arguments.value(QStringLiteral("padding"));
@@ -691,11 +723,12 @@ void registerAtlasTools(ToolRegistry& registry, AgentBridge& bridge) {
 
         ToolResult result;
         result.summary =
-            QStringLiteral("已生成图集 %1（%2 张子图，%3 × %3）%4")
+            QStringLiteral("已生成图集 %1（%2 张子图，%3 × %4）%5")
                 .arg(authored.plistRelative.isEmpty() ? authored.plistPath
                                                       : authored.plistRelative)
                 .arg(authored.spriteCount)
-                .arg(authored.side)
+                .arg(authored.width)
+                .arg(authored.height)
                 .arg(authored.created ? QStringLiteral("，已新建 .csi 工程")
                                       : QString());
         result.data.insert(QStringLiteral("csiPath"), authored.csiRelative);
@@ -703,7 +736,10 @@ void registerAtlasTools(ToolRegistry& registry, AgentBridge& bridge) {
         result.data.insert(QStringLiteral("wroteCsi"), authored.wroteCsi);
         result.data.insert(QStringLiteral("plistPath"), authored.plistRelative);
         result.data.insert(QStringLiteral("texturePath"), authored.textureRelative);
-        result.data.insert(QStringLiteral("side"), authored.side);
+        result.data.insert(QStringLiteral("width"), authored.width);
+        result.data.insert(QStringLiteral("height"), authored.height);
+        result.data.insert(QStringLiteral("side"),
+                           std::max(authored.width, authored.height));
         result.data.insert(QStringLiteral("spriteCount"), authored.spriteCount);
         result.data.insert(QStringLiteral("images"),
                            QJsonArray::fromStringList(authored.images));
