@@ -535,8 +535,8 @@ void MainWindow::onGenerateAllAtlases() {
                 QStringLiteral("已生成图集 %1（%2 张子图，%3 × %4）")
                     .arg(QDir::toNativeSeparators(entry.plistPath))
                     .arg(entry.spriteCount)
-                    .arg(entry.side)
-                    .arg(entry.side));
+                    .arg(entry.width)
+                    .arg(entry.height));
         } else {
             outputPanel_->appendLog(
                 QStringLiteral("图集生成失败 %1：%2")
@@ -586,10 +586,11 @@ AtlasAuthorResult MainWindow::packAgentAtlas(const AtlasAuthorRequest& request) 
         }
     }
     outputPanel_->appendLog(
-        QStringLiteral("Agent 生成图集 %1（%2 张子图，%3 × %3）")
+        QStringLiteral("Agent 生成图集 %1（%2 张子图，%3 × %4）")
             .arg(QDir::toNativeSeparators(result.plistPath))
             .arg(result.spriteCount)
-            .arg(result.side));
+            .arg(result.width)
+            .arg(result.height));
     return result;
 }
 

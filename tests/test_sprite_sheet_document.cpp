@@ -58,7 +58,7 @@ int main() {
     if (!expect(!document.properties().allowAnySize, "any size")) return 1;
     if (!expect(document.properties().allowTrim, "trim")) return 1;
     if (!expect(document.properties().maxWidth == 1024, "max width")) return 1;
-    if (!expect(document.properties().maxHeight == 1024, "max height normalized square")) return 1;
+    if (!expect(document.properties().maxHeight == 512, "non-square max height kept")) return 1;
 
     if (!expect(document.addImage(QStringLiteral("ui/c.png")), "add image")) return 1;
     if (!expect(document.isDirty(), "add marks dirty")) return 1;
@@ -142,8 +142,8 @@ int main() {
     if (!expect(writeFile(oddSizePath, oddXml), "write odd csi")) return 1;
     SpriteSheetDocument odd;
     if (!expect(odd.loadFromFile(oddSizePath, &error), "load odd csi")) return 1;
-    if (!expect(odd.properties().maxWidth == 512 && odd.properties().maxHeight == 512,
-                "odd size rounded up to square power of two")) {
+    if (!expect(odd.properties().maxWidth == 512 && odd.properties().maxHeight == 256,
+                "odd size rounded up per axis to powers of two")) {
         return 1;
     }
 

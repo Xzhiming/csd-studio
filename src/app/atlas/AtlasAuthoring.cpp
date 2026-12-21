@@ -178,9 +178,13 @@ AtlasAuthorResult authorAtlas(const core::WorkspacePaths& paths,
                            QStringLiteral("exportType 只能是 png 或 jpg。"));
         }
     }
-    if (request.side != 0 && (request.side < 128 || request.side > 4096)) {
+    if (request.width != 0 && (request.width < 128 || request.width > 4096)) {
         return failure(QStringLiteral("INVALID_ARGS"),
-                       QStringLiteral("side 必须在 128..4096 之间。"));
+                       QStringLiteral("width 必须在 128..4096 之间。"));
+    }
+    if (request.height != 0 && (request.height < 128 || request.height > 4096)) {
+        return failure(QStringLiteral("INVALID_ARGS"),
+                       QStringLiteral("height 必须在 128..4096 之间。"));
     }
     if (request.padding > 64) {
         return failure(QStringLiteral("INVALID_ARGS"),
@@ -231,9 +235,12 @@ AtlasAuthorResult authorAtlas(const core::WorkspacePaths& paths,
         properties.exportType = exportType;
         propsChanged = true;
     }
-    if (request.side != 0) {
-        properties.maxWidth = request.side;
-        properties.maxHeight = request.side;
+    if (request.width != 0) {
+        properties.maxWidth = request.width;
+        propsChanged = true;
+    }
+    if (request.height != 0) {
+        properties.maxHeight = request.height;
         propsChanged = true;
     }
     if (request.padding >= 0) {
@@ -249,7 +256,7 @@ AtlasAuthorResult authorAtlas(const core::WorkspacePaths& paths,
         propsChanged = true;
     }
     if (propsChanged) {
-        // setProperties rounds the side up to a power of two inside 128..4096.
+        // setProperties rounds each dimension up to a power of two inside 128..4096.
         document.setProperties(properties);
         result.wroteCsi = true;
     }
@@ -280,7 +287,8 @@ AtlasAuthorResult authorAtlas(const core::WorkspacePaths& paths,
         relativeTo(paths.csbRoot(), pathFromQString(exported.plistPath));
     result.textureRelative =
         relativeTo(paths.csbRoot(), pathFromQString(exported.texturePath));
-    result.side = exported.side;
+    result.width = exported.width;
+    result.height = exported.height;
     result.spriteCount = exported.spriteCount;
     result.images = document.images();
     return result;

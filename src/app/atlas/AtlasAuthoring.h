@@ -18,7 +18,8 @@ struct AtlasAuthorRequest {
     QStringList images;       // res-relative sub-images, e.g. "ui/btn.png"
     bool replaceImages = false; // false keeps the existing .csi image list
     QString exportType;       // empty keeps existing ("Png"/"Jpg")
-    int side = 0;             // 0 keeps existing; otherwise 128..4096 square side
+    int width = 0;            // 0 keeps existing; otherwise 128..4096 power of two
+    int height = 0;           // 0 keeps existing; otherwise 128..4096 power of two
     int padding = -1;         // -1 keeps existing; otherwise 0..64
     bool allowRotation = true;
     bool setAllowRotation = false;
@@ -39,7 +40,8 @@ struct AtlasAuthorResult {
     QString plistPath;   // absolute
     QString textureRelative;
     QString texturePath; // absolute
-    int side = 0;
+    int width = 0;
+    int height = 0;
     int spriteCount = 0;
     QStringList images;
 };

@@ -99,7 +99,8 @@ private:
     QComboBox* exportTypeCombo_ = nullptr;
     QComboBox* sortAlgorithmCombo_ = nullptr;
     QSpinBox* paddingSpin_ = nullptr;
-    QComboBox* maxSizeCombo_ = nullptr;
+    QComboBox* maxWidthCombo_ = nullptr;
+    QComboBox* maxHeightCombo_ = nullptr;
     QCheckBox* allowRotationCheck_ = nullptr;
     QCheckBox* allowAnySizeCheck_ = nullptr;
     QCheckBox* allowTrimCheck_ = nullptr;

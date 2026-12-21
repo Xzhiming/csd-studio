@@ -112,7 +112,10 @@ int main(int argc, char** argv) {
         qCritical().noquote() << result.error;
         return 1;
     }
-    if (!expect(result.side == 128 && result.spriteCount == 1, "export summary")) return 1;
+    if (!expect(result.width == 128 && result.height == 128 && result.spriteCount == 1,
+                "export summary")) {
+        return 1;
+    }
     const QString expectedTexture = QFileInfo(resRoot + QStringLiteral("/ui/atlas.png"))
                                         .canonicalFilePath();
     const QString expectedPlist = QFileInfo(resRoot + QStringLiteral("/ui/atlas.plist"))
@@ -189,6 +192,61 @@ int main(int argc, char** argv) {
     }
     if (!expect(repeatCache.plistParseCountForTest() == 1,
                 "plist atlas is parsed once for repeated lookups")) {
+        return 1;
+    }
+
+    // Non-square atlas: width and height are independent powers of two.
+    const QString rectDir = csdRoot + QStringLiteral("/ui3");
+    if (!expect(QDir().mkpath(rectDir), "create non-square dir")) return 1;
+    QImage rectSource(40, 20, QImage::Format_ARGB32_Premultiplied);
+    rectSource.fill(QColor(40, 120, 220));
+    if (!expect(rectSource.save(rectDir + QStringLiteral("/bar.png"), "PNG"),
+                "write non-square source png")) {
+        return 1;
+    }
+    const QString rectCsi = rectDir + QStringLiteral("/rect.csi");
+    const QString rectXml = QStringLiteral(
+        "<PlistInfoProjectFile>\n"
+        "  <PropertyGroup Name=\"Rect\" Type=\"Plist\" ID=\"rect-id\" Version=\"3.10.0.0\" />\n"
+        "  <Content ExportType=\"Png\" SortAlgorithm=\"MaxRects\" PicturePadding=\"0\" "
+        "AllowRotation=\"False\" AllowAnySize=\"False\" AllowTrim=\"False\" "
+        "ctype=\"PlistInfoData\">\n"
+        "    <ImageFiles>\n"
+        "      <FilePathData Path=\"ui3/bar.png\" />\n"
+        "    </ImageFiles>\n"
+        "    <MaxSize Width=\"256\" Height=\"128\" />\n"
+        "  </Content>\n"
+        "</PlistInfoProjectFile>\n");
+    if (!expect(writeFile(rectCsi, rectXml), "write non-square csi")) return 1;
+
+    SpriteSheetDocument rectDocument;
+    if (!expect(rectDocument.loadFromFile(rectCsi, &error), "load non-square csi")) return 1;
+    if (!expect(rectDocument.properties().maxWidth == 256 &&
+                    rectDocument.properties().maxHeight == 128,
+                "non-square document size kept")) {
+        return 1;
+    }
+    const AtlasExportResult rectResult = exportAtlas(rectDocument, paths, false);
+    if (!expect(rectResult.ok, "export non-square atlas")) {
+        qCritical().noquote() << rectResult.error;
+        return 1;
+    }
+    if (!expect(rectResult.width == 256 && rectResult.height == 128,
+                "non-square export summary")) {
+        return 1;
+    }
+    const QImage rectTexture(rectResult.texturePath);
+    if (!expect(rectTexture.size() == QSize(256, 128), "texture is 256x128")) return 1;
+    QFile rectPlistFile(rectResult.plistPath);
+    if (!expect(rectPlistFile.open(QIODevice::ReadOnly), "read non-square plist")) return 1;
+    const QString rectPlist = QString::fromUtf8(rectPlistFile.readAll());
+    if (!expect(rectPlist.contains(QStringLiteral("<string>{256,128}</string>")),
+                "non-square metadata size")) {
+        return 1;
+    }
+    if (!expect(rectPlist.contains(QStringLiteral("<integer>256</integer>")) &&
+                    rectPlist.contains(QStringLiteral("<integer>128</integer>")),
+                "non-square texture dimensions")) {
         return 1;
     }
 
