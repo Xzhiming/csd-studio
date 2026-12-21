@@ -107,13 +107,39 @@ static void testImageViewResetAndScaleAndOpacity(const core::WorkspacePaths& pat
     assert(previewLayout->itemAt(1)->widget() == thumb);
     assert(previewLayout->stretch(0) > 0 && previewLayout->stretch(2) > 0);
 
-    // 1. ImageView Reset Size restores the texture's natural 80x30 dimensions.
+    // Replacing the picture keeps the current 200x90. 重置尺寸 then writes the
+    // new texture's 40x20 pixel size.
+    QImage other(40, 20, QImage::Format_ARGB32);
+    other.fill(Qt::green);
+    assert(other.save(pathToQString(paths.csdRoot()) + QStringLiteral("/wide.png")));
+    QLineEdit* resourceEdit = nullptr;
+    for (auto* edit : panel.findChildren<QLineEdit*>()) {
+        if (edit->text() == QStringLiteral("new.png")) resourceEdit = edit;
+    }
+    assert(resourceEdit);
+    resourceEdit->setText(QStringLiteral("wide.png"));
+    assert(QMetaObject::invokeMethod(resourceEdit, "editingFinished", Qt::DirectConnection));
+    QApplication::processEvents();
+    assert(doc.selectedNode()->fileData.path == "wide.png");
+    assert(std::fabs(doc.selectedNode()->size.x - 200.0f) < 1e-3f);
+    assert(std::fabs(doc.selectedNode()->size.y - 90.0f) < 1e-3f);
+
     auto* btnReset = panel.findChild<QPushButton*>(QStringLiteral("btn_reset_size"));
     assert(btnReset && btnReset->isEnabled());
     btnReset->click();
     QApplication::processEvents();
     const auto* node = doc.selectedNode();
-    assert(node && node->size.x == 80 && node->size.y == 30);
+    assert(node && node->size.x == 40 && node->size.y == 20);
+
+    // ImageView size is editable; Sprite stays a read-only label.
+    auto* spW = panel.findChild<QDoubleSpinBox*>(QStringLiteral("spin_size_w"));
+    auto* spH = panel.findChild<QDoubleSpinBox*>(QStringLiteral("spin_size_h"));
+    assert(spW && spH);
+    assert(panel.findChild<QLabel*>(QStringLiteral("label_size_w")) == nullptr);
+    spW->setValue(120.0);
+    spH->setValue(40.0);
+    assert(std::fabs(doc.selectedNode()->size.x - 120.0f) < 1e-3f);
+    assert(std::fabs(doc.selectedNode()->size.y - 40.0f) < 1e-3f);
 
     // 2. Scale link proportionally updates the opposite axis.
     auto* btnLink = panel.findChild<QToolButton*>(QStringLiteral("btn_scale_link"));

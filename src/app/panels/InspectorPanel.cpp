@@ -147,7 +147,8 @@ bool InspectorPanel::applyAxisUnit(const std::vector<int>& scenePath, TransformA
 
 bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
                                            const std::string& xmlTag,
-                                           const csdstudio::core::ResourceSpec& spec) {
+                                           const csdstudio::core::ResourceSpec& spec,
+                                           bool manualReset) {
     if (!doc_ || !assetCache_ || spec.path.empty()) return false;
     const csdstudio::core::SceneNode* node = doc_->session().nodeAt(scenePath);
     if (!node) return false;
@@ -161,6 +162,9 @@ bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
     if (!matchesPrimaryTexture) {
         return false;
     }
+    // Changing an ImageView's picture leaves the widget size alone. 重置尺寸
+    // is the only path that writes the new texture's pixel size.
+    if (node->ctype == "ImageViewObjectData" && !manualReset) return false;
     // getSpriteImage handles loose files and plist sub-frames (returning the
     // sourceSize-sized reconstruction) and follows regenerated assets.
     const QImage texture = assetCache_->getSpriteImage(spec);

@@ -26,10 +26,14 @@ const std::vector<std::string>& textCtypes();
 bool isContainerCtype(const std::string& ctype);
 bool isSpriteCtype(const std::string& ctype);
 
-// Nodes whose size is driven by the assigned texture (read-only size row).
+// Nodes whose size row is read-only because the renderer ignores <Size>:
+// Sprite follows the texture, bitmap/atlas text follows the glyphs.
+// ImageView keeps an editable Size (it stretches, including Scale9).
 bool hasTextureDrivenSize(const std::string& ctype);
-// Nodes whose size is reset to the texture's natural size when the texture
-// changes (Inspector adopts the new size on resource assignment).
+// "重置尺寸" writes the primary texture's pixel size. ImageView is included
+// even though replacing its picture leaves Size unchanged.
+bool offersTextureSizeReset(const std::string& ctype);
+// Replacing the primary texture also rewrites Size to that pixel size.
 bool resetsSizeOnTextureChange(const std::string& ctype);
 
 bool supportsScale9(const std::string& ctype);

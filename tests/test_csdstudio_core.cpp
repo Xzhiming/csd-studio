@@ -2665,6 +2665,71 @@ void testChildrenInsertedAfterSize() {
     assert(session.xmlDocument().source() == original);
 }
 
+void testEmptyChildrenRemovedWithLastChild() {
+    // Cocos Studio 2.3 fails to parse a node that still has <Children></Children>
+    // after its last child is deleted. The wrapper has to go with the child.
+    const char* fixture = R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="Leaf" ID="id" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Frame" ActionTag="1" Tag="2" ctype="ImageViewObjectData">
+            <Size X="80.0000" Y="40.0000" />
+            <Children>
+              <AbstractNodeData Name="Icon" ActionTag="2" Tag="3" ctype="SingleNodeObjectData">
+                <Size X="0.0000" Y="0.0000" />
+                <AnchorPoint />
+                <Position />
+                <Scale ScaleX="1.0000" ScaleY="1.0000" />
+                <CColor A="255" R="255" G="255" B="255" />
+                <PrePosition />
+                <PreSize X="0.0000" Y="0.0000" />
+              </AbstractNodeData>
+            </Children>
+            <AnchorPoint />
+            <Position />
+            <Scale ScaleX="1.0000" ScaleY="1.0000" />
+            <CColor A="255" R="255" G="255" B="255" />
+            <PrePosition />
+            <PreSize X="0.0000" Y="0.0000" />
+            <FileData Type="Default" Path="" Plist="" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+    const std::string original = session.xmlDocument().source();
+    assert(session.removeNode({0, 0}));
+    const std::string& src = session.xmlDocument().source();
+    const auto frame = src.find("Name=\"Frame\"");
+    assert(frame != std::string::npos);
+    assert(src.find("<Children>", frame) == std::string::npos);
+    assert(src.find("Name=\"Icon\"") == std::string::npos);
+    assert(session.nodeAt({0})->children.empty());
+    assert(session.undo());
+    assert(session.xmlDocument().source() == original);
+
+    // Dragging the last child out of an ImageView used to leave the empty wrapper.
+    assert(session.loadFromString(fixture));
+    const std::string beforeMove = session.xmlDocument().source();
+    std::vector<int> moved;
+    assert(session.moveNode({0, 0}, {}, -1, &moved));
+    assert(moved == std::vector<int>({1}));
+    const std::string& movedSrc = session.xmlDocument().source();
+    const auto movedFrame = movedSrc.find("Name=\"Frame\"");
+    assert(movedFrame != std::string::npos);
+    assert(movedSrc.find("<Children>", movedFrame) == std::string::npos);
+    assert(session.nodeAt({0})->children.empty());
+    assert(session.undo());
+    assert(session.xmlDocument().source() == beforeMove);
+}
+
 } // namespace
 
 int main() {
@@ -2697,6 +2762,7 @@ int main() {
     run("testRevisionAndTurnManager", testRevisionAndTurnManager);
     run("testStructuralNodeEditing", testStructuralNodeEditing);
     run("testChildrenInsertedAfterSize", testChildrenInsertedAfterSize);
+    run("testEmptyChildrenRemovedWithLastChild", testEmptyChildrenRemovedWithLastChild);
     run("testExportPathOverrides", testExportPathOverrides);
     run("testNewFileTemplates", testNewFileTemplates);
     run("testDropStyleNodeCreation", testDropStyleNodeCreation);
