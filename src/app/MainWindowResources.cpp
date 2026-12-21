@@ -197,7 +197,9 @@ void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
     const QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const std::string xml = isSpriteSheet
         ? csdstudio::core::makeCsiTemplate(name.toStdString(), uuid.toStdString())
-        : csdstudio::core::makeCsdTemplate(kind, name.toStdString(), uuid.toStdString());
+        : csdstudio::core::makeCsdTemplate(kind, name.toStdString(), uuid.toStdString(),
+                                           static_cast<double>(projectDesignResolution_.width()),
+                                           static_cast<double>(projectDesignResolution_.height()));
     QSaveFile file(selected);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
         file.write(xml.data(), static_cast<qint64>(xml.size())) != static_cast<qint64>(xml.size()) ||
@@ -344,16 +346,16 @@ void MainWindow::onDeleteResource(const QString& path) {
     if (!ensureNoResourceReferences(QStringLiteral("删除"), path, true)) return;
     const QString targetPath = info.absoluteFilePath();
     const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
-    for (int i = 0; i < workspace_->count(); ++i) {
+    // Close any open document tabs for the target instead of refusing to delete.
+    // Iterate backwards so removing a tab does not invalidate earlier indices.
+    // closeDocumentTab() already prompts to save/discard/cancel unsaved work;
+    // if the user cancels or saving fails, keep the file and abort the delete.
+    for (int i = workspace_->count() - 1; i >= 0; --i) {
         const EditorDocument* doc = workspace_->at(i);
         const QString docPath = QFileInfo(doc->filePath()).absoluteFilePath();
         const bool openInEditor = info.isDir() ? docPath.startsWith(subtreePrefix)
                                                : docPath == targetPath;
-        if (openInEditor) {
-            QMessageBox::information(
-                this, QStringLiteral("删除"),
-                QStringLiteral("该文件（或文件夹内的文件）正在编辑器中打开，"
-                               "请先关闭对应标签页再删除。"));
+        if (openInEditor && !closeDocumentTab(i)) {
             return;
         }
     }

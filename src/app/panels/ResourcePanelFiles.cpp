@@ -35,7 +35,10 @@ void ResourcePanel::showContextMenu(const QPoint& pos) {
     const QString targetDir = isDirectory
                                   ? targetInfo.absoluteFilePath()
                                   : (hasTarget ? targetInfo.absolutePath() : rootPath_);
-    const bool targetIsRoot = !targetDir.isEmpty() &&
+    // Only the root folder itself is undeletable. A file directly under the
+    // root has absolutePath() == rootPath_, so without the isDirectory guard
+    // it would be mistaken for the root and its delete/rename actions disabled.
+    const bool targetIsRoot = isDirectory && !targetDir.isEmpty() &&
         QFileInfo(targetDir).absoluteFilePath() == QFileInfo(rootPath_).absoluteFilePath();
 
     QMenu menu(this);

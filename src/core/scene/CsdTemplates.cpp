@@ -31,14 +31,15 @@ struct KindDef {
     double height;
 };
 
-KindDef definitionFor(NewFileKind kind) {
+KindDef definitionFor(NewFileKind kind, double designWidth, double designHeight) {
     switch (kind) {
     case NewFileKind::Scene:
-        return {"Scene", "Scene", "GameNodeObjectData", 1334.0, 750.0};
+        return {"Scene", "Scene", "GameNodeObjectData", designWidth, designHeight};
     case NewFileKind::Layer:
-        return {"Layer", "Layer", "GameLayerObjectData", 1334.0, 750.0};
+        return {"Layer", "Layer", "GameLayerObjectData", designWidth, designHeight};
     case NewFileKind::Node:
     default:
+        // A plain Node has no fixed design size.
         return {"Node", "Node", "GameNodeObjectData", 0.0, 0.0};
     }
 }
@@ -51,8 +52,9 @@ std::string formatSize(double value) {
 
 } // namespace
 
-std::string makeCsdTemplate(NewFileKind kind, const std::string& name, const std::string& uuid) {
-    const KindDef def = definitionFor(kind);
+std::string makeCsdTemplate(NewFileKind kind, const std::string& name, const std::string& uuid,
+                            double designWidth, double designHeight) {
+    const KindDef def = definitionFor(kind, designWidth, designHeight);
     const std::string safeName = xmlEscape(name);
     std::ostringstream out;
     out << "<GameFile>\n"

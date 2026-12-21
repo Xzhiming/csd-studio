@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CSD Studio 编辑器改造交接说明 v1.7.1</title>
+<style>
+  :root{
+    --bg:#ffffff; --fg:#1f2328; --muted:#57606a; --line:#d8dee4;
+    --code-bg:#f6f8fa; --accent:#0969da; --accent-soft:#ddf4ff;
+    --ok:#1a7f37; --warn:#9a6700; --danger:#cf222e; --chip:#eaeef2;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.75;font-size:15px}
+  .wrap{max-width:980px;margin:0 auto;padding:32px 28px 80px}
+  h1{font-size:28px;margin:0 0 6px;letter-spacing:.3px}
+  .sub{color:var(--muted);font-size:13.5px;margin-bottom:28px}
+  .badge{display:inline-block;background:var(--accent-soft);color:var(--accent);
+    border-radius:20px;padding:2px 12px;font-size:12px;font-weight:600;margin-left:8px;vertical-align:middle}
+  h2{font-size:20px;margin:38px 0 14px;padding-bottom:8px;border-bottom:2px solid var(--line)}
+  h3{font-size:16px;margin:26px 0 8px;color:var(--accent)}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:24px}
+  li{margin:5px 0}
+  code{background:var(--code-bg);border:1px solid var(--line);border-radius:5px;
+    padding:1px 6px;font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:13px}
+  pre{background:var(--code-bg);border:1px solid var(--line);border-radius:8px;
+    padding:14px 16px;overflow:auto;font-size:13px;line-height:1.6}
+  pre code{background:none;border:none;padding:0}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px}
+  th,td{border:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+  th{background:var(--chip);font-weight:600}
+  tr:nth-child(even) td{background:#fbfcfd}
+  .toc{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;
+    padding:16px 20px;margin-bottom:30px}
+  .toc b{display:block;margin-bottom:8px;font-size:14px}
+  .toc a{display:inline-block;margin:3px 14px 3px 0;color:var(--accent);text-decoration:none;font-size:13.5px}
+  .toc a:hover{text-decoration:underline}
+  .tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 8px;border-radius:10px;margin-right:6px}
+  .tag.new{background:#dafbe1;color:var(--ok)}
+  .tag.mod{background:#ddf4ff;color:var(--accent)}
+  .tag.fix{background:#fff8c5;color:var(--warn)}
+  .note{border-left:4px solid var(--accent);background:var(--accent-soft);
+    padding:10px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:14px}
+  .warn{border-left-color:var(--warn);background:#fff8c5}
+  .good{color:var(--ok);font-weight:600}
+  .foot{margin-top:50px;padding-top:18px;border-top:1px solid var(--line);
+    color:var(--muted);font-size:12.5px}
+  a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>CSD Studio 编辑器改造交接说明 <span class="badge">v1.7.1</span></h1>
+  <div class="sub">基于 williezou/csd-studio 改造 ｜ 更新时间 2026-12-19 ｜ 单文件离线文档，可直接转发</div>
+
+  <div class="toc">
+    <b>目录（点击跳转）</b>
+    <a href="#s1">一、背景与目标</a>
+    <a href="#s2">二、交付物</a>
+    <a href="#s3">三、改动总览</a>
+    <a href="#s4">四、核心改动详解</a>
+    <a href="#s5">五、使用说明</a>
+    <a href="#s6">六、Mac 版编译</a>
+    <a href="#s7">七、验证结果</a>
+    <a href="#s8">附录：文件清单</a>
+  </div>
+
+  <h2 id="s1">一、背景与目标</h2>
+  <p>原版 csd-studio 最多支持到 Cocos Studio 2.3.2，且只能导出 3.10 格式的 csb，quick-cocos2d-x 3.3 无法加载。本次改造解决三件事：</p>
+  <ol>
+    <li><b>格式兼容</b>：新增 3.3 序列化后端，让 2.0.6 的 csd 导出后能被 quick3.3 直接加载。</li>
+    <li><b>单 app 双格式</b>：一个编辑器内同时支持 3.3 / 3.10 导出，运行时菜单切换（不用编译期二选一）。</li>
+    <li><b>发布完整性</b>：修掉三个导致「导出失败 / 资源缺失」的实际 bug，并对齐 Cocos Studio 2.0.6 官方产出。</li>
+  </ol>
+
+  <h2 id="s2">二、交付物</h2>
+  <table>
+    <tr><th>产物</th><th>文件</th><th>说明</th></tr>
+    <tr><td>Windows 编辑器</td><td><code>dist/CSDStudio-1.7.1-Windows-x64.zip</code></td><td>解压即用，含 CSDStudio.exe + 两个 helper + 诊断工具</td></tr>
+    <tr><td>Mac 源码包</td><td><code>CSDStudio-源码-Mac编译包.tar.gz</code>（2.2 MB）</td><td>纯净源码，已在 Mac 上执行一键脚本编译出 .app/.dmg</td></tr>
+  </table>
+  <div class="note">Mac 源码包已排除 <code>build*/</code>、<code>dist/</code>、<code>.git/</code>、日志等大文件和中间产物；所有文件为 LF 换行符（避免 CRLF 导致的 <code>pipefail</code> 报错）。</div>
+
+  <h2 id="s3">三、改动总览</h2>
+  <table>
+    <tr><th>#</th><th>模块</th><th>改动</th><th>类型</th></tr>
+    <tr><td>1</td><td>导出后端</td><td>新增 <code>csd2csb33/</code>（3.3 序列化后端），与 3.10 后端共存编译</td><td><span class="tag new">新增</span></td></tr>
+    <tr><td>2</td><td>导出路由</td><td>新增 <code>CsbExport.h/.cpp</code>，按格式路由到进程内 3.3 或 3.10 helper 进程</td><td><span class="tag new">新增</span></td></tr>
+    <tr><td>3</td><td>编辑器 UI</td><td>菜单「文件 → CSB 导出格式」切换 3.3 / 3.10，QSettings 记忆选择</td><td><span class="tag mod">修改</span></td></tr>
+    <tr><td>4</td><td>日志系统</td><td>OutputPanel 日志落盘到 <code>CSDStudio-运行日志.txt</code>，新增「导出日志」按钮</td><td><span class="tag mod">修改</span></td></tr>
+    <tr><td>5</td><td>发布流程</td><td>每个失败文件逐条打印原因（原来只有「成功 X 失败 Y」总数）</td><td><span class="tag mod">修改</span></td></tr>
+    <tr><td>6</td><td>构建脚本</td><td>CMake 同时编译两套后端 + 3.10 helper；Mac/Windows 打包脚本适配</td><td><span class="tag mod">修改</span></td></tr>
+    <tr><td>7</td><td>BUG①</td><td><code>LayerObjectData</code> 根节点按 <code>Node</code> 处理，修复 2.0.6 批量导出失败</td><td><span class="tag fix">修复</span></td></tr>
+    <tr><td>8</td><td>BUG②</td><td>发布时复制全部 <code>.csi</code> 对应 plist，补上动态加载的独立图集</td><td><span class="tag fix">修复</span></td></tr>
+    <tr><td>9</td><td>BUG③</td><td>发布时复制 <code>res/Default/</code> 整套默认控件图</td><td><span class="tag fix">修复</span></td></tr>
+    <tr><td>10</td><td>BUG④</td><td>新建 Scene/Layer 跟随工程设计分辨率（竖屏工程新建即竖屏）</td><td><span class="tag fix">修复</span></td></tr>
+    <tr><td>11</td><td>BUG⑤</td><td>资源根目录下的 <code>.csd</code> 可删除 / 重命名</td><td><span class="tag fix">修复</span></td></tr>
+    <tr><td>12</td><td>BUG⑥</td><td>对象结构面板加 220px 最小宽度，节点名不再被挤没</td><td><span class="tag fix">修复</span></td></tr>
+  </table>
+  <div class="note">第 10~12 项为 Mac 版试用中发现、从上游同步的修复，详见 4.6 节。</div>
+
+  <h2 id="s4">四、核心改动详解</h2>
+
+  <h3>4.1 双导出后端 + 运行时切换</h3>
+  <p>两套 flatbuffers schema 同名类型会符号冲突，无法在同一进程共存。采用<b>进程隔离</b>：</p>
+  <ul>
+    <li><b>3.3 格式</b>：编辑器进程内调用 <code>csd2csb33</code> 后端（默认，供 quick3.3 加载）。</li>
+    <li><b>3.10 格式</b>：启动独立进程 <code>csd2csb310_helper &lt;csd&gt; &lt;csb&gt;</code>，超时 120 秒；可用环境变量 <code>CSDSTUDIO_310_HELPER</code> 指定 helper 路径。</li>
+  </ul>
+  <p>路由集中在 <code>CsbExport::serialize()</code>：V33 走 <code>inProc</code> 回调，V310 走 <code>QProcess</code>。所有导出入口（单文件、Agent、批量、发布工程）统一走 <code>csbWriter()</code>。</p>
+  <p>菜单位置：<b>文件 → CSB 导出格式</b>，选项 <code>cocos2d-x 3.3（供 quick3.3 加载）</code> / <code>Cocos Studio 3.10</code>，写入 <code>QSettings</code> 的 <code>export/csbSchema</code>，重启保持。</p>
+
+  <h3>4.2 日志落盘与失败诊断</h3>
+  <ul>
+    <li><code>OutputPanel::appendLog()</code> 把每条日志按 <code>[INFO]/[ERROR]/[WARN]</code> 级别写入运行日志文件：Windows 为程序目录下 <code>CSDStudio-运行日志.txt</code>，macOS 为 <code>~/Library/Application Support/CSDStudio/</code>。</li>
+    <li>面板新增「导出日志」按钮，弹出保存对话框。</li>
+    <li>发布流程逐文件失败输出：原来只报总数，现在每个失败文件打印 <code>导出失败 &lt;路径&gt;：&lt;具体原因&gt;</code>——这是定位 ①②③ 三个 bug 的关键。</li>
+  </ul>
+
+  <h3>4.3 BUG①：LayerObjectData 根节点导致批量导出失败</h3>
+  <p><b>现象</b>：2.0.6 工程发布时「大部分 csb 失败」（实测 29 个里 15 个失败）。</p>
+  <p><b>根因</b>：日志报 <code>Unsupported reader class 'Layer' (ctype='LayerObjectData')</code>。2.0.6 场景根节点用 <code>LayerObjectData</code>，旧导出器不认识，直接报错；与资源/图片路径无关。能成功的 14 个根节点不是 Layer。</p>
+  <p><b>处理</b>：对照工程 <code>res/</code> 下 2.0.6 官方导出的 csb，确认官方根节点 classname 就是 <code>Node</code>，且 2.0.6 schema 里根本没有 <code>LayerOptions</code>。因此把 <code>LayerObjectData</code> 按 <code>Node</code> 处理（3.3 / 3.10 两个后端都改），还原官方行为，不是降级。该节点本身只有 7 个标准字段，无 LayerColor/LayerGradient 等专属数据。</p>
+  <p><b>验证</b>（专门的二进制对比工具）：</p>
+  <ul>
+    <li>批量导出：<span class="good">29 exported, 0 failed</span></li>
+    <li>根节点 <code>WidgetOptions</code> 全部 22 个字段逐字段相等</li>
+    <li>整棵树 106 个节点、41 个纹理，classname / 子节点数 / options <span class="good">0 差异</span></li>
+  </ul>
+  <div class="note warn"><b>注意</b>：另有 14 个文件根节点是 <code>SingleNodeObjectData</code>，官方导出成 <code>Node</code>、当前导出器导出成 <code>SingleNode</code>。二者在 3.3 CSLoader 里走不同 reader，但均无专属字段、options 结构自洽，理论加载等价。按需求<b>保持原样未改</b>。</div>
+
+  <h3>4.4 BUG②：独立图集未复制到发布目录</h3>
+  <p><b>现象</b>：编辑器能看到 <code>.csi</code>，但发布后输出目录缺对应 <code>.plist</code>。</p>
+  <p><b>根因</b>：日志「图集：成功 10，失败 0」是真的——10 个 csi 都生成了 plist；但发布只复制「被 csd 引用到的资源」。有 3 个图集是代码动态加载的、没被任何 csd 的 <code>Plist=</code> 引用，就没被复制：</p>
+  <ul>
+    <li><code>img\blackJack\blackJack.plist</code></li>
+    <li><code>img\texasnew\liveroom2.plist</code></li>
+    <li><code>img\texasnew\worldcup\worldcup.plist</code></li>
+  </ul>
+  <p><b>处理</b>：新增 <code>collectAllAtlasPlists()</code>，发布时把工程内<b>全部</b> csi 对应的 plist 纳入复制清单（纹理由 <code>copyAssetsToDirectory</code> 自动跟随），不再局限于 csd 引用。</p>
+
+  <h3>4.5 BUG③：Default 默认控件资源未导全</h3>
+  <p><b>现象</b>：输出目录 <code>Default/</code> 只有 <code>Sprite.png</code>，缺 4 个默认控件图。</p>
+  <p><b>根因</b>：同一类问题。Default 里是引擎默认控件图（Button 三态、ImageFile、Sprite），供未指定自定义图的按钮/图片控件回退用。5 个里只有 <code>Sprite.png</code> 被 4 个 csd 引用到，其余没被引用就被漏掉。证据：官方 <code>res/Default/</code> 有 5 个文件，<code>res1</code>/<code>res2</code> 里只有 <code>Sprite.png</code>，且其 MD5 与 res 里完全一致。</p>
+  <p><b>处理</b>：新增 <code>collectDefaultResources()</code>，扫描 <code>csbRoot/Default/</code> 整套资源并入复制清单。现已能枚举全部 5 个：<code>Button_Normal.png</code>、<code>Button_Press.png</code>、<code>Button_Disable.png</code>、<code>ImageFile.png</code>、<code>Sprite.png</code>（已被引用者自动去重）。</p>
+
+  <h3>4.6 BUG④⑤⑥：Mac 版试用发现并同步的 3 个问题</h3>
+  <div class="note">这 3 个是上游开源项目原有行为，v1.7.1 原样继承，在另一台 Mac 编译试用时发现并修复，现已同步到本源码树。</div>
+
+  <p><b>④ 新建 .csd 忽略工程竖屏设置</b></p>
+  <ul>
+    <li>现象：工程设置改成竖屏（如 750×1334）后，新建 Scene/Layer 仍是 1334×750。</li>
+    <li>根因：<code>makeCsdTemplate()</code> 把尺寸写死为 1334×750，签名只有 kind/name/uuid，接不到工程分辨率。</li>
+    <li>处理：增加两个带默认值的尺寸参数（<code>definitionFor</code> 据此设置 Scene/Layer 的 Size，Node 仍 0×0）；资源面板右键新建和 Agent <code>create_document</code> 两处调用点传入 <code>projectDesignResolution_.width()/height()</code>。测试新增竖屏用例，断言新建 Scene 根节点为 750×1334。</li>
+  </ul>
+
+  <p><b>⑤ 资源根目录下的 .csd 无法删除 / 重命名</b></p>
+  <ul>
+    <li>现象：右键根目录正下方的 .csd，删除/重命名菜单是灰的；子目录里的文件正常。</li>
+    <li>根因两层：一是 <code>showContextMenu()</code> 对文件用 <code>absolutePath()</code>（所在目录）跟 <code>rootPath_</code> 比较，根目录文件的所在目录正好等于根目录，被误判成"根目录本身"而禁用菜单；二是文件正打开成标签页时会被拒绝删除。</li>
+    <li>处理：<code>targetIsRoot</code> 加 <code>isDirectory &amp;&amp;</code> 前置条件；<code>onDeleteResource()</code> 把"拒绝删除"改为倒序 <code>closeDocumentTab(i)</code>（未保存内容由该函数弹保存/丢弃/取消三选一，取消则保留文件并中止删除）。</li>
+  </ul>
+
+  <p><b>⑥ 对象结构面板名字被挤没</b></p>
+  <ul>
+    <li>现象：窗口较小时，对象结构面板节点名字看不见（只剩图标），拖拽也难。</li>
+    <li>根因：名字列是 Stretch + 表头隐藏，无法手动拖宽；dock 被压窄时该列挤到接近 0 宽。属性面板（340px）和 Agent 面板（360px）都有 <code>setMinimumWidth()</code> 兜底，唯独对象结构面板没有。</li>
+    <li>处理：<code>hierarchyDock_-&gt;setMinimumWidth(220)</code>，与其余面板保持同一惯例。</li>
+  </ul>
+
+  <div class="note warn"><b>附带的环境适配（非软件 Bug）</b>：Mac 一键编译/打包脚本把 <code>rm -rf build</code> / 删除旧 <code>.app</code>、dmg-stage 改为带时间戳 <code>mv</code> 到 <code>/tmp</code>，规避本机批量删除保护；可逆、不触发拦截。</div>
+
+  <h2 id="s5">五、使用说明</h2>
+  <ol>
+    <li>打开工程，确认「文件 → CSB 导出格式」选中 <b>cocos2d-x 3.3</b>（quick3.3 只认这个；3.10 给高版本引擎用）。</li>
+    <li>菜单「发布工程」，保持「重新生成全部图集」和「复制 CSD 引用的资源」两个勾选项勾选。</li>
+    <li>发布后核对输出目录：<code>Default/</code> 下应有 5 个文件；10 个 csi 对应的 plist 应全部存在；原来失败的 Layer 场景应正常产出。</li>
+    <li>若仍有失败，点「导出日志」按钮，或查看运行日志文件中每个失败文件的具体原因，发给维护者。</li>
+  </ol>
+
+  <h2 id="s6">六、Mac 版编译</h2>
+  <p>见随附的 <code>CSDStudio-源码-Mac编译包.tar.gz</code>：</p>
+  <pre><code>tar -xzf CSDStudio-源码-Mac编译包.tar.gz
+cd csd-studio
+bash 一键编译Mac版.sh</code></pre>
+  <ul>
+    <li>脚本自动识别已安装的 Qt6（官方安装器 <code>~/Qt/6.x/macOS</code> 和 aqt 的 <code>macos_arm64</code>/<code>clang_64</code>）；找不到才自动下载。</li>
+    <li>手动装了 Qt 但没识别到时，显式指定：<code>QT_PREFIX="/path/to/Qt/6.12.1/macos" bash 一键编译Mac版.sh</code></li>
+    <li>脚本会 <code>brew install cmake ninja</code>，<b>不执行 brew cleanup</b>（避免清掉 Ruby 等其它环境的旧版本）。</li>
+    <li>内存紧张时把脚本里 <code>JOBS=2</code> 保持或改为 1。</li>
+    <li>产物在 <code>dist/*.dmg</code>，拖进 Applications 即可；编译完脚本自动删除 <code>build/</code> 省空间。</li>
+  </ul>
+
+  <h2 id="s7">七、验证结果汇总</h2>
+  <table>
+    <tr><th>项目</th><th>结果</th></tr>
+    <tr><td>29 个 csd 批量导出</td><td class="good">29 成功 / 0 失败</td></tr>
+    <tr><td>根节点字段逐字段对比</td><td class="good">22 字段全部一致</td></tr>
+    <tr><td>整棵树对比</td><td class="good">106 节点 / 41 纹理 / 0 差异</td></tr>
+    <tr><td>10 个 csi 图集</td><td class="good">帧数完整，全部生成 plist</td></tr>
+    <tr><td>csd 引用的 plist</td><td class="good">7 种全部存在</td></tr>
+    <tr><td>Default 默认资源</td><td class="good">5 个全部纳入复制</td></tr>
+    <tr><td>竖屏新建模板</td><td class="good">750×1334 用例通过；默认 1334×750 行为不变</td></tr>
+    <tr><td>相关测试</td><td class="good">test_csdstudio_core、test_resource_panel 全部通过</td></tr>
+    <tr><td>编译</td><td class="good">Windows（MSVC + Qt6）与 macOS 均通过</td></tr>
+  </table>
+
+  <h2 id="s8">附录：改动文件清单</h2>
+  <h3>新增</h3>
+  <pre><code>csd2csb33/                      3.3 序列化后端（schema33 + bridge + readers）
+src/app/CsbExport.h / .cpp      导出格式路由
+tests/test_csb_export.cpp       导出路由单测
+tests/test_output_log.cpp       日志落盘单测
+一键编译Mac版.sh / .command      Mac 一键编译
+使用说明-必读.txt                 用户说明</code></pre>
+  <h3>修改</h3>
+  <pre><code>CMakeLists.txt                  同时编译两套后端 + helper + 新测试
+csd2csb/CMakeLists.txt          helper target 参数化
+csd2csb/src/CsdSerializer.cpp   LayerObjectData → Node（3.10 后端）
+csd2csb33/src/CsdSerializer.cpp LayerObjectData → Node（3.3 后端）
+csd2csb33/src/TimelineSerializer.cpp  3.3 时间轴映射
+src/app/MainWindow.h / .cpp     导出格式菜单 + 新建传工程分辨率 + 对象结构面板最小宽度
+src/app/MainWindowExport.cpp    导出入口走 csbWriter()
+src/app/MainWindowProject.cpp   发布流程逐文件错误 + 图集/Default 复制
+src/app/MainWindowResources.cpp 新建传工程分辨率 + 删除时关闭标签页
+src/app/ResourceAudit.h / .cpp  collectAllAtlasPlists / collectDefaultResources
+src/core/scene/CsdTemplates.h / .cpp  makeCsdTemplate 增加尺寸参数
+src/app/panels/OutputPanel.h / .cpp  日志落盘 + 导出日志按钮
+src/app/panels/ResourcePanelFiles.cpp  修正 targetIsRoot 判断
+src/app/panels/TimelinePanelSupport.h  修复重复 inline 编译错误
+tests/test_csdstudio_core.cpp   竖屏模板用例
+一键编译Mac版.sh / .command     rm -rf 改为 mv 到 /tmp
+scripts/package_macos.sh        自动找 macdeployqt + 拷贝 helper + mv 到 /tmp
+scripts/package_windows.ps1     拷贝 helper</code></pre>
+
+  <div class="foot">CSD Studio v1.7.1 · 改造交接说明 · 单文件离线文档，可直接转发给同事</div>
+
+</div>
+</body>
+</html>

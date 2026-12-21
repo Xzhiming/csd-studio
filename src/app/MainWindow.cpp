@@ -40,6 +40,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QActionGroup>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -71,6 +72,7 @@ MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QW
       csdSerializer_(false),
       csdLinter_(csdSerializer_),
       workspace_(new WorkspaceController(this)) {
+    csdstudio::app::CsbExport::restoreFromSettings();
     setWindowTitle(QStringLiteral("CSD Studio — Cocos Studio v3.10 Native Workbench"));
     resize(1520, 920);
 
@@ -211,6 +213,10 @@ void MainWindow::setupDockPanels() {
     hierarchyDock_->setObjectName(QStringLiteral("Dock_Hierarchy"));
     hierarchyPanel_ = new HierarchyPanel(hierarchyDock_);
     hierarchyDock_->setWidget(hierarchyPanel_);
+    // The tree's name column is Stretch with a hidden header, so it cannot be
+    // widened by hand. Without a floor, squeezing the dock collapses that column
+    // to ~0 and node names become invisible (and drops become hard to hit).
+    hierarchyDock_->setMinimumWidth(220);
 
     widgetBoxDock_ = new QDockWidget(QStringLiteral("控件"), this);
     widgetBoxDock_->setObjectName(QStringLiteral("Dock_Widgets"));
@@ -561,6 +567,24 @@ void MainWindow::setupMenusAndToolbar() {
                                      this, &MainWindow::onExportCurrentCsb);
     actExportAll_ = fileMenu->addAction(QStringLiteral("导出全部 CSB…"), QKeySequence(QStringLiteral("Ctrl+Shift+E")),
                                         this, &MainWindow::onExportAllCsb);
+    // CSB export schema switch: 3.3 (quick-cocos2d-x 3.3) vs 3.10 (Cocos Studio).
+    QMenu* csbSchemaMenu = fileMenu->addMenu(QStringLiteral("CSB 导出格式"));
+    QActionGroup* csbSchemaGroup = new QActionGroup(this);
+    csbSchemaGroup->setExclusive(true);
+    const bool use310 = csdstudio::app::CsbExport::schema() == csdstudio::app::CsbSchema::V310;
+    actCsbSchema33_ = csbSchemaMenu->addAction(
+        QStringLiteral("cocos2d-x 3.3（供 quick3.3 加载）"));
+    actCsbSchema33_->setCheckable(true);
+    actCsbSchema33_->setChecked(!use310);
+    csbSchemaGroup->addAction(actCsbSchema33_);
+    actCsbSchema310_ = csbSchemaMenu->addAction(
+        QStringLiteral("Cocos Studio 3.10"));
+    actCsbSchema310_->setCheckable(true);
+    actCsbSchema310_->setChecked(use310);
+    csbSchemaGroup->addAction(actCsbSchema310_);
+    connect(actCsbSchema33_, &QAction::triggered, this, [this]() { onCsbSchemaChanged(false); });
+    connect(actCsbSchema310_, &QAction::triggered, this, [this]() { onCsbSchemaChanged(true); });
+
     exportCsbDir_ = QSettings().value(QStringLiteral("export/csbDir")).toString();
     actExportDir_ = fileMenu->addAction(QStringLiteral("设置导出目录…"), this, &MainWindow::onChooseExportCsbDir);
     fileMenu->addAction(QStringLiteral("恢复默认导出目录（工程 res）"), this, &MainWindow::onResetExportCsbDir);
@@ -1353,7 +1377,9 @@ bool MainWindow::createAgentDocument(const QString& filePath, const QString& kin
 
     const QByteArray xml = QByteArray::fromStdString(core::makeCsdTemplate(
         newKind, QFileInfo(target).completeBaseName().toStdString(),
-        QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString()));
+        QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(),
+        static_cast<double>(projectDesignResolution_.width()),
+        static_cast<double>(projectDesignResolution_.height())));
     QSaveFile file(target);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
         file.write(xml) != xml.size() || !file.commit()) {

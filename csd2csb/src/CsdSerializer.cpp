@@ -63,7 +63,11 @@ std::string CsdSerializer::mapGuiClassName(const std::string& name) {
 }
 
 bool CsdSerializer::isSupportedClassType(std::string classType, bool isRoot) const {
-    if (isRoot && (classType == "GameNodeObjectData" || classType == "GameLayerObjectData")) {
+    // Studio 2.x LayerObjectData is emitted as "Node" in csb.
+    if (classType == "LayerObjectData" || classType == "GameLayerObjectData") {
+        classType = "NodeObjectData";
+    }
+    if (isRoot && classType == "GameNodeObjectData") {
         classType = "NodeObjectData";
     }
     std::string classname = classType.substr(0, classType.find("ObjectData"));
@@ -167,7 +171,11 @@ std::string CsdSerializer::serializeFile(const std::string& xmlFileName,
 Offset<NodeTree> CsdSerializer::createNodeTree(const tinyxml2::XMLElement* objectData,
                                                const std::string& classType,
                                                SerializeContext& ctx) const {
-    std::string classname = classType.substr(0, classType.find("ObjectData"));
+    std::string resolvedType = classType;
+    if (resolvedType == "LayerObjectData" || resolvedType == "GameLayerObjectData") {
+        resolvedType = "NodeObjectData";
+    }
+    std::string classname = resolvedType.substr(0, resolvedType.find("ObjectData"));
     std::string guiClass = mapGuiClassName(classname);
 
     Offset<Options> options;

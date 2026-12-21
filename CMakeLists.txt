@@ -39,7 +39,31 @@ if(APPLE AND NOT CMAKE_PREFIX_PATH)
     endif()
 endif()
 
-# 1. Stage 1 native CSD -> CSB serializer & linter (csd2csb_lib + csd2csb CLI)
+# 1. Stage 1 native CSD -> CSB serializer & linter.
+# The editor links the cocos2d-x 3.3 backend IN-PROCESS (default export format,
+# usable by quick-cocos2d-x 3.3). It ALSO builds the 3.10 backend as a separate
+# helper executable so the user can switch export format at runtime.
+#
+# The two flatbuffers schemas declare identically-named C++ types in namespace
+# flatbuffers (CSParseBinary, WidgetOptions, ...) with the SAME include guard,
+# so they cannot be linked into one binary. Keeping the 3.10 serializer in a
+# helper process gives a zero-conflict runtime switch: GUI calls the in-process
+# 3.3 serializer, or launches the helper for 3.10. Lint/JSON paths are schema
+# independent and always use the in-process 3.3 code.
+#
+# Legacy cache var CSD_CSB_BACKEND is kept for compatibility with old scripts
+# but no longer changes what the GUI links (3.3 is always in-process).
+set(CSD_CSB_BACKEND "33" CACHE STRING "Legacy backend hint (GUI always uses 3.3 in-process)")
+set_property(CACHE CSD_CSB_BACKEND PROPERTY STRINGS "33" "3.10")
+
+# In-process 3.3 backend: supplies csd2csb_lib (ALIAS) + csd2csb/*.h bridge headers.
+add_subdirectory(csd2csb33)
+
+# Out-of-process 3.10 helper: distinct target/output names so both backends can
+# coexist in this build tree. The GUI locates it next to the app executable.
+set(CSD2CSB_LIB_TARGET csd2csb310_lib)
+set(CSD2CSB_EXE_TARGET csd2csb310_helper)
+set(CSD2CSB_OUTPUT_NAME csd2csb310_helper)
 add_subdirectory(csd2csb)
 
 # 2. Pure C++17 Core Library (byte-exact XML patcher + pure SceneNode model + UndoStack)
@@ -81,6 +105,8 @@ add_executable(CSDStudio
     src/app/document/DocumentViewState.cpp
     src/app/CsdFileType.h
     src/app/CsdFileType.cpp
+    src/app/CsbExport.h
+    src/app/CsbExport.cpp
     src/app/DragDrop.h
     src/app/PathUtils.h
     src/app/PlatformText.h
@@ -484,6 +510,17 @@ add_test(NAME test_resource_panel COMMAND test_resource_panel)
 set_tests_properties(test_resource_panel PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )
+
+add_executable(test_output_log
+    tests/test_output_log.cpp
+    src/app/panels/OutputPanel.cpp
+)
+target_include_directories(test_output_log PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_output_log PRIVATE
+    csd2csb_lib Qt6::Core Qt6::Gui Qt6::Widgets
+)
+add_test(NAME test_output_log COMMAND test_output_log)
+set_tests_properties(test_output_log PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_timeline_track_view
     tests/test_timeline_track_view.cpp
@@ -912,6 +949,15 @@ target_include_directories(test_output_panel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(test_output_panel PRIVATE csd2csb_lib Qt6::Widgets)
 add_test(NAME test_output_panel COMMAND test_output_panel)
 set_tests_properties(test_output_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Manual regression harness for the CSB export router (3.3 in-process vs 3.10 helper).
+# Not registered with ctest because it needs a helper path + sample csd as args.
+add_executable(test_csb_export
+    tests/test_csb_export.cpp
+    src/app/CsbExport.cpp
+)
+target_include_directories(test_csb_export PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_csb_export PRIVATE Qt6::Core)
 
 # Suites that use <cassert> must keep asserts alive in all build types. Release would
 # otherwise compile them out (NDEBUG) and ctest would pass without running any check.

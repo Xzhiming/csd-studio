@@ -608,6 +608,53 @@ QStringList collectDocumentAtlasPlists(const core::WorkspacePaths& paths,
     return collectAtlasPlistsForDocuments({documentFile});
 }
 
+QStringList collectAllAtlasPlists(const core::WorkspacePaths& paths) {
+    QStringList result;
+    if (paths.csdRoot().empty()) return result;
+    const QString root = pathToQString(paths.csdRoot());
+    QDirIterator it(root, {QStringLiteral("*.csi")}, QDir::Files,
+                    QDirIterator::Subdirectories);
+    QSet<QString> seen;
+    while (it.hasNext()) {
+        const QString rel = QDir(root).relativeFilePath(it.next());
+        QString plist = QDir::cleanPath(rel);
+        plist.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        // Keep the directory layout relative to csdRoot; exportAtlas writes the
+        // plist into csbRoot at the same relative path (see atlasOutputBasePath).
+        if (plist.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
+            plist.chop(4);
+        }
+        plist += QStringLiteral(".plist");
+        if (plist.isEmpty() || seen.contains(plist)) continue;
+        seen.insert(plist);
+        result.push_back(plist);
+    }
+    result.sort(Qt::CaseInsensitive);
+    return result;
+}
+
+QStringList collectDefaultResources(const core::WorkspacePaths& paths) {
+    QStringList result;
+    if (paths.csbRoot().empty()) return result;
+    const QString root = pathToQString(paths.csbRoot());
+    const QString defaultDir = QDir(root).filePath(QStringLiteral("Default"));
+    if (!QDir(defaultDir).exists()) return result;
+    QDirIterator it(defaultDir, QDir::Files, QDirIterator::Subdirectories);
+    QSet<QString> seen;
+    while (it.hasNext()) {
+        // Assets are resolved relative to csbRoot, so keep the "Default/..."
+        // prefix exactly as resolveAsset/copyAssetsToDirectory expect it.
+        const QString rel = QDir(root).relativeFilePath(it.next());
+        QString asset = QDir::cleanPath(rel);
+        asset.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        if (asset.isEmpty() || seen.contains(asset)) continue;
+        seen.insert(asset);
+        result.push_back(asset);
+    }
+    result.sort(Qt::CaseInsensitive);
+    return result;
+}
+
 
 AssetCopyResult copyAssetsToDirectory(const core::WorkspacePaths& paths,
                                       const QStringList& assets,
