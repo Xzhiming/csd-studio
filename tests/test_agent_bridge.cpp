@@ -7461,8 +7461,11 @@ int main(int argc, char** argv) {
         };
         const Budget budgets[] = {
             {Profile::Read, "Read", 26, 20000},
-            {Profile::Edit, "Edit", 58, 60000},
-            {Profile::Full, "Full", 58, 61000},
+            // patch_nodes / create_node carry the full field schema (batch create,
+            // $ref, dryRun) to cut write round-trips, so the surface sits a little
+            // above the earlier 60000 / 61000 caps: a deliberate trade, not drift.
+            {Profile::Edit, "Edit", 58, 61000},
+            {Profile::Full, "Full", 58, 62000},
         };
         for (const Budget& budget : budgets) {
             const QJsonArray tools = bridge.tools().toolsJson(budget.profile);
