@@ -14,7 +14,8 @@ struct AtlasBatchEntry {
     QString csiPath;
     QString plistPath;
     QString error;
-    int side = 0;
+    int width = 0;
+    int height = 0;
     int spriteCount = 0;
     bool ok = false;
 };

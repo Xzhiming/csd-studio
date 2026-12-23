@@ -31,8 +31,8 @@ QString xmlEscape(const QString& value) {
     return escaped;
 }
 
-int sideForProperties(const CsiProperties& properties) {
-    return std::max(properties.maxWidth, properties.maxHeight);
+bool isPowerOfTwoSide(int value) {
+    return value >= 128 && value <= 4096 && (value & (value - 1)) == 0;
 }
 
 bool usesJpeg(const CsiProperties& properties) {
@@ -85,9 +85,12 @@ AtlasExportResult exportAtlas(const SpriteSheetDocument& document,
     }
 
     const CsiProperties& properties = document.properties();
-    const int side = sideForProperties(properties);
-    if (side < 128 || side > 4096) {
-        result.error = QStringLiteral("图集尺寸必须是 128..4096 的正方形边长。");
+    const int width = properties.maxWidth;
+    const int height = properties.maxHeight;
+    if (!isPowerOfTwoSide(width) || !isPowerOfTwoSide(height)) {
+        result.error = QStringLiteral("图集宽高必须各自为 128..4096 的 2 的幂次（当前 %1 × %2）。")
+                           .arg(width)
+                           .arg(height);
         return result;
     }
 
@@ -121,8 +124,8 @@ AtlasExportResult exportAtlas(const SpriteSheetDocument& document,
     }
 
     AtlasPackOptions options;
-    options.maxWidth = side;
-    options.maxHeight = side;
+    options.maxWidth = width;
+    options.maxHeight = height;
     options.padding = properties.picturePadding;
     options.allowRotation = properties.allowRotation;
     const AtlasPackResult pack = packAtlas(items, options);
@@ -130,12 +133,12 @@ AtlasExportResult exportAtlas(const SpriteSheetDocument& document,
         result.error =
             QStringLiteral("有 %1 个子图放不进 %2 × %3，请增大图集尺寸或调小纹理间隔。")
                 .arg(pack.overflow.size())
-                .arg(side)
-                .arg(side);
+                .arg(width)
+                .arg(height);
         return result;
     }
 
-    QImage atlas(side, side, QImage::Format_ARGB32_Premultiplied);
+    QImage atlas(width, height, QImage::Format_ARGB32_Premultiplied);
     atlas.fill(Qt::transparent);
     QPainter painter(&atlas);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
@@ -246,14 +249,14 @@ AtlasExportResult exportAtlas(const SpriteSheetDocument& document,
     plist += QStringLiteral("      <key>realTextureFileName</key>\n");
     plist += QStringLiteral("      <string>%1</string>\n").arg(xmlEscape(textureFileName));
     plist += QStringLiteral("      <key>size</key>\n");
-    plist += QStringLiteral("      <string>{%1,%2}</string>\n").arg(side).arg(side);
+    plist += QStringLiteral("      <string>{%1,%2}</string>\n").arg(width).arg(height);
     plist += QStringLiteral("    </dict>\n");
     plist += QStringLiteral("    <key>texture</key>\n");
     plist += QStringLiteral("    <dict>\n");
     plist += QStringLiteral("      <key>width</key>\n");
-    plist += QStringLiteral("      <integer>%1</integer>\n").arg(side);
+    plist += QStringLiteral("      <integer>%1</integer>\n").arg(width);
     plist += QStringLiteral("      <key>height</key>\n");
-    plist += QStringLiteral("      <integer>%1</integer>\n").arg(side);
+    plist += QStringLiteral("      <integer>%1</integer>\n").arg(height);
     plist += QStringLiteral("    </dict>\n");
     plist += QStringLiteral("  </dict>\n");
     plist += QStringLiteral("</plist>\n");
@@ -272,7 +275,8 @@ AtlasExportResult exportAtlas(const SpriteSheetDocument& document,
     result.ok = true;
     result.texturePath = texturePath;
     result.plistPath = plistPath;
-    result.side = side;
+    result.width = width;
+    result.height = height;
     result.spriteCount = pack.placements.size();
     return result;
 }

@@ -131,7 +131,8 @@ AtlasBatchResult generateAllAtlases(const core::WorkspacePaths& paths,
         entry.ok = exported.ok;
         entry.error = exported.error;
         entry.plistPath = exported.plistPath;
-        entry.side = exported.side;
+        entry.width = exported.width;
+        entry.height = exported.height;
         entry.spriteCount = exported.spriteCount;
         result.entries.push_back(entry);
         if (entry.ok) {

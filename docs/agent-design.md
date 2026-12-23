@@ -520,7 +520,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `set_node_text` | 文本内容/字号/对齐/描边/阴影 | `nodeId`, `text?`, `fontSize?`, `align?`, `outline?`, `shadow?` |
 | `set_layout` | 边距/百分比/贴边/拉伸 | `nodeId`, `margins?`, `percent?`, `edge?`, `stretch?` |
 | `set_scale9` | 九宫格边界；需小于图片尺寸 | `nodeId`, `left`, `right`, `top`, `bottom` |
-| `pack_atlas` | 新建/更新 `.csi` 图集工程并生成 res png/plist（合图） | `csiPath`, `images?`, `side?`, `exportType?`, `padding?`, `allowRotation?`, `allowTrim?`, `overwrite?` |
+| `pack_atlas` | 新建/更新 `.csi` 图集工程并生成 res png/plist（合图） | `csiPath`, `images?`, `width?`, `height?`, `side?`, `exportType?`, `padding?`, `allowRotation?`, `allowTrim?`, `overwrite?` |
 | `set_timeline_keyframes` | 属性轨道关键帧；要求节点有唯一 ActionTag | `nodeId`, `property`, `keys[]` |
 | `set_animation_clip` | 新建/重命名/删除片段、时长、速度 | `docId`, `action`, ... |
 | `set_animation_events` | FrameEvent 轨道 | `nodeId`, `events[]` |

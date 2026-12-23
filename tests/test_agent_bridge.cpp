@@ -3308,7 +3308,8 @@ int main(int argc, char** argv) {
         assert(createdData.value(QStringLiteral("created")).toBool());
         assert(createdData.value(QStringLiteral("wroteCsi")).toBool());
         assert(createdData.value(QStringLiteral("spriteCount")).toInt() == 2);
-        assert(createdData.value(QStringLiteral("side")).toInt() == 256);
+        assert(createdData.value(QStringLiteral("width")).toInt() == 256);
+        assert(createdData.value(QStringLiteral("height")).toInt() == 256);
         assert(createdData.value(QStringLiteral("csiPath")).toString() ==
                QStringLiteral("ui/atlas/common.csi"));
         assert(createdData.value(QStringLiteral("plistPath")).toString() ==
@@ -3336,9 +3337,25 @@ int main(int argc, char** argv) {
         assert(repacked.value(QStringLiteral("ok")).toBool());
         const QJsonObject repackedData = repacked.value(QStringLiteral("data")).toObject();
         assert(!repackedData.value(QStringLiteral("created")).toBool());
-        assert(repackedData.value(QStringLiteral("side")).toInt() == 512);
+        assert(repackedData.value(QStringLiteral("width")).toInt() == 512);
+        assert(repackedData.value(QStringLiteral("height")).toInt() == 512);
         assert(repackedData.value(QStringLiteral("spriteCount")).toInt() == 2);
         assert(repackedData.value(QStringLiteral("images")).toArray().size() == 2);
+
+        // width/height are independent: a rectangular atlas packs and reports
+        // its real dimensions.
+        QJsonObject rectPack;
+        rectPack.insert(QStringLiteral("csiPath"),
+                        QStringLiteral("ui/atlas/common.csi"));
+        rectPack.insert(QStringLiteral("width"), 512);
+        rectPack.insert(QStringLiteral("height"), 256);
+        const QJsonObject rectPacked = callAtlas(QStringLiteral("pack_atlas"), rectPack);
+        assert(rectPacked.value(QStringLiteral("ok")).toBool());
+        const QJsonObject rectData = rectPacked.value(QStringLiteral("data")).toObject();
+        assert(rectData.value(QStringLiteral("width")).toInt() == 512);
+        assert(rectData.value(QStringLiteral("height")).toInt() == 256);
+        assert(QImage(csbRoot + QStringLiteral("/ui/atlas/common.png")).size() ==
+               QSize(512, 256));
 
         // overwrite=false refuses to replace the generated plist/texture.
         QJsonObject noOverwrite;
@@ -3745,9 +3762,9 @@ int main(int argc, char** argv) {
         assert(errorCodes == (QStringList{QStringLiteral("STALE_NODE"),
                                           QStringLiteral("INVALID_ARGS"),
                                           QStringLiteral("STALE_REVISION")}));
-        // Node-level changes: the transform write, two successful pack_atlas
+        // Node-level changes: the transform write, three successful pack_atlas
         // file changes, and the two successful create_document calls.
-        assert(review.nodeChanges.size() == 5);
+        assert(review.nodeChanges.size() == 6);
         QJsonObject change;
         for (const QJsonValue& value : review.nodeChanges) {
             const QJsonObject entry = value.toObject();

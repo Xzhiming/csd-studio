@@ -5,6 +5,7 @@
 #include "core/workspace/WorkspacePaths.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QDropEvent>
 #include <QFile>
@@ -120,6 +121,23 @@ int main(int argc, char** argv) {
     CHECK(table->rowCount() == 2);
     CHECK(table->item(0, 1) != nullptr &&
           table->item(0, 1)->text() == QStringLiteral("20 × 10"));
+
+    // Width and height are independent power-of-two choices in the editor.
+    auto* widthCombo = dialog.findChild<QComboBox*>(QStringLiteral("atlas-max-width"));
+    auto* heightCombo = dialog.findChild<QComboBox*>(QStringLiteral("atlas-max-height"));
+    CHECK(widthCombo != nullptr);
+    CHECK(heightCombo != nullptr);
+    CHECK(widthCombo->currentData().toInt() == 128);
+    CHECK(heightCombo->currentData().toInt() == 128);
+    widthCombo->setCurrentIndex(widthCombo->findData(512));
+    heightCombo->setCurrentIndex(heightCombo->findData(256));
+    CHECK(dialog.saveIfDirty());
+    {
+        QFile saved(csiPath);
+        CHECK(saved.open(QIODevice::ReadOnly));
+        const QString savedXml = QString::fromUtf8(saved.readAll());
+        CHECK(savedXml.contains(QStringLiteral("<MaxSize Width=\"512\" Height=\"256\" />")));
+    }
 
     // Pin toggle must set/clear the always-on-top flag and persist the preference.
     auto* pin = dialog.findChild<QPushButton*>(QStringLiteral("atlas-pin"));
