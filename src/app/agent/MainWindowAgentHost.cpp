@@ -140,6 +140,12 @@ QImage MainWindowAgentHost::captureViewport(bool includeOverlay, QString* errorO
     return window_->captureViewport(includeOverlay, errorOut);
 }
 
+bool MainWindowAgentHost::renderViewport(const ViewportRenderOptions& options,
+                                         ViewportRenderOutput* out, QString* errorOut,
+                                         QString* errorCodeOut) {
+    return window_->renderAgentViewport(options, out, errorOut, errorCodeOut);
+}
+
 bool MainWindowAgentHost::alignNodes(const QString& docId,
                                      const std::vector<std::vector<int>>& paths,
                                      const QString& mode, const QString& relativeTo,

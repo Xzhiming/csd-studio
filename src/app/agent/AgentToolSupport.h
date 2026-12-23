@@ -91,7 +91,16 @@ bool readVec2FromObject(const QJsonValue& value, const QString& keyX, const QStr
                         core::Vec2f* out, ToolResult* error, const QString& name);
 bool applyAttrOps(const std::vector<std::pair<std::string, std::string>>& ops,
                   app::NodeEditService& edits, const std::vector<int>& path,
-                  const QString& label, bool* anyApplied);
+                  const QString& label, bool* anyApplied,
+                  const std::string& mergeKey = std::string());
+// Undoes `applied` partial writes on failure. No-op when mergeKey is non-empty:
+// composite tools share one merged undo step and own the rollback themselves.
+void rollbackPartialWrites(app::NodeEditService& edits, int applied,
+                           const std::string& mergeKey);
+// Records a node-change review entry, or defers it while a composite tool
+// (patch_nodes / create_node) is still applying its batch.
+void recordNodeChange(AgentBridge& bridge, const ToolContext& context,
+                      const QJsonObject& review);
 QStringList resourceSlotsFor(const QString& ctype);
 const core::ResourceSpec& currentResourceForSlot(const core::SceneNode& node,
                                                  const QString& slot);

@@ -1,7 +1,7 @@
 ---
 name: csd-preview-verification
 description: Verify layout changes against preview devices and viewport captures before claiming a UI task is done.
-revision: 1
+revision: 2
 ---
 
 # 适用场景
@@ -19,6 +19,8 @@ revision: 1
 1. 读取设计尺寸与目标设备：`get_preview_state`。
 2. 数值验证：`get_layout_bounds(docId, deviceId[, nodeIds])`，检查世界坐标 box 是否在画布内、同排元素是否重叠。
 3. 视觉验证：`capture_viewport(includeOverlay=false)` 获取干净截图，与期望布局对照。
+   跨设备关键断点用 `capture_viewport(devices=[...])` 一次拼合对比；只看某个节点或子树时用
+   `capture_viewport(nodeId=...)`（可加 `transparent=true`），不要用 shell 裁剪截图。
 4. 若不一致：回到 `get_node` / `get_hierarchy` 定位属性，修正后重新验证（最多一轮）。
 5. 交付时说明验证用的 deviceId 与关键 bounds。
 

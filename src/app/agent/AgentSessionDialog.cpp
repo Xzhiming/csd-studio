@@ -15,6 +15,7 @@
 #include <QDragMoveEvent>
 #include <QDoubleSpinBox>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -834,6 +835,8 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
                         &AgentSessionDialog::restartAgent);
     moreMenu->addAction(QStringLiteral("复制命令"), this,
                         &AgentSessionDialog::copyFallbackCommand);
+    moreMenu->addAction(QStringLiteral("生成外部 MCP 配置"), this,
+                        &AgentSessionDialog::exportExternalMcpConfig);
     compactAction_ = moreMenu->addAction(QStringLiteral("压缩上下文"), this, [this]() {
         if (!builtinMode() || !builtin_) {
             appendLog(QStringLiteral("压缩上下文仅适用于内置 Agent（当前为 CLI 会话）。"));
@@ -1261,6 +1264,7 @@ void AgentSessionDialog::prepareTurn() {
     if (!turnId_.isEmpty()) {
         finishTurnForReview();
     }
+    removeExternalMcpConfigFiles();
     token_.clear();
     configPath_.clear();
 
@@ -1287,6 +1291,12 @@ void AgentSessionDialog::prepareTurn() {
 void AgentSessionDialog::startAgent() {
     if (agentRunning()) {
         appendLog(QStringLiteral("[%1] Agent 已在运行。").arg(timestamp()));
+        return;
+    }
+    if (!externalMcpConfigPaths_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 外部 MCP 会话进行中；如需在面板内发送，"
+                                 "请先点击「停止会话」结束外部连接。")
+                      .arg(timestamp()));
         return;
     }
     // Validate and confirm before any side effect: an empty send or a declined
@@ -1483,6 +1493,11 @@ void AgentSessionDialog::startAgent() {
 }
 
 void AgentSessionDialog::restartAgent() {
+    if (!externalMcpConfigPaths_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 外部 MCP 会话进行中；请先点击「停止会话」再重新开始。")
+                      .arg(timestamp()));
+        return;
+    }
     if (replayMode_) exitReplay();
     // 新建会话 never needs a prompt: clearing the transcript and starting a fresh
     // turn is itself the point. A prompt already typed is sent right away.
@@ -1594,6 +1609,7 @@ void AgentSessionDialog::stopSession() {
     if (contextTimer_) contextTimer_->stop();
     const bool hadTurn = !turnId_.isEmpty();
     if (hadTurn) finishTurnForReview();
+    removeExternalMcpConfigFiles();
     bridge_->stop();
     turnId_.clear();
     token_.clear();
@@ -1645,7 +1661,11 @@ void AgentSessionDialog::updateUi() {
     tokenEdit_->setText(token_);
     configEdit_->setText(configPath_);
 
-    promptEdit_->setEnabled(!running);
+    // Keep the composer editable while a turn runs, so the user can draft the
+    // next instruction (or prepare a 重启 prompt) instead of being locked out.
+    // Only sending waits for the turn to end: 发送 is hidden and replaced by
+    // 取消 while running, then reappears with the draft intact.
+    promptEdit_->setEnabled(true);
     // A profile is fixed for the life of a turn (and its token), so it can only be
     // changed while no run is active; changing it rotates the turn below.
     if (profileCombo_) profileCombo_->setEnabled(!running);
@@ -1715,6 +1735,71 @@ void AgentSessionDialog::copyFallbackCommand() {
     QGuiApplication::clipboard()->setText(fallbackCommand_);
 }
 
+void AgentSessionDialog::exportExternalMcpConfig() {
+    if (!bridge_) return;
+    if (agentRunning()) {
+        appendLog(QStringLiteral("[%1] 当前有 Agent 正在运行，结束后再生成外部 MCP 配置。")
+                      .arg(timestamp()));
+        return;
+    }
+    if (!externalMcpConfigPaths_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 外部 MCP 配置已生成并在使用中；"
+                                 "如需重新生成或回到面板对话，请先停止会话。")
+                      .arg(timestamp()));
+        return;
+    }
+    if (replayMode_) exitReplay();
+    if (!bridge_->isRunning()) startSession();
+    // A consumed turn's token belongs to a finished run: external calls must get
+    // a fresh turn so their Review/undo stay separate from the previous agent.
+    if (turnId_.isEmpty() || turnConsumed_) prepareTurn();
+    if (!bridge_->isRunning() || turnId_.isEmpty()) {
+        appendLog(QStringLiteral("[%1] 无法生成外部 MCP 配置：桥接或本轮未就绪。")
+                      .arg(timestamp()));
+        return;
+    }
+    const AgentBridge::Turn* turn = bridge_->turnForToken(token_);
+    if (!turn) {
+        appendLog(QStringLiteral("[%1] 无法生成外部 MCP 配置：token 已失效。")
+                      .arg(timestamp()));
+        return;
+    }
+    const QString projectRoot = bridge_->host() ? bridge_->host()->projectRoot() : QString();
+    QStringList paths;
+    QString error;
+    QVector<ExternalMcpBackup> backups;
+    if (!bridge_->writeExternalMcpConfig(*turn, projectRoot, &paths, &error, &backups)) {
+        appendLog(QStringLiteral("[%1] 生成外部 MCP 配置失败：%2").arg(timestamp(), error));
+        return;
+    }
+    externalMcpConfigPaths_ = paths;
+    externalMcpBackups_ = backups;
+    if (configEdit_) configEdit_->setText(paths.join(QStringLiteral("、")));
+    appendLog(QStringLiteral(
+                  "[%1] 已生成外部 MCP 配置：%2\n"
+                  "在 Claude Code / Cursor 中打开该工程即可连接；文件含临时 token，"
+                  "请勿提交到版本库。生成后面板暂停发送；点击「停止会话」结束外部连接，"
+                  "原配置文件会被恢复。")
+                  .arg(timestamp(), paths.join(QStringLiteral("、"))));
+}
+
+void AgentSessionDialog::removeExternalMcpConfigFiles() {
+    if (!externalMcpBackups_.isEmpty()) {
+        QString error;
+        if (bridge_ && !bridge_->restoreExternalMcpConfig(externalMcpBackups_, &error)) {
+            appendLog(QStringLiteral("[%1] 恢复外部 MCP 配置文件失败：%2")
+                          .arg(timestamp(), error));
+        }
+        externalMcpBackups_.clear();
+    } else if (!externalMcpConfigPaths_.isEmpty()) {
+        // No snapshot (e.g. a record from an older build): never delete a file
+        // that may contain the user's own servers.
+        appendLog(QStringLiteral("[%1] 缺少外部 MCP 配置备份，保留现有文件：%2")
+                      .arg(timestamp(), externalMcpConfigPaths_.join(QStringLiteral("、"))));
+    }
+    externalMcpConfigPaths_.clear();
+}
+
 bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
     const bool promptSurface =
         watched == promptEdit_ ||
@@ -1750,8 +1835,12 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
         if (enterKey && !modifiers.testFlag(Qt::ShiftModifier) &&
             !modifiers.testFlag(Qt::ControlModifier) &&
             !modifiers.testFlag(Qt::MetaModifier)) {
-            startAgent();
-            return true;
+            // While a turn runs 发送 is unavailable; let Enter insert a newline
+            // so the draft can keep growing rather than silently doing nothing.
+            if (!agentRunning()) {
+                startAgent();
+                return true;
+            }
         }
         // Cmd/Ctrl+C with nothing selected copies the pending screenshot, so an
         // image-only message can be reused elsewhere. A real selection still

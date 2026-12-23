@@ -1,7 +1,7 @@
 ---
 name: csd-design-to-ui
 description: Build a Cocos Studio UI document from a design mock-up image: analyse the picture, map it to nodes, compose hierarchy/properties, then verify with a viewport capture.
-revision: 6
+revision: 8
 ---
 
 # 适用场景
@@ -41,19 +41,25 @@ revision: 6
 
 1. 规划层级：把附图拆成 Panel（容器）→ 子控件；三层以内优先，每个节点起可读名字。
 2. 自上而下搭建：先背景与容器，再内容，最后交互控件。每个容器先定 size 与 position，
-   再放子节点（子坐标是父空间，Y 向上）。
-3. 文本与颜色：`set_node_text` / `set_node_color` / `set_node_alpha`；字号按设计稿与
-   屏幕高度的比例换算。标注里的斜体倾角、阴影、描边、颜色、对齐都要还原：斜体写成
-   单边 `RotationSkewX`（经 `set_node_transform` 的 `rotationSkew`，项目惯例 7–10°，
-   ±45° 内，正值顶部右倾），不要只填文字、字号和颜色，也不要写 `FontStyle` / `Italic`
-   这类不存在的属性。
-4. 图片资源：`set_node_resource` 绑定 atlas 帧或散图；九宫格按钮用 `set_scale9`。
-5. 排版：同级用 `align_nodes` / `distribute_nodes`；需要贴边或百分比时用 `set_layout`。
+   再放子节点（子坐标是父空间，Y 向上）。新建时把初始属性（`resource` / `text` /
+   `color` / `alpha` / `visible` / `anchor` 等）直接放进同一次 `create_node`，
+   不要建完再逐个补。
+3. 文本与颜色：改单个节点的文本属性用 `set_node_text`，颜色用 `set_node_color`；
+   字号按设计稿与屏幕高度的比例换算。标注里的斜体倾角、阴影、描边、颜色、对齐都要
+   还原：斜体写成单边 `RotationSkewX`（经 `set_node_transform` 的 `rotationSkew`，
+   项目惯例 7–10°，±45° 内，正值顶部右倾），不要只填文字、字号和颜色，也不要写
+   `FontStyle` / `Italic` 这类不存在的属性。
+4. 图片资源：单个绑定用 `set_node_resource`（九宫格按钮用 `set_scale9`）；多个节点或
+   多类属性一起改时，用 `patch_nodes(patches=[{nodeId, ...}])` 一次完成——整批一个
+   撤销步骤，任一项失败全部回滚。
+5. 排版：同级用 `align_nodes` / `distribute_nodes`；需要贴边或百分比时用
+   `patch_nodes` 的 `layout` 或 `set_layout`。
 6. 截图对比：优先调用 `compare_viewport_to_image`（`path` 填附图路径，默认
    `mode=diff`）。工具会把附图缩放到画布像素网格，返回差异比例、差异像素数与主要
    差异区域（`regions`：x/y/width/height/ratio）。先按区域核对包围盒四边，再比字号、
    颜色、斜体/阴影/描边。区域框重叠难以判断时，用 `mode=overlay` 或 `sideBySide`
-   再看一次。附图不在工程内或工具不可用时，退回 `capture_viewport` 肉眼对照，并说明。
+   再看一次。局部细节（文字、图标、边缘）用 `capture_viewport(nodeId=...)` 单独截取，不要用
+   shell 裁剪截图。附图不在工程内或工具不可用时，退回 `capture_viewport` 肉眼对照，并说明。
 7. 修正一轮：只修差异最大的 3～5 个区域，再调用一次 `compare_viewport_to_image`；
    差异比例不再明显下降时停止，最多两轮，之后停止并汇报剩余差异。
 8. 收尾：`run_lint` 并修掉能修的问题；向用户汇报新增节点清单、使用的资源、无法还原的部分。

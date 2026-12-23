@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QFileDevice>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMetaType>
@@ -8,6 +9,15 @@
 #include <vector>
 
 namespace csdstudio::app::agent {
+
+// Snapshot of a project MCP config file taken before an external-session write,
+// so the original user file can be restored when that session ends.
+struct ExternalMcpBackup {
+    QString path;
+    QByteArray content;
+    QFileDevice::Permissions permissions = {};
+    bool existed = false;
+};
 
 // Tool effects mirror the design doc (section 5.4). They drive profile checks,
 // tool cards, Review grouping and audit categories.
@@ -110,6 +120,13 @@ struct ToolContext {
     AgentHost* host = nullptr;
     Profile profile = Profile::Read;
     QString turnId;
+    // Set when a handler runs as one step of a composite tool (patch_nodes,
+    // create_node initial fields): every write in that call carries this key so
+    // the undo stack coalesces them into a single step.
+    QString mergeKey;
+    // When non-null, review entries are appended here and recorded by the
+    // composite tool only after the whole batch succeeds.
+    QJsonArray* deferredReviews = nullptr;
 };
 
 } // namespace csdstudio::app::agent

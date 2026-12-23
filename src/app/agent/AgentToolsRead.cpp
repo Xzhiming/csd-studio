@@ -27,6 +27,7 @@
 #include "app/PathUtils.h"
 #include "app/ResourceAudit.h"
 #include "app/agent/AgentBridge.h"
+#include "app/agent/AgentCaptureGrid.h"
 #include "app/agent/AgentHost.h"
 #include "app/agent/AgentSkills.h"
 #include "app/agent/ImageDiff.h"
@@ -541,10 +542,25 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                                       QStringLiteral("Only match this Tag (0 = ignore).")));
         properties.insert(QStringLiteral("limit"),
                           integerProp(1, 500, 50, QStringLiteral("Maximum matches.")));
+        properties.insert(QStringLiteral("resource"),
+                          stringProp(QStringLiteral("Resource path substring.")));
+        properties.insert(QStringLiteral("font"),
+                          stringProp(QStringLiteral("Font name or path substring.")));
+        properties.insert(QStringLiteral("text"),
+                          stringProp(QStringLiteral("Label/button text substring.")));
+        properties.insert(QStringLiteral("visible"),
+                          enumProp({QStringLiteral("visible"), QStringLiteral("hidden")},
+                                   QStringLiteral("Visibility filter."), QString()));
+        properties.insert(QStringLiteral("fields"),
+                          arrayProp(QStringLiteral("string"),
+                                    QStringLiteral("Return these get_node fields; nodeId is "
+                                                   "always included.")));
+        properties.insert(QStringLiteral("countOnly"),
+                          boolProp(false, QStringLiteral("Return only the count.")));
         registry.add(
             makeMeta(
                 QStringLiteral("find_nodes"), QStringLiteral("查找节点"),
-                QStringLiteral("Find nodes by name substring, ctype or Tag."),
+                QStringLiteral("Find nodes by name, ctype, Tag, resource, font, text or visibility."),
                 {ToolEffect::DocumentRead}, QStringLiteral("node"),
                 objectSchema(properties, QStringList())),
             [&bridge](const QJsonObject& arguments, const ToolContext&) {
@@ -558,13 +574,77 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 const QString ctype =
                     arguments.value(QStringLiteral("ctype")).toString().trimmed();
                 const int tag = arguments.value(QStringLiteral("tag")).toInt(0);
-                if (query.isEmpty() && ctype.isEmpty() && tag == 0) {
+                const QString resource =
+                    arguments.value(QStringLiteral("resource")).toString().trimmed();
+                const QString font =
+                    arguments.value(QStringLiteral("font")).toString().trimmed();
+                const QString text =
+                    arguments.value(QStringLiteral("text")).toString().trimmed();
+                const QString visible =
+                    arguments.value(QStringLiteral("visible")).toString().trimmed();
+                if (!visible.isEmpty() && visible != QLatin1String("visible") &&
+                    visible != QLatin1String("hidden")) {
                     return ToolResult::failure(
                         QStringLiteral("INVALID_ARGS"),
-                        QStringLiteral("query、ctype、tag 至少提供一个。"));
+                        QStringLiteral("visible 只能是 visible 或 hidden。"));
+                }
+                if (query.isEmpty() && ctype.isEmpty() && tag == 0 &&
+                    resource.isEmpty() && font.isEmpty() && text.isEmpty() &&
+                    visible.isEmpty()) {
+                    return ToolResult::failure(
+                        QStringLiteral("INVALID_ARGS"),
+                        QStringLiteral("query、ctype、tag、resource、font、text、visible "
+                                       "至少提供一个。"));
                 }
                 const int limit = std::clamp(
                     arguments.value(QStringLiteral("limit")).toInt(50), 1, 500);
+                const bool countOnly = arguments.value(QStringLiteral("countOnly")).toBool(false);
+
+                QStringList fields;
+                if (arguments.contains(QStringLiteral("fields"))) {
+                    const QJsonValue value = arguments.value(QStringLiteral("fields"));
+                    if (!value.isArray()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("fields 必须是字段名数组。"));
+                    }
+                    static const QStringList kFields = {
+                        QStringLiteral("nodeId"),      QStringLiteral("stable"),
+                        QStringLiteral("scenePath"),   QStringLiteral("name"),
+                        QStringLiteral("ctype"),       QStringLiteral("tag"),
+                        QStringLiteral("actionTag"),   QStringLiteral("zOrder"),
+                        QStringLiteral("visible"),     QStringLiteral("position"),
+                        QStringLiteral("size"),        QStringLiteral("anchor"),
+                        QStringLiteral("scale"),       QStringLiteral("rotationSkew"),
+                        QStringLiteral("flipX"),       QStringLiteral("flipY"),
+                        QStringLiteral("alpha"),       QStringLiteral("color"),
+                        QStringLiteral("customClassName"), QStringLiteral("userData"),
+                        QStringLiteral("resources"),   QStringLiteral("fontName"),
+                        QStringLiteral("fontSize"),    QStringLiteral("hAlign"),
+                        QStringLiteral("vAlign"),      QStringLiteral("labelText"),
+                        QStringLiteral("buttonText"),  QStringLiteral("placeHolderText"),
+                        QStringLiteral("outlineEnabled"), QStringLiteral("outlineSize"),
+                        QStringLiteral("shadowEnabled"), QStringLiteral("shadowOffset")};
+                    for (const QJsonValue& item : value.toArray()) {
+                        if (!item.isString() || item.toString().trimmed().isEmpty()) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("fields 只能包含非空字段名。"));
+                        }
+                        const QString field = item.toString().trimmed();
+                        if (!kFields.contains(field)) {
+                            return ToolResult::failure(
+                                QStringLiteral("INVALID_ARGS"),
+                                QStringLiteral("未知字段：%1。").arg(field));
+                        }
+                        fields.append(field);
+                    }
+                    if (fields.isEmpty()) {
+                        return ToolResult::failure(
+                            QStringLiteral("INVALID_ARGS"),
+                            QStringLiteral("fields 不能为空数组。"));
+                    }
+                }
 
                 const core::SceneNode* treeRoot = document->session().sceneRoot();
                 if (!treeRoot) {
@@ -575,9 +655,30 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
 
                 QJsonArray matches;
                 bool truncated = false;
+                int matchCount = 0;
+                auto eachResource = [](const core::SceneNode& node, auto&& fn) {
+                    fn(node.fileData);
+                    fn(node.imageFileData);
+                    fn(node.normalFileData);
+                    fn(node.pressedFileData);
+                    fn(node.disabledFileData);
+                    fn(node.fontResource);
+                    fn(node.bmFontFileData);
+                    fn(node.labelAtlasFileData);
+                    fn(node.normalBackFileData);
+                    fn(node.pressedBackFileData);
+                    fn(node.nodeNormalFileData);
+                    fn(node.disableBackFileData);
+                    fn(node.nodeDisableFileData);
+                    fn(node.barFileData);
+                    fn(node.progressBarData);
+                    fn(node.ballNormalData);
+                    fn(node.ballPressedData);
+                    fn(node.ballDisabledData);
+                };
                 std::function<void(const core::SceneNode&)> walk =
                     [&](const core::SceneNode& node) {
-                        if (matches.size() >= limit) {
+                        if (!countOnly && matches.size() >= limit) {
                             truncated = true;
                             return;
                         }
@@ -588,26 +689,89 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                             name.contains(query, Qt::CaseInsensitive);
                         const bool ctypeOk = ctype.isEmpty() || nodeCtype == ctype;
                         const bool tagOk = tag == 0 || node.tag == tag;
-                        if (nameOk && ctypeOk && tagOk) {
-                            QJsonObject entry;
-                            const QString nodeId =
-                                index.byPath.value(AgentBridge::pathKey(node.scenePath));
-                            entry.insert(QStringLiteral("nodeId"), nodeId);
-                            entry.insert(QStringLiteral("stable"),
-                                         !nodeId.startsWith(QLatin1String("path:")));
-                            entry.insert(QStringLiteral("name"), name);
-                            entry.insert(QStringLiteral("ctype"), nodeCtype);
-                            entry.insert(QStringLiteral("tag"), node.tag);
-                            entry.insert(QStringLiteral("actionTag"),
-                                         static_cast<qint64>(node.actionTag));
-                            QJsonArray scenePath;
-                            for (const int index : node.scenePath) scenePath.append(index);
-                            entry.insert(QStringLiteral("scenePath"), scenePath);
-                            matches.append(entry);
+                        bool resourceOk = resource.isEmpty();
+                        bool fontOk = font.isEmpty();
+                        bool textOk = text.isEmpty();
+                        if (!resourceOk || !fontOk) {
+                            eachResource(node, [&](const core::ResourceSpec& spec) {
+                                const QString path = QString::fromStdString(spec.path);
+                                const QString plist = QString::fromStdString(spec.plist);
+                                if (!resourceOk &&
+                                    (path.contains(resource, Qt::CaseInsensitive) ||
+                                     plist.contains(resource, Qt::CaseInsensitive))) {
+                                    resourceOk = true;
+                                }
+                                if (!fontOk &&
+                                    (&spec == &node.fontResource ||
+                                     &spec == &node.bmFontFileData ||
+                                     &spec == &node.labelAtlasFileData) &&
+                                    (path.contains(font, Qt::CaseInsensitive) ||
+                                     plist.contains(font, Qt::CaseInsensitive))) {
+                                    fontOk = true;
+                                }
+                            });
+                            if (!fontOk &&
+                                QString::fromStdString(node.fontName).contains(
+                                    font, Qt::CaseInsensitive)) {
+                                fontOk = true;
+                            }
+                        }
+                        if (!textOk) {
+                            textOk =
+                                QString::fromStdString(node.labelText)
+                                    .contains(text, Qt::CaseInsensitive) ||
+                                QString::fromStdString(node.buttonText)
+                                    .contains(text, Qt::CaseInsensitive) ||
+                                QString::fromStdString(node.placeHolderText)
+                                    .contains(text, Qt::CaseInsensitive);
+                        }
+                        const bool visibleOk =
+                            visible.isEmpty() ||
+                            (visible == QLatin1String("visible")
+                                 ? node.visibleForFrame
+                                 : !node.visibleForFrame);
+                        if (nameOk && ctypeOk && tagOk && resourceOk && fontOk &&
+                            textOk && visibleOk) {
+                            if (countOnly) {
+                                ++matchCount;
+                            } else {
+                                const QString nodeId =
+                                    index.byPath.value(AgentBridge::pathKey(node.scenePath));
+                                QJsonObject entry;
+                                if (fields.isEmpty()) {
+                                    entry.insert(QStringLiteral("nodeId"), nodeId);
+                                    entry.insert(QStringLiteral("stable"),
+                                                 !nodeId.startsWith(
+                                                     QLatin1String("path:")));
+                                    entry.insert(QStringLiteral("name"), name);
+                                    entry.insert(QStringLiteral("ctype"), nodeCtype);
+                                    entry.insert(QStringLiteral("tag"), node.tag);
+                                    entry.insert(QStringLiteral("actionTag"),
+                                                 static_cast<qint64>(node.actionTag));
+                                    QJsonArray scenePath;
+                                    for (const int index : node.scenePath) {
+                                        scenePath.append(index);
+                                    }
+                                    entry.insert(QStringLiteral("scenePath"), scenePath);
+                                } else {
+                                    // nodeId is always returned: a match without it
+                                    // cannot be passed to get_node / patch_nodes.
+                                    entry.insert(QStringLiteral("nodeId"), nodeId);
+                                    const QJsonObject full =
+                                        bridge.nodeJson(node, nodeId, false);
+                                    for (const QString& field : fields) {
+                                        if (field == QLatin1String("nodeId")) continue;
+                                        if (full.contains(field)) {
+                                            entry.insert(field, full.value(field));
+                                        }
+                                    }
+                                }
+                                matches.append(entry);
+                            }
                         }
                         for (const auto& child : node.children) {
                             if (child) walk(*child);
-                            if (matches.size() >= limit) {
+                            if (!countOnly && matches.size() >= limit) {
                                 truncated = true;
                                 return;
                             }
@@ -616,6 +780,13 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
                 walk(*treeRoot);
 
                 ToolResult result;
+                if (countOnly) {
+                    result.summary =
+                        QStringLiteral("找到 %1 个节点。").arg(matchCount);
+                    result.data.insert(QStringLiteral("docId"), docId);
+                    result.data.insert(QStringLiteral("count"), matchCount);
+                    return result;
+                }
                 result.summary =
                     QStringLiteral("找到 %1 个节点。").arg(matches.size());
                 result.data.insert(QStringLiteral("docId"), docId);
@@ -1221,45 +1392,391 @@ void registerReadTools(ToolRegistry& registry, AgentBridge& bridge) {
         });
 
     {
-        QJsonObject properties;
+        QJsonObject properties = docIdSchema();
         properties.insert(QStringLiteral("includeOverlay"),
                           boolProp(false,
                                    QStringLiteral("Keep selection/grid/guide overlays. "
                                                   "Default false (clean capture).")));
+        properties.insert(QStringLiteral("nodeId"),
+                          stringProp(QStringLiteral("Capture only this node's subtree, "
+                                                    "cropped to its bounds.")));
+        properties.insert(QStringLiteral("transparent"),
+                          boolProp(false,
+                                   QStringLiteral("Transparent background instead of the "
+                                                  "dark editor stage.")));
+        properties.insert(
+            QStringLiteral("devices"),
+            arrayProp(QStringLiteral("string"),
+                      QStringLiteral("Preview device ids from get_preview_state (max 6); "
+                                     "renders each adapted layout and stitches them into "
+                                     "one image.")));
+        properties.insert(
+            QStringLiteral("frames"),
+            arrayProp(QStringLiteral("integer"),
+                      QStringLiteral("Timeline frames (max 12); renders each frame and "
+                                     "stitches them into one image.")));
+        properties.insert(
+            QStringLiteral("maxEdge"),
+            integerProp(128, 4096, 1024,
+                        QStringLiteral("Longest edge cap; larger images are downscaled. "
+                                       "Offscreen renders (nodeId/devices/frames/transparent) "
+                                       "default to 1024; plain viewport captures scale only "
+                                       "when given explicitly.")));
         registry.add(
             makeMeta(
                 QStringLiteral("capture_viewport"), QStringLiteral("截取画布"),
-                QStringLiteral("Capture the current viewport as a PNG image."),
+                QStringLiteral("Capture the current viewport as a PNG image. Optionally "
+                               "isolate a node, stitch multiple preview devices, or "
+                               "stitch multiple timeline frames."),
                 {ToolEffect::ViewCapture}, QStringLiteral("preview"),
                 objectSchema(properties, QStringList()), false),
-            [](const QJsonObject& arguments, const ToolContext& context) {
+            [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+                auto fail = [](const char* code, const QString& message) {
+                    return ToolResult::failure(QString::fromLatin1(code), message);
+                };
                 const bool includeOverlay =
                     arguments.value(QStringLiteral("includeOverlay")).toBool(false);
-                QString error;
-                const QImage image = context.host->captureViewport(includeOverlay, &error);
-                if (image.isNull()) {
-                    return ToolResult::failure(
-                        QStringLiteral("UNSUPPORTED"),
-                        error.isEmpty() ? QStringLiteral("当前无法截取画布。") : error);
+                const bool transparent =
+                    arguments.value(QStringLiteral("transparent")).toBool(false);
+
+                const QString nodeId =
+                    arguments.value(QStringLiteral("nodeId")).toString().trimmed();
+                if (arguments.contains(QStringLiteral("nodeId")) && nodeId.isEmpty()) {
+                    return fail("INVALID_ARGS", QStringLiteral("nodeId 必须是非空字符串。"));
+                }
+
+                int maxEdge = 1024;
+                if (arguments.contains(QStringLiteral("maxEdge"))) {
+                    const QJsonValue value = arguments.value(QStringLiteral("maxEdge"));
+                    const double number = value.toDouble();
+                    if (!value.isDouble() || number != std::floor(number) ||
+                        number < 128.0 || number > 4096.0) {
+                        return fail("INVALID_ARGS",
+                                    QStringLiteral("maxEdge 必须是 128 到 4096 的整数。"));
+                    }
+                    maxEdge = static_cast<int>(number);
+                }
+
+                // Device ids resolve to the preview resolutions exposed by
+                // get_preview_state, so the stitched panels match the editor.
+                struct DeviceChoice {
+                    QString id;
+                    QString label;
+                };
+                std::vector<DeviceChoice> devices;
+                if (arguments.contains(QStringLiteral("devices"))) {
+                    const QJsonValue value = arguments.value(QStringLiteral("devices"));
+                    if (!value.isArray()) {
+                        return fail("INVALID_ARGS",
+                                    QStringLiteral("devices 必须是设备 id 数组。"));
+                    }
+                    const QJsonArray requested = value.toArray();
+                    if (requested.isEmpty() || requested.size() > 6) {
+                        return fail("INVALID_ARGS",
+                                    QStringLiteral("devices 必须包含 1 到 6 个设备 id。"));
+                    }
+                    QJsonArray known =
+                        context.host->previewState()
+                            .value(QStringLiteral("devices"))
+                            .toArray();
+                    QStringList knownIds;
+                    for (const QJsonValue& entry : known) {
+                        const QJsonObject device = entry.toObject();
+                        knownIds.append(device.value(QStringLiteral("id")).toString());
+                    }
+                    for (const QJsonValue& item : requested) {
+                        if (!item.isString() || item.toString().trimmed().isEmpty()) {
+                            return fail("INVALID_ARGS",
+                                        QStringLiteral("devices 只能包含非空设备 id。"));
+                        }
+                        const QString id = item.toString().trimmed();
+                        QString label;
+                        bool found = false;
+                        for (const QJsonValue& entry : known) {
+                            const QJsonObject device = entry.toObject();
+                            if (device.value(QStringLiteral("id")).toString() != id) continue;
+                            label = device.value(QStringLiteral("label")).toString();
+                            found = true;
+                            break;
+                        }
+                        if (!found) {
+                            return fail(
+                                "INVALID_ARGS",
+                                QStringLiteral("未知适配预览设备：%1。可用设备：%2。")
+                                    .arg(id, knownIds.join(QStringLiteral("、"))));
+                        }
+                        devices.push_back({id, label.isEmpty() ? id : label});
+                    }
+                }
+
+                std::vector<int> frames;
+                if (arguments.contains(QStringLiteral("frames"))) {
+                    const QJsonValue value = arguments.value(QStringLiteral("frames"));
+                    if (!value.isArray()) {
+                        return fail("INVALID_ARGS",
+                                    QStringLiteral("frames 必须是帧号数组。"));
+                    }
+                    const QJsonArray requested = value.toArray();
+                    if (requested.isEmpty() || requested.size() > 12) {
+                        return fail("INVALID_ARGS",
+                                    QStringLiteral("frames 必须包含 1 到 12 个帧号。"));
+                    }
+                    for (const QJsonValue& item : requested) {
+                        const double number = item.toDouble();
+                        if (!item.isDouble() || number != std::floor(number) ||
+                            number < 0.0 || number > 1000000.0) {
+                            return fail("INVALID_ARGS",
+                                        QStringLiteral("frames 只能包含非负整数帧号。"));
+                        }
+                        frames.push_back(static_cast<int>(number));
+                    }
+                }
+
+                const bool hasDevices = !devices.empty();
+                const bool hasFrames = !frames.empty();
+                const bool offscreen =
+                    !nodeId.isEmpty() || hasDevices || hasFrames || transparent;
+
+                auto encodePng = [](const QImage& image, QByteArray* png) {
+                    QBuffer buffer(png);
+                    return buffer.open(QIODevice::WriteOnly) &&
+                           image.save(&buffer, "PNG");
+                };
+
+                if (!offscreen) {
+                    if (arguments.contains(QStringLiteral("docId"))) {
+                        EditorDocument* document = nullptr;
+                        QString docId;
+                        ToolResult docError;
+                        if (!resolveDoc(bridge, arguments, &document, &docId, &docError)) {
+                            return docError;
+                        }
+                        if (docId != bridge.activeDocId()) {
+                            return fail("INVALID_ARGS",
+                                        QStringLiteral("目标文档不是当前活动标签。"));
+                        }
+                    }
+                    QString error;
+                    QImage image =
+                        context.host->captureViewport(includeOverlay, &error);
+                    if (image.isNull()) {
+                        return ToolResult::failure(
+                            QStringLiteral("UNSUPPORTED"),
+                            error.isEmpty() ? QStringLiteral("当前无法截取画布。") : error);
+                    }
+                    if (arguments.contains(QStringLiteral("maxEdge")) &&
+                        std::max(image.width(), image.height()) > maxEdge) {
+                        image = image.scaled(maxEdge, maxEdge, Qt::KeepAspectRatio,
+                                             Qt::SmoothTransformation);
+                    }
+                    QByteArray png;
+                    if (!encodePng(image, &png)) {
+                        return fail("INTERNAL", QStringLiteral("PNG 编码失败。"));
+                    }
+                    ToolResult result;
+                    result.summary = QStringLiteral("已截取当前画布（%1×%2）。")
+                                         .arg(image.width())
+                                         .arg(image.height());
+                    result.data.insert(QStringLiteral("width"), image.width());
+                    result.data.insert(QStringLiteral("height"), image.height());
+                    result.data.insert(QStringLiteral("devicePixelRatio"),
+                                       image.devicePixelRatio());
+                    result.data.insert(QStringLiteral("includeOverlay"), includeOverlay);
+                    result.images.push_back({png, QStringLiteral("image/png")});
+                    return result;
+                }
+
+                if (includeOverlay) {
+                    return fail(
+                        "INVALID_ARGS",
+                        QStringLiteral("includeOverlay 不能与 nodeId / devices / frames / "
+                                       "transparent 同时使用。"));
+                }
+
+                EditorDocument* document = nullptr;
+                QString docId;
+                ToolResult docError;
+                if (!resolveDoc(bridge, arguments, &document, &docId, &docError)) {
+                    return docError;
+                }
+                if (docId != bridge.activeDocId()) {
+                    return fail("INVALID_ARGS",
+                                QStringLiteral("目标文档不是当前活动标签。"));
+                }
+
+                std::vector<int> nodePath;
+                if (!nodeId.isEmpty()) {
+                    const core::SceneNode* treeRoot = document->session().sceneRoot();
+                    if (!treeRoot) {
+                        return fail("NOT_FOUND",
+                                    QStringLiteral("文档没有场景根节点。"));
+                    }
+                    const AgentBridge::NodeIndex index =
+                        bridge.buildNodeIndex(*treeRoot);
+                    if (!bridge.resolveNodeId(index, nodeId, &nodePath)) {
+                        return ToolResult::failure(
+                            QStringLiteral("STALE_NODE"),
+                            QStringLiteral("节点 ID 已失效：%1").arg(nodeId),
+                            QStringLiteral("重新调用 get_hierarchy 获取最新 ID。"));
+                    }
+                }
+
+                int maxFrame = 0;
+                if (hasFrames) {
+                    const auto& animation = document->session().animation();
+                    if (!animation.present || animation.tracks.empty()) {
+                        return fail("UNSUPPORTED",
+                                    QStringLiteral("当前文档没有可预览的动画。"));
+                    }
+                    maxFrame = std::max(0, animation.duration);
+                    for (const int key : animation.keyFrames()) {
+                        maxFrame = std::max(maxFrame, key);
+                    }
+                    for (const auto& clip : animation.clips) {
+                        maxFrame = std::max(maxFrame, clip.endIndex);
+                    }
+                    for (const int frame : frames) {
+                        if (frame > maxFrame) {
+                            return fail(
+                                "INVALID_ARGS",
+                                QStringLiteral("frame %1 超出动画范围 0..%2。")
+                                    .arg(frame)
+                                    .arg(maxFrame));
+                        }
+                    }
+                }
+
+                struct PanelJob {
+                    QString deviceId;
+                    QString label;
+                    bool hasFrame = false;
+                    int frame = 0;
+                };
+                std::vector<PanelJob> jobs;
+                if (devices.empty()) {
+                    devices.push_back({QString(), QString()});
+                }
+                if (frames.empty()) {
+                    frames.push_back(0);
+                }
+                for (const DeviceChoice& device : devices) {
+                    for (const int frame : frames) {
+                        PanelJob job;
+                        job.deviceId = device.id;
+                        job.hasFrame = hasFrames;
+                        job.frame = frame;
+                        QStringList parts;
+                        if (!device.id.isEmpty()) parts.append(device.label);
+                        if (hasFrames) {
+                            parts.append(QStringLiteral("帧 %1").arg(frame));
+                        }
+                        job.label = parts.join(QStringLiteral(" · "));
+                        jobs.push_back(job);
+                    }
+                }
+                if (jobs.size() > 24) {
+                    return fail("INVALID_ARGS",
+                                QStringLiteral("devices × frames 组合不能超过 24 个画面。"));
+                }
+
+                const bool stitched = hasDevices || hasFrames;
+                std::vector<CapturePanel> panels;
+                QJsonArray panelInfo;
+                QImage lastImage;
+                for (const PanelJob& job : jobs) {
+                    ViewportRenderOptions options;
+                    options.docId = docId;
+                    options.nodePath = nodePath;
+                    options.deviceId = job.deviceId;
+                    options.hasFrame = job.hasFrame;
+                    options.frame = job.frame;
+                    options.transparent = transparent;
+                    options.maxEdge = maxEdge;
+                    ViewportRenderOutput output;
+                    QString error;
+                    QString errorCode;
+                    if (!context.host->renderViewport(options, &output, &error,
+                                                      &errorCode)) {
+                        return ToolResult::failure(
+                            errorCode.isEmpty() ? QStringLiteral("UNSUPPORTED")
+                                                : errorCode,
+                            error.isEmpty() ? QStringLiteral("当前无法截取画布。") : error);
+                    }
+                    if (output.image.isNull()) {
+                        return fail("INTERNAL", QStringLiteral("离屏渲染失败。"));
+                    }
+                    lastImage = output.image;
+                    if (stitched) {
+                        panels.push_back({output.image, job.label});
+                        QJsonObject item;
+                        item.insert(QStringLiteral("width"), output.image.width());
+                        item.insert(QStringLiteral("height"), output.image.height());
+                        item.insert(QStringLiteral("label"), job.label);
+                        if (!job.deviceId.isEmpty()) {
+                            item.insert(QStringLiteral("deviceId"), job.deviceId);
+                        }
+                        if (job.hasFrame) item.insert(QStringLiteral("frame"), job.frame);
+                        item.insert(QStringLiteral("worldX"), output.worldBounds.x());
+                        item.insert(QStringLiteral("worldY"), output.worldBounds.y());
+                        item.insert(QStringLiteral("worldWidth"), output.worldBounds.width());
+                        item.insert(QStringLiteral("worldHeight"), output.worldBounds.height());
+                        panelInfo.append(item);
+                    }
+                }
+
+                QImage finalImage = lastImage;
+                int columns = 1;
+                if (stitched) {
+                    const int count = static_cast<int>(panels.size());
+                    if (hasDevices && hasFrames) {
+                        columns = static_cast<int>(frames.size());
+                    } else if (hasDevices) {
+                        columns = count;
+                    } else {
+                        columns = std::min(4, static_cast<int>(std::ceil(std::sqrt(count))));
+                    }
+                    QSize composedSize;
+                    finalImage = composeCaptureGrid(panels, columns, maxEdge, &composedSize);
+                    if (finalImage.isNull()) {
+                        return fail("INTERNAL", QStringLiteral("拼图失败。"));
+                    }
                 }
 
                 QByteArray png;
-                QBuffer buffer(&png);
-                if (!buffer.open(QIODevice::WriteOnly) ||
-                    !image.save(&buffer, "PNG")) {
-                    return ToolResult::failure(QStringLiteral("INTERNAL"),
-                                               QStringLiteral("PNG 编码失败。"));
+                if (!encodePng(finalImage, &png)) {
+                    return fail("INTERNAL", QStringLiteral("PNG 编码失败。"));
                 }
-
                 ToolResult result;
-                result.summary = QStringLiteral("已截取当前画布（%1×%2）。")
-                                     .arg(image.width())
-                                     .arg(image.height());
-                result.data.insert(QStringLiteral("width"), image.width());
-                result.data.insert(QStringLiteral("height"), image.height());
+                if (stitched) {
+                    result.summary = QStringLiteral("已拼合 %1 个画面（%2×%3）。")
+                                         .arg(panels.size())
+                                         .arg(finalImage.width())
+                                         .arg(finalImage.height());
+                } else if (!nodeId.isEmpty()) {
+                    result.summary = QStringLiteral("已截取节点 %1（%2×%3%4）。")
+                                         .arg(nodeId)
+                                         .arg(finalImage.width())
+                                         .arg(finalImage.height())
+                                         .arg(transparent ? QStringLiteral("，透明底")
+                                                          : QString());
+                } else {
+                    result.summary = QStringLiteral("已截取当前画布（%1×%2，透明底）。")
+                                         .arg(finalImage.width())
+                                         .arg(finalImage.height());
+                }
+                result.data.insert(QStringLiteral("width"), finalImage.width());
+                result.data.insert(QStringLiteral("height"), finalImage.height());
                 result.data.insert(QStringLiteral("devicePixelRatio"),
-                                   image.devicePixelRatio());
+                                   finalImage.devicePixelRatio());
                 result.data.insert(QStringLiteral("includeOverlay"), includeOverlay);
+                result.data.insert(QStringLiteral("transparent"), transparent);
+                if (!nodeId.isEmpty()) {
+                    result.data.insert(QStringLiteral("nodeId"), nodeId);
+                }
+                if (stitched) {
+                    result.data.insert(QStringLiteral("panels"), panelInfo);
+                    result.data.insert(QStringLiteral("columns"), columns);
+                }
                 result.images.push_back({png, QStringLiteral("image/png")});
                 return result;
             });

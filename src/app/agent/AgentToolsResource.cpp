@@ -238,10 +238,14 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             bool changed = false;
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
-            changed = nodeEdit.setResource(path, slot.toStdString(), spec, true);
+            changed = nodeEdit.setResource(path, slot.toStdString(), spec, true,
+                                  context.mergeKey.toStdString());
             if (!changed) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("资源绑定失败。"));
@@ -260,7 +264,7 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
             review.insert(QStringLiteral("nodeName"), nodeName);
             review.insert(QStringLiteral("action"), QStringLiteral("set_node_resource"));
             review.insert(QStringLiteral("changes"), changes);
-            bridge.recordNodeChange(context.turnId, review);
+            recordNodeChange(bridge, context, review);
 
             ToolResult result;
             result.summary = spec.path.empty()
@@ -494,23 +498,24 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
             }
 
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
             int applied = 0;
             bool ok = true;
             for (const auto& write : writes) {
-                if (!nodeEdit.setAttr(path, write.first, write.second, "Set Scale9")) {
+                if (!nodeEdit.setAttr(path, write.first, write.second, "Set Scale9",
+                                         context.mergeKey.toStdString())) {
                     ok = false;
                     break;
                 }
                 ++applied;
             }
             if (!ok) {
-                while (applied > 0) {
-                    nodeEdit.undo();
-                    --applied;
-                }
+                rollbackPartialWrites(nodeEdit, applied, context.mergeKey.toStdString());
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("九宫格写入失败。"));
             }
@@ -540,7 +545,7 @@ void registerResourceTools(ToolRegistry& registry, AgentBridge& bridge) {
             review.insert(QStringLiteral("nodeName"), nodeName);
             review.insert(QStringLiteral("action"), QStringLiteral("set_scale9"));
             review.insert(QStringLiteral("changes"), changes);
-            bridge.recordNodeChange(context.turnId, review);
+            recordNodeChange(bridge, context, review);
 
             ToolResult result;
             result.summary =

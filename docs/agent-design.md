@@ -456,6 +456,7 @@ MCP 使用 JSON-RPC 2.0。工具结果采用两层结构：
 | `OUT_OF_SCOPE` | 路径不在项目/导出范围内 | 使用允许的路径 |
 | `UNSUPPORTED` | 当前 CSD 结构不支持该操作 | 报告限制，不猜测替代 |
 | `BUSY` | 同一文档有写入正在执行 | 等待或取消 |
+| `EDITOR_BLOCKED_BY_MODAL` | 编辑器正被模态弹窗阻塞 | 请用户关闭弹窗后重试 |
 | `INTERNAL` | 未预期错误 | 记录日志，停止重试 |
 
 工具结果同时包含 `errorDetails`：

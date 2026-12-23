@@ -1,7 +1,7 @@
 ---
 name: csd-ui-composition
 description: Build and adjust Cocos Studio UI hierarchy, coordinates, anchors, percent layout, margins and alignment without breaking runtime layout.
-revision: 1
+revision: 2
 ---
 
 # 适用场景
@@ -17,15 +17,16 @@ revision: 1
 # 标准流程（读 → 改 → 读回 → 验证）
 
 1. 读父节点尺寸与当前子节点，确认坐标是父空间、Y 向上。
-2. 新建：`create_node(parentNodeId, ctype, name?, position?, size?)`，ctype 用完整值（如 `ButtonObjectData`）。
-3. 位置/尺寸/锚点/缩放/旋转：`set_node_transform`。
-4. 布局约束：`set_layout` 的 `margins` / `percent` / `edge` / `stretch`；百分比按父节点设计尺寸 0-100。
-5. 同级排版：`align_nodes` / `distribute_nodes`，`relativeTo` 取 `selection` / `parent` / `canvas`（`parent` 要求同父）。
-6. 读回：`get_node` 校验属性；需要最终世界坐标时用 `get_layout_bounds(deviceId)`。
+2. 新建：`create_node(parentNodeId, ctype, name?, position?, size?)`，ctype 用完整值（如 `ButtonObjectData`）。初始属性（`resource` / `alpha` / `visible` / `color` / `text` / `props` 等）直接在同一次 `create_node` 里传，不要建完再逐个 `set_node_*`。
+3. 批量修改：多个节点或多类属性的改动用 `patch_nodes(patches=[{nodeId, ...}])` 一次完成——整批只占一个撤销步骤，任一项失败会全部回滚；只有改单个独立属性时才用 `set_node_transform` / `set_layout` 等单项工具。
+4. 位置/尺寸/锚点/缩放/旋转/透明度：`patch_nodes` 的 `position` / `size` / `anchor` / `scale` / `rotationSkew` / `flip` / `alpha`（或单项 `set_node_transform`）。
+5. 布局约束：`patch_nodes` 的 `layout`（`margins` / `percent` / `edge` / `stretch`）或 `set_layout`；百分比按父节点设计尺寸 0-100。
+6. 同级排版：`align_nodes` / `distribute_nodes`，`relativeTo` 取 `selection` / `parent` / `canvas`（`parent` 要求同父）。
+7. 读回：`get_node` 校验属性；需要最终世界坐标时用 `get_layout_bounds(deviceId)`。
 
 # 工具白名单
 
-`get_hierarchy` `get_node` `get_nodes` `find_nodes` `create_node` `set_node_transform` `set_layout` `align_nodes` `distribute_nodes` `rename_node` `select_nodes` `get_layout_bounds`
+`get_hierarchy` `get_node` `get_nodes` `find_nodes` `create_node` `patch_nodes` `set_node_transform` `set_layout` `align_nodes` `distribute_nodes` `rename_node` `select_nodes` `get_layout_bounds`
 
 # 完成证据
 

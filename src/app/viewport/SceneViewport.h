@@ -103,6 +103,28 @@ public:
     // skipped for that render; document content and the stage backdrop stay.
     QImage grabViewport(bool includeOverlay = true);
 
+    // Offscreen render used by Agent viewport captures (node isolation, adaptive
+    // preview devices, timeline frames). Draws without editor decorations into a
+    // bounded PNG-sized image, independent of the widget's current pan/zoom.
+    struct RenderSpec {
+        std::vector<int> nodePath; // empty = whole scene
+        QSize previewResolution;   // valid overrides the current preview device
+        bool keepCurrentPreview = true; // when previewResolution is invalid
+        bool hasFrame = false;
+        int frame = 0;
+        bool transparent = false;
+        int maxEdge = 1024;
+    };
+    struct RenderResult {
+        QImage image;
+        QRectF worldBounds;
+        QSizeF stageSize;
+        QSize previewResolution;
+    };
+    // Returns a null image and fills errorOut on failure.
+    QImage renderOffscreen(const RenderSpec& spec, RenderResult* result,
+                           QString* errorOut = nullptr);
+
     // Debug/automation helper: performs the same widget drop as a real drag at `screenPt`.
     // With commit=false it only shows the dashed drop preview (as dragMoveEvent would).
     bool simulateWidgetDropForSmoke(const QString& ctype, QPointF screenPt, bool commit = true);
@@ -324,6 +346,9 @@ private:
     bool spacePressed_ = false;
     // Set only for the synchronous render inside grabViewport(false).
     bool hideOverlaysForCapture_ = false;
+    // Set only while renderOffscreen() paints a node tree outside the widget.
+    bool renderTransformActive_ = false;
+    QTransform renderTransform_;
 
     // Timeline preview state (sampled values keyed by node ActionTag).
     std::unordered_map<long, csdstudio::core::NodeAnimSample> animSamples_;

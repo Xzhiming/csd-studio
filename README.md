@@ -132,6 +132,14 @@ ctest --test-dir build --output-on-failure
 COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> ./build/CSDStudio --audit-resources
 # stdout 只有一行汇总；缺失明细与分段耗时（enumerate/parse/plist/resolve）在 stderr
 
+# 无头 CLI（不需要打开窗口；无显示环境自动使用 offscreen）
+./build/CSDStudio --cli lint <file.csd> [--json]
+./build/CSDStudio --cli audit [--json]
+./build/CSDStudio --cli export <file.csd> --out <file> [--format csb|json] [--json]
+./build/CSDStudio --cli render <file.csd> --out <file.png> [--node-path 0/2] \
+  [--device 750x1334] [--design 1334x750] [--frame N] [--max-edge 1024] [--transparent] [--json]
+# 退出码：0 成功；1 有告警/问题；2 参数或读写错误
+
 # 编译单个文件 / 静态检查（不产生产物）
 ./build/csd2csb/csd2csb input.csd out.csb
 ./build/csd2csb/csd2csb --check input.csd

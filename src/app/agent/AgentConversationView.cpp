@@ -656,6 +656,11 @@ void AgentConversationView::clearConversation() {
     thinkingLabel_ = nullptr;
     thinkingEntryIndex_ = -1;
     followStream_ = true;
+    // Close any open turn section before its widgets are deleted, so the raw
+    // turn pointers and the QPointer to its toggle do not dangle afterwards.
+    closeTurnSection();
+    pendingTurnDurationMs_ = -1;
+    lastTurnToggle_ = nullptr;
     finishToolGroup();
     turnGroups_.clear();
     while (QLayoutItem* item = layout_->takeAt(0)) {
@@ -812,13 +817,20 @@ void AgentConversationView::beginThinking() {
     // after an open tool group while later calls keep appending above it.
     finishToolGroup();
     finalizeStream();
-    auto* label = new QLabel(QStringLiteral("思考中…"), content_);
+    // Thinking is process, not answer. Keep the marker inside the collapsible
+    // "分析过程 / 用时 Ns" section so a long turn that thinks before every tool
+    // call folds away as one line instead of leaving a wall of "思考 Ns" rows
+    // above the answer (the section closes in finishAssistantText).
+    ensureTurnSection();
+    auto* label = new QLabel(QStringLiteral("思考中…"), turnBody_);
     label->setWordWrap(true);
     label->setStyleSheet(
         QStringLiteral("QLabel { color:#7f8794; font-size:11px; font-style:italic;"
                        " padding:1px 4px; }"));
     thinkingLabel_ = label;
-    insertWidget(label, {}, false);
+    turnBodyLayout_->addWidget(label);
+    if (emptyState_) emptyState_->hide();
+    if (followStream_) scrollToBottom();
 
     QJsonObject entry;
     entry.insert(QStringLiteral("kind"), QStringLiteral("thinking"));
@@ -911,6 +923,11 @@ void AgentConversationView::ensureTurnSection() {
 
 void AgentConversationView::closeTurnSection() {
     if (!turnBody_) return;
+    // A marker can still be open if this turn ends without its ThinkingFinished
+    // (aborted run / aggregated message). Fold it now: otherwise thinkingLabel_
+    // stays set while the section is hidden, and the next turn's beginThinking()
+    // is skipped by its stale-pointer guard.
+    if (thinkingLabel_) finishThinking(-1);
     // The bridge may report the duration before this call; use it when it is
     // already known, otherwise stay neutral instead of inventing a "0s".
     QString label = QStringLiteral("分析过程");

@@ -60,9 +60,10 @@ bool NodeEditService::setChildAttr(const std::vector<int>& scenePath,
 }
 
 bool NodeEditService::removeAttr(const std::vector<int>& scenePath,
-                                 const std::string& attrName, const std::string& label) {
+                                 const std::string& attrName, const std::string& label,
+                                 const std::string& mergeKey) {
     auto* s = session();
-    return s && s->removeNodeAttr(scenePath, attrName, label);
+    return s && s->removeNodeAttr(scenePath, attrName, label, mergeKey);
 }
 
 void NodeEditService::sealMergeGroup() {
@@ -149,11 +150,12 @@ bool NodeEditService::setColor(const std::vector<int>& scenePath,
 
 bool NodeEditService::setResource(const std::vector<int>& scenePath,
                                   const std::string& resourceChildTag,
-                                  const core::ResourceSpec& spec, bool enforceSlotRules) {
+                                  const core::ResourceSpec& spec, bool enforceSlotRules,
+                                  const std::string& mergeKey) {
     auto* s = session();
     if (!s) return false;
     if (enforceSlotRules && !isLegalResourceSlot(scenePath, resourceChildTag)) return false;
-    return s->setNodeResource(scenePath, resourceChildTag, spec);
+    return s->setNodeResource(scenePath, resourceChildTag, spec, mergeKey);
 }
 
 bool NodeEditService::addNode(const std::vector<int>& parentScenePath,
@@ -170,9 +172,9 @@ bool NodeEditService::removeNode(const std::vector<int>& scenePath) {
 }
 
 bool NodeEditService::renameNode(const std::vector<int>& scenePath,
-                                 const std::string& newName) {
+                                 const std::string& newName, const std::string& mergeKey) {
     auto* s = session();
-    return s && s->renameNode(scenePath, newName);
+    return s && s->renameNode(scenePath, newName, mergeKey);
 }
 
 bool NodeEditService::moveNode(const std::vector<int>& scenePath,

@@ -31,6 +31,8 @@ QJsonObject buildLiveContext(AgentHost& host, AgentBridge& bridge, Profile profi
         document.insert(QStringLiteral("filePath"),
                         bridge.displayPath(active->filePath()));
         document.insert(QStringLiteral("dirty"), active->session().isDirty());
+        document.insert(QStringLiteral("revision"),
+                        static_cast<qint64>(active->session().revision()));
         document.insert(QStringLiteral("canUndo"), active->session().canUndo());
         document.insert(QStringLiteral("canRedo"), active->session().canRedo());
         document.insert(QStringLiteral("undoLabel"),

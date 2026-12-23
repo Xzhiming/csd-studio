@@ -155,6 +155,48 @@ int main(int argc, char* argv[]) {
     view.replayEntries(thinkingEntries, QStringLiteral("未完成"));
     check(view.exportEntries().size() == 1, "thinking marker replays once");
 
+    // Thinking is process, not answer: after a turn closes, the "思考" marker
+    // must be nested inside the folded "分析过程 / 用时 Ns" section, never left
+    // as a direct child of the scroll content that stays visible above the
+    // answer (a long turn would otherwise stack a wall of "思考 Ns" rows).
+    view.clearConversation();
+    view.beginThinking();
+    view.addToolCall(QStringLiteral("call_think"),
+                     QStringLiteral("mcp__csdstudio__get_resources"),
+                     QJsonObject{{QStringLiteral("kind"), QStringLiteral("csd")}});
+    view.finishToolCall(QStringLiteral("call_think"), /*ok=*/true,
+                        QStringLiteral("列出 1 个资源。"), 3);
+    view.appendAssistantDelta(QStringLiteral("答案"));
+    view.finishAssistantText(QStringLiteral("答案"));
+    int directThinking = 0;
+    int nestedThinking = 0;
+    for (QLabel* label :
+         view.widget()->findChildren<QLabel*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (label->text().startsWith(QStringLiteral("思考"))) ++directThinking;
+    }
+    for (QLabel* label : view.widget()->findChildren<QLabel*>()) {
+        if (label->text().startsWith(QStringLiteral("思考"))) ++nestedThinking;
+    }
+    check(nestedThinking >= 1, "thinking marker is present in the transcript");
+    check(directThinking == 0,
+          "thinking marker folds into the process section, not the content root");
+
+    // An open marker must be finalized when its turn closes; otherwise it stays
+    // hidden but keeps thinkingLabel_ set, and the next turn's beginThinking()
+    // is skipped by the stale-pointer guard.
+    {
+        AgentConversationView fresh;
+        fresh.beginThinking();
+        fresh.addAssistantText(QStringLiteral("答")); // closes this turn
+        fresh.beginThinking();                         // next turn must still show one
+        int pendingMarkers = 0;
+        for (QLabel* label : fresh.widget()->findChildren<QLabel*>()) {
+            if (label->text() == QStringLiteral("思考中…")) ++pendingMarkers;
+        }
+        check(pendingMarkers == 1,
+              "an open marker is finalized when its turn closes; next turn shows one");
+    }
+
     // Leading whitespace from a first delta must not create an empty bubble.
     view.clearConversation();
     view.appendAssistantDelta(QStringLiteral("\n"));
