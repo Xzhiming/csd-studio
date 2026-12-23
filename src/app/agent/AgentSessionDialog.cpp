@@ -1661,7 +1661,11 @@ void AgentSessionDialog::updateUi() {
     tokenEdit_->setText(token_);
     configEdit_->setText(configPath_);
 
-    promptEdit_->setEnabled(!running);
+    // Keep the composer editable while a turn runs, so the user can draft the
+    // next instruction (or prepare a 重启 prompt) instead of being locked out.
+    // Only sending waits for the turn to end: 发送 is hidden and replaced by
+    // 取消 while running, then reappears with the draft intact.
+    promptEdit_->setEnabled(true);
     // A profile is fixed for the life of a turn (and its token), so it can only be
     // changed while no run is active; changing it rotates the turn below.
     if (profileCombo_) profileCombo_->setEnabled(!running);
@@ -1831,8 +1835,12 @@ bool AgentSessionDialog::eventFilter(QObject* watched, QEvent* event) {
         if (enterKey && !modifiers.testFlag(Qt::ShiftModifier) &&
             !modifiers.testFlag(Qt::ControlModifier) &&
             !modifiers.testFlag(Qt::MetaModifier)) {
-            startAgent();
-            return true;
+            // While a turn runs 发送 is unavailable; let Enter insert a newline
+            // so the draft can keep growing rather than silently doing nothing.
+            if (!agentRunning()) {
+                startAgent();
+                return true;
+            }
         }
         // Cmd/Ctrl+C with nothing selected copies the pending screenshot, so an
         // image-only message can be reused elsewhere. A real selection still
