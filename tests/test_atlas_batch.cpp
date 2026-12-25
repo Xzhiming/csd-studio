@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
     }
     CHECK(good && good->ok);
     CHECK(!good->plistPath.isEmpty());
-    CHECK(good->side == 128);
+    CHECK(good->width == 128 && good->height == 128);
     CHECK(QFileInfo::exists(good->plistPath));
     CHECK(QFileInfo::exists(QFileInfo(good->plistPath).absolutePath() +
                             QLatin1Char('/') + QFileInfo(good->plistPath).completeBaseName() +

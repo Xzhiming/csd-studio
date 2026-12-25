@@ -25,13 +25,13 @@ bool parseBool(const QString& value) {
         lowered == QLatin1String("yes");
 }
 
-// Cocos Studio 图集按正方形、2 的幂次边长输出，编辑器限制在 128..4096。
-int normalizedSquareSide(int width, int height) {
-    int side = std::max(width, height);
-    if (side <= 0) return 1024;
-    side = std::clamp(side, 128, 4096);
+// Cocos Studio 图集的宽高各自取 2 的幂次（允许宽高不相等，例如 1024 × 512），
+// 编辑器限制在 128..4096；非 2 的幂次向上取整。
+int normalizedSide(int value) {
+    if (value <= 0) return 1024;
+    value = std::clamp(value, 128, 4096);
     int result = 128;
-    while (result < side) result <<= 1;
+    while (result < value) result <<= 1;
     return std::min(result, 4096);
 }
 
@@ -77,9 +77,8 @@ void SpriteSheetDocument::setImages(const QVector<QString>& images) {
 
 void SpriteSheetDocument::setProperties(const CsiProperties& properties) {
     CsiProperties next = properties;
-    const int side = normalizedSquareSide(next.maxWidth, next.maxHeight);
-    next.maxWidth = side;
-    next.maxHeight = side;
+    next.maxWidth = normalizedSide(next.maxWidth);
+    next.maxHeight = normalizedSide(next.maxHeight);
     properties_ = next;
     dirty_ = true;
 }
@@ -168,9 +167,8 @@ bool SpriteSheetDocument::loadFromFile(const QString& filePath, QString* errorOu
     name_ = name.isEmpty() ? QFileInfo(filePath).completeBaseName() : name;
     id_ = id;
     version_ = version;
-    const int atlasSide = normalizedSquareSide(properties.maxWidth, properties.maxHeight);
-    properties.maxWidth = atlasSide;
-    properties.maxHeight = atlasSide;
+    properties.maxWidth = normalizedSide(properties.maxWidth);
+    properties.maxHeight = normalizedSide(properties.maxHeight);
     properties_ = properties;
     images_ = images;
     dirty_ = false;

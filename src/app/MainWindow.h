@@ -67,6 +67,9 @@ public:
     QSize designResolution() const { return projectDesignResolution_; }
     QJsonObject previewState() const;
     QImage captureViewport(bool includeOverlay = false, QString* errorOut = nullptr);
+    bool renderAgentViewport(const agent::ViewportRenderOptions& options,
+                             agent::ViewportRenderOutput* out, QString* errorOut,
+                             QString* errorCodeOut = nullptr);
 
     // Agent bridge: align/distribute scene paths through the viewport's own
     // selection tools. The target document must be the active tab; the user's

@@ -1,7 +1,7 @@
 ---
 name: csd-atlas-packing
 description: Pack loose project images into a Cocos Studio .csi SpriteSheet atlas, generate the res PNG/JPG + plist, then verify frames and bind them to nodes.
-revision: 2
+revision: 3
 ---
 
 # 适用场景
@@ -17,7 +17,7 @@ revision: 2
 - 确认工具列表里有 `pack_atlas`（可编辑档位）；只读档位先请用户切换，不要声称已完成合图。
 - `.csi` 放在 cocosstudio 根下（例如 `ui/common.csi`），输出路径与它对应：
   `cocosstudio/<rel>.csi` → `res/<rel>.png|jpg` + `res/<rel>.plist`。
-- 图集是正方形、2 的幂边长（128..4096）。先用子图总面积估算边长，默认 1024。
+- 图集宽高各自为 2 的幂次（128..4096），可以不相等（例如 512 × 256）；先用子图总面积估算尺寸，默认 1024 × 1024。
 
 # 标准流程
 
@@ -29,9 +29,9 @@ revision: 2
    机械照搬；单图或尺寸过大的图片会出现在 `skipped` 里。已有 `.csi` 路径会自动
    加 `-2` 等后缀避让；确实要重建旧图集时，把 `csiPath` 改回原路径并向用户说明。
 2. 收集子图：确认建议中的 `images`，优先使用设计稿切好的散图；同一路径只出现一次。
-3. 合图：`pack_atlas(csiPath, images, side, exportType, padding, allowRotation, allowTrim)`
+3. 合图：`pack_atlas(csiPath, images, width, height, side, exportType, padding, allowRotation, allowTrim)`
    - 新建 `.csi` 必须给 `images`；已有 `.csi` 省略 `images` 表示保留原图列表、只重新打包。
-   - `side` 取 128..4096；接近上限仍放不下时拆成多个图集，不要盲目加大。
+   - `width` / `height` 各自取 128..4096，可给长方形图集；`side` 是同时设置宽高的简写，`width`/`height` 会按轴覆盖它。接近上限仍放不下时拆成多个图集，不要盲目加大。
    - 透明小图可用 `allowTrim=true`；`padding` 缺省沿用工程设置（通常 2）。
    - 默认覆盖同名 png/plist；要保留旧输出时先与用户确认，或换 `csiPath`。
 4. 读回验证：`get_atlas_frames(plistPath)` 确认帧数量、尺寸与命名。帧名就是 `.csi` 里登记的
@@ -55,7 +55,7 @@ revision: 2
 
 # 完成证据
 
-- `pack_atlas` 返回的 `plistPath`、`texturePath`、`spriteCount`、`side`。
+- `pack_atlas` 返回的 `plistPath`、`texturePath`、`spriteCount`、`width`、`height`（`side` 为兼容字段，取较长边）。
 - `get_atlas_frames` 的 `frameCount` 与预期一致。
 - `run_lint` 通过，或剩余问题已解释。
 

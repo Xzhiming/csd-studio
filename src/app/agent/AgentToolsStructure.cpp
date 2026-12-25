@@ -12,6 +12,7 @@
 #include <QJsonValue>
 #include <QScopeGuard>
 #include <QSet>
+#include <QUuid>
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,7 @@
 #include "app/PathUtils.h"
 #include "app/agent/AgentBridge.h"
 #include "app/agent/AgentHost.h"
+#include "app/agent/AgentNodePatch.h"
 #include "app/agent/ToolRegistry.h"
 #include "app/atlas/AtlasSourceIndex.h"
 #include "app/services/NodeEditService.h"
@@ -53,18 +55,33 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                           vec2Schema(QStringLiteral("x"), QStringLiteral("y")));
         properties.insert(QStringLiteral("size"),
                           vec2Schema(QStringLiteral("width"), QStringLiteral("height")));
+        // Optional initial fields, shared with patch_nodes (position/size/name are
+        // already create_node's own arguments).
+        const QJsonObject initialFieldSchemas = patchFieldSchemas();
+        for (auto it = initialFieldSchemas.constBegin();
+             it != initialFieldSchemas.constEnd(); ++it) {
+            if (it.key() == QLatin1String("name") ||
+                it.key() == QLatin1String("position") ||
+                it.key() == QLatin1String("size")) {
+                continue;
+            }
+            properties.insert(it.key(), it.value());
+        }
         properties.insert(QStringLiteral("expectedRevision"), expectedRevisionProp());
         ToolMeta meta = makeMeta(
             QStringLiteral("create_node"), QStringLiteral("新建节点"),
             QStringLiteral("Create one node under a parent. Undoable as one step."),
-            {ToolEffect::SceneWrite, ToolEffect::NodeCreate}, QStringLiteral("node"),
+            {ToolEffect::SceneWrite, ToolEffect::NodeCreate,
+             ToolEffect::NodePropertyWrite, ToolEffect::ResourceWrite},
+            QStringLiteral("node"),
             objectSchema(properties,
                          {QStringLiteral("parentNodeId"), QStringLiteral("ctype"),
                           QStringLiteral("expectedRevision")}),
             false);
         meta.minProfile = Profile::Edit;
 
-        registry.add(meta, [&bridge](const QJsonObject& arguments, const ToolContext& context) {
+        registry.add(meta, [&registry, &bridge](const QJsonObject& arguments,
+                                                const ToolContext& context) {
             EditorDocument* document = nullptr;
             QString docId;
             ToolResult error;
@@ -106,6 +123,28 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                 }
             }
 
+            // Collect optional initial fields (same vocabulary as patch_nodes).
+            QJsonObject initialFields;
+            static const QStringList baseArguments = {
+                QStringLiteral("docId"), QStringLiteral("parentNodeId"),
+                QStringLiteral("ctype"), QStringLiteral("name"),
+                QStringLiteral("position"), QStringLiteral("size"),
+                QStringLiteral("expectedRevision")};
+            for (auto it = arguments.constBegin(); it != arguments.constEnd(); ++it) {
+                if (baseArguments.contains(it.key())) continue;
+                if (!patchFieldKeys().contains(it.key())) {
+                    return ToolResult::failure(
+                        QStringLiteral("UNSUPPORTED"),
+                        QStringLiteral("不支持的节点字段：%1").arg(it.key()),
+                        QStringLiteral("可用字段见 create_node 或 patch_nodes 的 inputSchema。"));
+                }
+                initialFields.insert(it.key(), it.value());
+            }
+            if (!initialFields.isEmpty()) {
+                ToolResult validation = validatePatchFields(initialFields);
+                if (!validation.ok) return validation;
+            }
+
             core::CsdEditorSession::AddNodeOptions options;
             if (!readVec2(arguments, QStringLiteral("position"), QStringLiteral("x"),
                           QStringLiteral("y"), &options.position, &options.hasPosition) ||
@@ -116,6 +155,12 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                     QStringLiteral("position / size 格式不正确，应为数值对象。"));
             }
             if (!requestedName.isEmpty()) options.name = requestedName.toStdString();
+            const QString mergeKey =
+                initialFields.isEmpty()
+                    ? QString()
+                    : QStringLiteral("create:") +
+                          QUuid::createUuid().toString(QUuid::WithoutBraces);
+            options.mergeKey = mergeKey.toStdString();
 
             const core::SceneNode* treeRoot = session.sceneRoot();
             if (!treeRoot) {
@@ -133,6 +178,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             std::vector<int> newPath;
             bool created = false;
+            const std::size_t cursorBefore = session.undoCursor();
             session.setEditContext("agent", context.turnId.toStdString());
             [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
                 session.clearEditContext();
@@ -150,6 +196,35 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (const core::SceneNode* rootAfter = session.sceneRoot()) {
                 newNodeId =
                     bridge.nodeIdFor(bridge.buildNodeIndex(*rootAfter), newPath);
+            }
+
+            // Initial fields share the creation's merge key, so creation plus all
+            // initial attributes coalesce into one undo step. Any failure rolls the
+            // creation back too.
+            QJsonArray fieldReviews;
+            ToolResult initialResult;
+            if (!initialFields.isEmpty()) {
+                int groups = 0;
+                bool fieldsChanged = false;
+                initialResult = applyPatchFields(registry, bridge, context, docId, newNodeId,
+                                                 initialFields, mergeKey, &fieldReviews,
+                                                 &groups, &fieldsChanged);
+                if (!initialResult.ok) {
+                    bool rolledBack = false;
+                    while (session.undoCursor() > cursorBefore && session.undo()) {
+                        rolledBack = true;
+                    }
+                    if (rolledBack && session.undoCursor() == cursorBefore) {
+                        session.discardRedo();
+                        session.sealMergeGroup();
+                    }
+                    ToolResult failure = initialResult;
+                    failure.errorMessage =
+                        QStringLiteral("创建节点失败，已回滚：%1").arg(initialResult.errorMessage);
+                    failure.details.insert(QStringLiteral("currentRevision"),
+                                           static_cast<qint64>(session.revision()));
+                    return failure;
+                }
             }
 
             QJsonArray changes;
@@ -187,11 +262,17 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
             review.insert(QStringLiteral("nodeName"), createdName);
             review.insert(QStringLiteral("action"), QStringLiteral("create_node"));
             review.insert(QStringLiteral("changes"), changes);
-            bridge.recordNodeChange(context.turnId, review);
+            recordNodeChange(bridge, context, review);
+            for (const QJsonValue& fieldReview : fieldReviews) {
+                bridge.recordNodeChange(context.turnId, fieldReview.toObject());
+            }
 
             ToolResult result;
             result.summary =
                 QStringLiteral("已创建节点 %1（%2）。").arg(createdName, ctype);
+            for (const QJsonValue& warning : initialResult.warnings) {
+                result.warnings.append(warning);
+            }
             result.data.insert(QStringLiteral("docId"), docId);
             result.data.insert(QStringLiteral("nodeId"), newNodeId);
             result.data.insert(QStringLiteral("changed"), true);
@@ -336,7 +417,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("nodeName"), names.value(nodeId));
                 review.insert(QStringLiteral("action"), QStringLiteral("delete_nodes"));
                 review.insert(QStringLiteral("changes"), QJsonArray());
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;
@@ -505,7 +586,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("nodeName"), names.value(nodeId));
                 review.insert(QStringLiteral("action"), QStringLiteral("move_nodes"));
                 review.insert(QStringLiteral("changes"), changes);
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;
@@ -780,7 +861,7 @@ void registerStructureTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("newNodeId"), newNodeId);
                 review.insert(QStringLiteral("action"), QStringLiteral("duplicate_nodes"));
                 review.insert(QStringLiteral("changes"), changes);
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;

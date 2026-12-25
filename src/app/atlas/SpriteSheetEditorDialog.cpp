@@ -215,13 +215,29 @@ void SpriteSheetEditorDialog::buildUi() {
         QStringLiteral("不同纹理之间的间隔，同时保留图集四周留白；对应 Content/@PicturePadding"));
     propertyForm->addRow(QStringLiteral("纹理间隔"), paddingSpin_);
 
-    maxSizeCombo_ = new QComboBox(propertyGroup);
+    auto* sizeRow = new QWidget(propertyGroup);
+    auto* sizeLayout = new QHBoxLayout(sizeRow);
+    sizeLayout->setContentsMargins(0, 0, 0, 0);
+    sizeLayout->setSpacing(6);
+    maxWidthCombo_ = new QComboBox(sizeRow);
+    maxWidthCombo_->setObjectName(QStringLiteral("atlas-max-width"));
+    maxHeightCombo_ = new QComboBox(sizeRow);
+    maxHeightCombo_->setObjectName(QStringLiteral("atlas-max-height"));
     for (int side = 128; side <= 4096; side *= 2) {
-        maxSizeCombo_->addItem(QStringLiteral("%1 × %2").arg(side).arg(side), side);
+        maxWidthCombo_->addItem(QString::number(side), side);
+        maxHeightCombo_->addItem(QString::number(side), side);
     }
-    maxSizeCombo_->setToolTip(
-        QStringLiteral("OpenGL 纹理使用正方形 2 的幂次边长；最大 4096 × 4096"));
-    propertyForm->addRow(QStringLiteral("图集尺寸"), maxSizeCombo_);
+    const QString sizeToolTip =
+        QStringLiteral("2D 纹理宽高各自为 2 的幂次（128..4096），可不相等，"
+                       "例如 512 × 256；最大 4096 × 4096");
+    maxWidthCombo_->setToolTip(sizeToolTip);
+    maxHeightCombo_->setToolTip(sizeToolTip);
+    sizeLayout->addWidget(maxWidthCombo_);
+    auto* sizeTimes = new QLabel(QStringLiteral("×"), sizeRow);
+    sizeLayout->addWidget(sizeTimes);
+    sizeLayout->addWidget(maxHeightCombo_);
+    sizeLayout->addStretch(1);
+    propertyForm->addRow(QStringLiteral("图集尺寸"), sizeRow);
 
     auto* flagsRow = new QWidget(propertyGroup);
     auto* flagsLayout = new QHBoxLayout(flagsRow);
@@ -233,7 +249,7 @@ void SpriteSheetEditorDialog::buildUi() {
     allowRotationCheck_->setToolTip(
         QStringLiteral("允许 MaxRects 将纹理旋转 90° 以更紧凑地打包"));
     allowAnySizeCheck_->setToolTip(
-        QStringLiteral("写入 .csi 的 AllowAnySize；当前预览/生成固定使用正方形 2 次幂尺寸"));
+        QStringLiteral("写入 .csi 的 AllowAnySize；预览/生成使用上方宽高（各自 2 的幂次）"));
     allowTrimCheck_->setToolTip(
         QStringLiteral("打包前裁剪透明边缘，并在 plist 中写入 offset 与 sourceSize"));
     flagsLayout->addWidget(allowRotationCheck_);
@@ -458,13 +474,20 @@ void SpriteSheetEditorDialog::buildUi() {
                 document_.properties().picturePadding = value;
                 markPropertyChanged();
             });
-    connect(maxSizeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+    connect(maxWidthCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [this, markPropertyChanged](int index) {
-                const int side = maxSizeCombo_->itemData(index).toInt();
-                if (side <= 0) return;
+                const int width = maxWidthCombo_->itemData(index).toInt();
+                if (width <= 0) return;
                 pushUndoSnapshot();
-                document_.properties().maxWidth = side;
-                document_.properties().maxHeight = side;
+                document_.properties().maxWidth = width;
+                markPropertyChanged();
+            });
+    connect(maxHeightCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this, markPropertyChanged](int index) {
+                const int height = maxHeightCombo_->itemData(index).toInt();
+                if (height <= 0) return;
+                pushUndoSnapshot();
+                document_.properties().maxHeight = height;
                 markPropertyChanged();
             });
     connect(allowRotationCheck_, &QCheckBox::toggled, this,
@@ -494,7 +517,8 @@ void SpriteSheetEditorDialog::populateForm() {
     const QSignalBlocker blockExport(exportTypeCombo_);
     const QSignalBlocker blockSort(sortAlgorithmCombo_);
     const QSignalBlocker blockPadding(paddingSpin_);
-    const QSignalBlocker blockMaxSize(maxSizeCombo_);
+    const QSignalBlocker blockMaxWidth(maxWidthCombo_);
+    const QSignalBlocker blockMaxHeight(maxHeightCombo_);
     const QSignalBlocker blockRotation(allowRotationCheck_);
     const QSignalBlocker blockAnySize(allowAnySizeCheck_);
     const QSignalBlocker blockTrim(allowTrimCheck_);
@@ -503,14 +527,16 @@ void SpriteSheetEditorDialog::populateForm() {
     exportTypeCombo_->setCurrentText(document_.properties().exportType);
     sortAlgorithmCombo_->setCurrentText(document_.properties().sortAlgorithm);
     paddingSpin_->setValue(document_.properties().picturePadding);
-    const int atlasSide = std::max(document_.properties().maxWidth,
-                                   document_.properties().maxHeight);
-    int sideIndex = maxSizeCombo_->findData(atlasSide);
-    if (sideIndex < 0) {
-        maxSizeCombo_->addItem(QStringLiteral("%1 × %2").arg(atlasSide).arg(atlasSide), atlasSide);
-        sideIndex = maxSizeCombo_->count() - 1;
-    }
-    maxSizeCombo_->setCurrentIndex(sideIndex);
+    auto selectSize = [](QComboBox* combo, int value) {
+        int index = combo->findData(value);
+        if (index < 0) {
+            combo->addItem(QString::number(value), value);
+            index = combo->count() - 1;
+        }
+        combo->setCurrentIndex(index);
+    };
+    selectSize(maxWidthCombo_, document_.properties().maxWidth);
+    selectSize(maxHeightCombo_, document_.properties().maxHeight);
     allowRotationCheck_->setChecked(document_.properties().allowRotation);
     allowAnySizeCheck_->setChecked(document_.properties().allowAnySize);
     allowTrimCheck_->setChecked(document_.properties().allowTrim);
@@ -781,8 +807,8 @@ void SpriteSheetEditorDialog::moveSelectedImage(int delta) {
 }
 
 bool SpriteSheetEditorDialog::generateAtlas() {
-    // Persist the square Size/MaxSize normalization before producing the texture,
-    // so the .csi project and generated plist stay consistent.
+    // Persist the per-axis power-of-two MaxSize normalization before producing the
+    // texture, so the .csi project and generated plist stay consistent.
     if (!saveDocument(true)) return false;
 
     QString error;
@@ -814,8 +840,8 @@ bool SpriteSheetEditorDialog::generateAtlas() {
         QStringLiteral("已生成图集：%1 / %2（%3 × %4，%5 个子图）")
             .arg(QDir::toNativeSeparators(result.plistPath),
                  QDir::toNativeSeparators(result.texturePath))
-            .arg(result.side)
-            .arg(result.side)
+            .arg(result.width)
+            .arg(result.height)
             .arg(result.spriteCount);
     statusLabel_->setText(message);
     emit statusMessage(message);

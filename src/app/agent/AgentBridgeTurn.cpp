@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRandomGenerator>
+#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryFile>
@@ -619,6 +620,114 @@ void AgentBridge::removeMcpConfig(const QString& turnId) {
     configPaths_.erase(it);
 }
 
+bool AgentBridge::writeExternalMcpConfig(const Turn& turn, const QString& projectRoot,
+                                         QStringList* writtenPaths, QString* errorOut,
+                                         QVector<ExternalMcpBackup>* backups) {
+    auto fail = [errorOut](const QString& message) {
+        if (errorOut) *errorOut = message;
+        return false;
+    };
+    if (projectRoot.trimmed().isEmpty()) {
+        return fail(QStringLiteral("未找到工程目录。"));
+    }
+    const QJsonObject config =
+        QJsonDocument::fromJson(mcpConfigJson(turn).toUtf8()).object();
+    const QJsonObject server = config.value(QStringLiteral("mcpServers"))
+                                   .toObject()
+                                   .value(QStringLiteral("csdstudio"))
+                                   .toObject();
+    if (server.isEmpty()) {
+        return fail(QStringLiteral("无法生成 MCP 配置。"));
+    }
+
+    const QStringList targets = {QDir(projectRoot).filePath(QStringLiteral(".mcp.json")),
+                                 QDir(projectRoot).filePath(
+                                     QStringLiteral(".cursor/mcp.json"))};
+
+    // Snapshot and validate every existing file first: a malformed one must not
+    // leave the other file half-updated, and the caller needs the original bytes
+    // to restore the user's files when the external session ends.
+    std::vector<QJsonObject> roots;
+    QVector<ExternalMcpBackup> snapshots;
+    roots.reserve(static_cast<std::size_t>(targets.size()));
+    snapshots.reserve(targets.size());
+    for (const QString& path : targets) {
+        ExternalMcpBackup backup;
+        backup.path = path;
+        QJsonObject root;
+        if (QFileInfo::exists(path)) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                return fail(QStringLiteral("无法读取现有配置：%1").arg(path));
+            }
+            const QByteArray raw = file.readAll();
+            QJsonParseError parseError;
+            const QJsonDocument document = QJsonDocument::fromJson(raw, &parseError);
+            if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+                return fail(QStringLiteral("现有配置不是合法的 JSON 对象：%1").arg(path));
+            }
+            root = document.object();
+            backup.existed = true;
+            backup.content = raw;
+            backup.permissions = QFile::permissions(path);
+        }
+        roots.push_back(root);
+        snapshots.push_back(backup);
+    }
+
+    for (int i = 0; i < targets.size(); ++i) {
+        QJsonObject root = roots.at(static_cast<std::size_t>(i));
+        QJsonObject servers = root.value(QStringLiteral("mcpServers")).toObject();
+        servers.insert(QStringLiteral("csdstudio"), server);
+        root.insert(QStringLiteral("mcpServers"), servers);
+
+        const QString path = targets.at(i);
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QSaveFile output(path);
+        if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            restoreExternalMcpConfig(snapshots);
+            return fail(QStringLiteral("无法写入配置：%1").arg(path));
+        }
+        const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+        if (output.write(payload) != payload.size() || !output.commit()) {
+            restoreExternalMcpConfig(snapshots);
+            return fail(QStringLiteral("无法写入配置：%1").arg(path));
+        }
+#ifndef Q_OS_WIN
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+    }
+
+    if (backups) *backups = snapshots;
+    if (writtenPaths) *writtenPaths = targets;
+    return true;
+}
+
+bool AgentBridge::restoreExternalMcpConfig(const QVector<ExternalMcpBackup>& backups,
+                                           QString* errorOut) {
+    bool ok = true;
+    QStringList failed;
+    for (const ExternalMcpBackup& backup : backups) {
+        if (backup.existed) {
+            QFile file(backup.path);
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+                file.write(backup.content) != backup.content.size()) {
+                ok = false;
+                failed.push_back(backup.path);
+            } else if (backup.permissions != QFileDevice::Permissions()) {
+                QFile::setPermissions(backup.path, backup.permissions);
+            }
+        } else if (QFileInfo::exists(backup.path) && !QFile::remove(backup.path)) {
+            ok = false;
+            failed.push_back(backup.path);
+        }
+    }
+    if (!ok && errorOut) {
+        *errorOut = QStringLiteral("无法恢复配置：%1").arg(failed.join(QStringLiteral("、")));
+    }
+    return ok;
+}
+
 void AgentBridge::setAuditDirectory(const QString& directory) {
     auditDirectory_ = directory;
     audit_.reset();
@@ -742,14 +851,26 @@ void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
     // Parameters and results are summarised, never stored in full: no complete
     // XML or image bytes reach the audit file (design doc 10.4).
     const QJsonObject redacted = redactValue(arguments, 0).toObject();
-    entry.insert(QStringLiteral("params"),
-                 QString::fromUtf8(compactJson(redacted)).left(kAuditTextLimit));
+    // Inline secrets inside CLI command lines (--token ..., Bearer ...) are
+    // values, not JSON keys, so mask them in the serialized text as well. Only
+    // the CLI permission callback needs this: editor tools carry user text that
+    // must stay readable in the audit trail.
+    QString paramsText = QString::fromUtf8(compactJson(redacted));
+    if (tool == QLatin1String("approve_permission")) {
+        paramsText = redactInlineSecrets(paramsText);
+    }
+    entry.insert(QStringLiteral("params"), paramsText.left(kAuditTextLimit));
     if (result.ok) {
         entry.insert(QStringLiteral("resultSummary"), boundedText(result.summary));
     } else {
         entry.insert(QStringLiteral("errorCode"), result.errorCode);
         entry.insert(QStringLiteral("resultSummary"),
                      boundedText(result.errorMessage));
+    }
+    if (tool == QLatin1String("approve_permission")) {
+        // The truncated params JSON can lose tool_name when the command is long;
+        // keep the target tool and a redacted command summary as explicit fields.
+        addCliPermissionAuditFields(entry, arguments);
     }
 
     // Effects come from the registry so the audit trail can be filtered by them.
@@ -768,7 +889,8 @@ void AgentBridge::logToolCall(const Turn& turn, const QString& tool,
 
 void AgentBridge::logToolConfirmation(const Turn& turn, const QString& tool,
                                       const QString& callId,
-                                      const QString& decision, qint64 durationMs) {
+                                      const QString& decision, qint64 durationMs,
+                                      const QJsonObject& arguments) {
     const QString sessionId = ensureAuditSession();
     if (sessionId.isEmpty()) return;
     if (!audit_) audit_ = std::make_unique<AgentAuditLog>(auditFilePath());
@@ -784,6 +906,9 @@ void AgentBridge::logToolConfirmation(const Turn& turn, const QString& tool,
     // approved | denied | timed_out | unavailable
     entry.insert(QStringLiteral("decision"), decision);
     entry.insert(QStringLiteral("durationMs"), durationMs);
+    if (tool == QLatin1String("approve_permission")) {
+        addCliPermissionAuditFields(entry, arguments);
+    }
     audit_->log(entry);
     emit auditEventLogged(entry);
 }

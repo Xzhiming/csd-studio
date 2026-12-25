@@ -4,6 +4,8 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
+#include <QVector>
 
 #include <functional>
 #include <QWidget>
@@ -110,6 +112,11 @@ private:
     void refreshContext();
     void copyFallbackCommand();
     void appendLog(const QString& text);
+    // External MCP: keep this turn's token alive for a user-run client and write
+    // <project>/.mcp.json + <project>/.cursor/mcp.json. Files are removed when the
+    // session ends so a stale token is not left in the project.
+    void exportExternalMcpConfig();
+    void removeExternalMcpConfigFiles();
 
     // Prompt image attachments (both runtimes). Images are scaled and re-encoded
     // here, so the runtime receives bytes ready for base64 or temp staging.
@@ -243,6 +250,8 @@ private:
     QString turnId_;
     QString token_;
     QString configPath_;
+    QStringList externalMcpConfigPaths_;
+    QVector<ExternalMcpBackup> externalMcpBackups_;
     QString fallbackCommand_;
     QString lastError_;
     QString reviewTurnId_;

@@ -486,19 +486,31 @@ bool readVec2FromObject(const QJsonValue& value, const QString& keyX, const QStr
     return true;
 }
 
-// Applies one attribute per undo step, rolling back what was already written when
-// a later step fails, so a failed call leaves the document byte-identical.
+// Rolls back attribute writes made before a later write failed. When mergeKey is
+// non-empty all of those writes were coalesced into the composite tool's single
+// undo step, so the composite caller owns the rollback; undoing here would also
+// revert steps that predate the batch.
+void rollbackPartialWrites(app::NodeEditService& edits, int applied,
+                           const std::string& mergeKey) {
+    if (!mergeKey.empty()) return;
+    while (applied > 0) {
+        edits.undo();
+        --applied;
+    }
+}
+
+// Applies attributes, rolling back what was already written when a later write
+// fails so a standalone call leaves the document byte-identical. With a
+// mergeKey the caller owns rollback (see rollbackPartialWrites).
 bool applyAttrOps(const std::vector<std::pair<std::string, std::string>>& ops,
                   app::NodeEditService& edits, const std::vector<int>& path,
-                  const QString& label, bool* anyApplied) {
+                  const QString& label, bool* anyApplied,
+                  const std::string& mergeKey) {
     *anyApplied = false;
     int applied = 0;
     for (const auto& op : ops) {
-        if (!edits.setAttr(path, op.first, op.second, label.toStdString())) {
-            while (applied > 0) {
-                edits.undo();
-                --applied;
-            }
+        if (!edits.setAttr(path, op.first, op.second, label.toStdString(), mergeKey)) {
+            rollbackPartialWrites(edits, applied, mergeKey);
             return false;
         }
         ++applied;
@@ -537,6 +549,15 @@ bool resourceSpecsEqual(const core::ResourceSpec& a, const core::ResourceSpec& b
     return a.type == b.type && a.path == b.path && a.plist == b.plist;
 }
 
+
+void recordNodeChange(AgentBridge& bridge, const ToolContext& context,
+                      const QJsonObject& review) {
+    if (context.deferredReviews) {
+        context.deferredReviews->append(review);
+        return;
+    }
+    bridge.recordNodeChange(context.turnId, review);
+}
 
 } // namespace tools
 

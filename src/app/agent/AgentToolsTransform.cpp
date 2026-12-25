@@ -229,11 +229,15 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
 
             session.setEditContext("agent", context.turnId.toStdString());
             // Leave no agent context behind even if a write path exits early.
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
             const std::string sourceBefore = session.xmlDocument().source();
-            const bool ok = session.applyNodeTransform(path, edit, "Set Node Transform");
+            const bool ok = session.applyNodeTransform(path, edit, "Set Node Transform",
+                                     context.mergeKey.toStdString());
             const bool changed = session.xmlDocument().source() != sourceBefore;
             if (!ok && changed) {
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
@@ -247,7 +251,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("nodeName"), nodeName);
                 review.insert(QStringLiteral("action"), QStringLiteral("set_node_transform"));
                 review.insert(QStringLiteral("changes"), changes);
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;
@@ -332,10 +336,12 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
             bool changed = false;
             if (oldName != newName) {
                 session.setEditContext("agent", context.turnId.toStdString());
-                [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                    session.clearEditContext();
-                });
-                changed = nodeEdit.renameNode(path, newName.toStdString());
+                [[maybe_unused]] const auto clearEditContext =
+                    qScopeGuard([&session, &context] {
+                        if (context.mergeKey.isEmpty()) session.clearEditContext();
+                    });
+                changed = nodeEdit.renameNode(path, newName.toStdString(),
+                                               context.mergeKey.toStdString());
                 if (!changed) {
                     return ToolResult::failure(QStringLiteral("CONFLICT"),
                                                QStringLiteral("节点重命名失败。"));
@@ -356,7 +362,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("nodeName"), newName);
                 review.insert(QStringLiteral("action"), QStringLiteral("rename_node"));
                 review.insert(QStringLiteral("changes"), changes);
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;
@@ -710,8 +716,11 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
             int applied = 0;
             bool ok = true;
             session.setEditContext("agent", context.turnId.toStdString());
-            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session] {
-                session.clearEditContext();
+            // A composite tool (patch_nodes / create_node) owns the edit context
+            // until its whole batch finishes, so sub-steps keep it open and their
+            // writes coalesce into one undo step.
+            [[maybe_unused]] const auto clearEditContext = qScopeGuard([&session, &context] {
+                if (context.mergeKey.isEmpty()) session.clearEditContext();
             });
 
             // Margins first; percent position/size and edges are applied after so the
@@ -726,7 +735,8 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                 const float previous = marginValue(*current, request.xml);
                 if (std::fabs(previous - request.value) < 1e-4) continue;
                 if (!nodeEdit.setMargin(path, request.xml,
-                                        static_cast<float>(request.value))) {
+                                        static_cast<float>(request.value),
+                                        context.mergeKey.toStdString())) {
                     ok = false;
                     break;
                 }
@@ -746,7 +756,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                     bool changedGroup = false;
                     if (std::fabs(current->position.x - x) >= 1e-4f ||
                         std::fabs(current->position.y - y) >= 1e-4f) {
-                        if (!nodeEdit.setPosition(path, x, y)) {
+                        if (!nodeEdit.setPosition(path, x, y, context.mergeKey.toStdString())) {
                             ok = false;
                         } else {
                             ++applied;
@@ -763,7 +773,8 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                             bool preOk = true;
                             if (nodeEdit.setChildAttr(
                                     path, "PrePosition", "X",
-                                    core::CsdEditorSession::formatFloat4(preX))) {
+                                    core::CsdEditorSession::formatFloat4(preX), "",
+                                    context.mergeKey.toStdString())) {
                                 ++applied;
                             } else {
                                 preOk = false;
@@ -771,7 +782,8 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                             if (preOk) {
                                 if (nodeEdit.setChildAttr(
                                         path, "PrePosition", "Y",
-                                        core::CsdEditorSession::formatFloat4(preY))) {
+                                        core::CsdEditorSession::formatFloat4(preY), "",
+                                        context.mergeKey.toStdString())) {
                                     ++applied;
                                 } else {
                                     preOk = false;
@@ -794,7 +806,8 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                                                      "PositionPercentYEnabled",
                                                      "PositionPercentXEnable",
                                                      "PositionPercentYEnable"}) {
-                                if (nodeEdit.setAttr(path, name, "True")) ++applied;
+                                if (nodeEdit.setAttr(path, name, "True", "", context.mergeKey.toStdString()))
+                                    ++applied;
                             }
                             changedGroup = true;
                         }
@@ -823,7 +836,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                     bool changedGroup = false;
                     if (std::fabs(current->size.x - w) >= 1e-4f ||
                         std::fabs(current->size.y - h) >= 1e-4f) {
-                        if (!nodeEdit.setSize(path, w, h)) {
+                        if (!nodeEdit.setSize(path, w, h, context.mergeKey.toStdString())) {
                             ok = false;
                         } else {
                             ++applied;
@@ -840,7 +853,8 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                             bool preOk = true;
                             if (nodeEdit.setChildAttr(
                                     path, "PreSize", "X",
-                                    core::CsdEditorSession::formatFloat4(preW))) {
+                                    core::CsdEditorSession::formatFloat4(preW), "",
+                                    context.mergeKey.toStdString())) {
                                 ++applied;
                             } else {
                                 preOk = false;
@@ -848,7 +862,8 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                             if (preOk) {
                                 if (nodeEdit.setChildAttr(
                                         path, "PreSize", "Y",
-                                        core::CsdEditorSession::formatFloat4(preH))) {
+                                        core::CsdEditorSession::formatFloat4(preH), "",
+                                        context.mergeKey.toStdString())) {
                                     ++applied;
                                 } else {
                                     preOk = false;
@@ -869,7 +884,8 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                                                      "PercentHeightEnabled",
                                                      "PercentWidthEnable",
                                                      "PercentHeightEnable"}) {
-                                if (nodeEdit.setAttr(path, name, "True")) ++applied;
+                                if (nodeEdit.setAttr(path, name, "True", "", context.mergeKey.toStdString()))
+                                    ++applied;
                             }
                             changedGroup = true;
                         }
@@ -896,9 +912,11 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                     xml == "HorizontalEdge" ? current->horizontalEdge
                                             : current->verticalEdge;
                 if (previous == requested) return;
-                const bool changed = requested.empty()
-                                         ? nodeEdit.removeAttr(path, xml)
-                                         : nodeEdit.setAttr(path, xml, requested);
+                const bool changed =
+                    requested.empty()
+                        ? nodeEdit.removeAttr(path, xml, "", context.mergeKey.toStdString())
+                        : nodeEdit.setAttr(path, xml, requested, "",
+                                           context.mergeKey.toStdString());
                 if (!changed) {
                     ok = false;
                     return;
@@ -920,11 +938,12 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                                           ? current->stretchWidthEnabled
                                           : current->stretchHeightEnabled;
                 if (previous == requested) return;
-                const bool changed = requested
-                                         ? nodeEdit.setAttr(
-                                               path, xml,
-                                               core::CsdEditorSession::formatBool(true))
-                                         : nodeEdit.removeAttr(path, xml);
+                const bool changed =
+                    requested
+                        ? nodeEdit.setAttr(path, xml,
+                                           core::CsdEditorSession::formatBool(true), "",
+                                           context.mergeKey.toStdString())
+                        : nodeEdit.removeAttr(path, xml, "", context.mergeKey.toStdString());
                 if (!changed) {
                     ok = false;
                     return;
@@ -936,10 +955,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
             if (ok && hasStretchHeight) applyStretch("StretchHeightEnable", stretchHeight);
 
             if (!ok) {
-                while (applied > 0) {
-                    nodeEdit.undo();
-                    --applied;
-                }
+                rollbackPartialWrites(nodeEdit, applied, context.mergeKey.toStdString());
                 return ToolResult::failure(QStringLiteral("CONFLICT"),
                                            QStringLiteral("布局写入失败。"));
             }
@@ -952,7 +968,7 @@ void registerTransformTools(ToolRegistry& registry, AgentBridge& bridge) {
                 review.insert(QStringLiteral("nodeName"), nodeName);
                 review.insert(QStringLiteral("action"), QStringLiteral("set_layout"));
                 review.insert(QStringLiteral("changes"), changes);
-                bridge.recordNodeChange(context.turnId, review);
+                recordNodeChange(bridge, context, review);
             }
 
             ToolResult result;

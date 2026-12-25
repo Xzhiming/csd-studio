@@ -19,6 +19,16 @@ QString projectTag(const QString& projectRoot);
 bool looksSecretKey(const QString& key);
 QJsonValue redactValue(const QJsonValue& value, int depth);
 QString boundedText(const QString& text);
+// Masks secrets that appear inline in a command line (API keys, bearer
+// tokens, key=value assignments) before the text reaches the audit file.
+QString redactInlineSecrets(const QString& text);
+// For the CLI permission callback: the tool being requested (Bash, Read, ...)
+// and a bounded, redacted summary of its input. Recorded as explicit audit
+// fields because the params JSON is truncated at kAuditTextLimit, which can
+// cut tool_name off when a long command is serialized first.
+QString cliPermissionTarget(const QJsonObject& arguments);
+QString cliPermissionSummary(const QJsonObject& arguments);
+void addCliPermissionAuditFields(QJsonObject& entry, const QJsonObject& arguments);
 QByteArray compactJson(const QJsonObject& object);
 QJsonObject rpcError(const QJsonValue& id, int code, const QString& message,
                      const QJsonObject& data = QJsonObject());

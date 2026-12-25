@@ -30,6 +30,8 @@ public:
 
     QJsonObject previewState() const override;
     QImage captureViewport(bool includeOverlay, QString* errorOut) override;
+    bool renderViewport(const ViewportRenderOptions& options, ViewportRenderOutput* out,
+                        QString* errorOut, QString* errorCodeOut = nullptr) override;
     bool alignNodes(const QString& docId, const std::vector<std::vector<int>>& paths,
                     const QString& mode, const QString& relativeTo,
                     QString* errorOut) override;

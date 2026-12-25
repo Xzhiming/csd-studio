@@ -2,7 +2,7 @@
 
 面向 Cocos Studio v3.10 工程的 macOS 原生编辑器（**C++17 + Qt 6**），可直接打开、编辑、保存 `.csd` / `.csi`，并在进程内导出 `.csb` / JSON。
 
-当前版本：**1.7.1**
+当前版本：**1.8.0**
 
 - **无损编辑**：只替换改动的字节，未改动的属性顺序、缩进、换行与 XML 实体逐字节保留，所有编辑可撤销。
 - **原生性能**：画布基于 `QWidget` + `QPainter` 按需重绘，静止时不占 CPU/GPU。
@@ -64,7 +64,7 @@
 - `.plist` 图集可展开显示散图，双击预览，拖入画布或对象结构创建 Sprite。
 - 工程内的图片（PNG / JPG）可直接从资源树或 Finder 拖到画布或对象结构，自动创建对应贴图的 Sprite 并按原图尺寸铺满；被 `.csi` 打包的写成 `MarkedSubImage`，散图写成 `Normal`。
 - 右键新建、导入、重命名、删除、打开所在文件夹；重命名 / 删除前扫描全工程引用，仍被引用则阻止；手动刷新会重载未修改的文档、图集编辑器与纹理缓存。
-- **图集编辑器（`.csi`）**：子图列表、实时打包预览、批量拖入、点选子图；可设置导出格式、MaxRects 排序、间隔、尺寸、旋转与裁剪透明边，一键生成 `.plist` + PNG / JPG。
+- **图集编辑器（`.csi`）**：子图列表、实时打包预览、批量拖入、点选子图；可设置导出格式、MaxRects 排序、间隔、宽高（各自 2 的幂次，可不相等）、旋转与裁剪透明边，一键生成 `.plist` + PNG / JPG。
 
 ### 导出与检查
 
@@ -131,6 +131,14 @@ ctest --test-dir build --output-on-failure
 # 资源引用检查：有缺失退出码 1，未挂载工程退出码 2
 COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> ./build/CSDStudio --audit-resources
 # stdout 只有一行汇总；缺失明细与分段耗时（enumerate/parse/plist/resolve）在 stderr
+
+# 无头 CLI（不需要打开窗口；无显示环境自动使用 offscreen）
+./build/CSDStudio --cli lint <file.csd> [--json]
+./build/CSDStudio --cli audit [--json]
+./build/CSDStudio --cli export <file.csd> --out <file> [--format csb|json] [--json]
+./build/CSDStudio --cli render <file.csd> --out <file.png> [--node-path 0/2] \
+  [--device 750x1334] [--design 1334x750] [--frame N] [--max-edge 1024] [--transparent] [--json]
+# 退出码：0 成功；1 有告警/问题；2 参数或读写错误
 
 # 编译单个文件 / 静态检查（不产生产物）
 ./build/csd2csb/csd2csb input.csd out.csb

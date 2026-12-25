@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <memory>
 #include <vector>
 
@@ -140,6 +141,21 @@ public:
     QString mcpConfigPath(const Turn& turn);
     void removeMcpConfig(const QString& turnId);
 
+    // One-click external MCP setup: merges this turn's `csdstudio` server into
+    // `<projectRoot>/.mcp.json` and `<projectRoot>/.cursor/mcp.json` without
+    // dropping other servers. Both files are chmod 0600 on POSIX. Returns false
+    // without modifying either file when an existing file is not a JSON object.
+    // `backups`, when given, receives the pre-write state of every target so the
+    // caller can restore the user's original files when the session ends.
+    bool writeExternalMcpConfig(const Turn& turn, const QString& projectRoot,
+                                QStringList* writtenPaths = nullptr,
+                                QString* errorOut = nullptr,
+                                QVector<ExternalMcpBackup>* backups = nullptr);
+    // Restore files captured by writeExternalMcpConfig: overwrite files that
+    // existed before, delete files this session created.
+    bool restoreExternalMcpConfig(const QVector<ExternalMcpBackup>& backups,
+                                  QString* errorOut = nullptr);
+
     // Tests and UI can redirect audit output away from the real app-data dir.
     void setAuditDirectory(const QString& directory);
     // Root holding sessions/<id>/; the history picker lists transcripts under it.
@@ -219,7 +235,7 @@ private:
     // tool.call, so a refused call is distinguishable from a tier restriction.
     void logToolConfirmation(const Turn& turn, const QString& tool,
                              const QString& callId, const QString& decision,
-                             qint64 durationMs);
+                             qint64 durationMs, const QJsonObject& arguments);
     // Session directory for the current project root, created on demand.
     QString ensureAuditSession();
     void beginSessionTurn(const Turn& turn);

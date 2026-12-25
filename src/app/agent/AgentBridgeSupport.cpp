@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -62,6 +63,89 @@ QString boundedText(const QString& text) {
     return compact.size() > kAuditTextLimit
                ? compact.left(kAuditTextLimit) + QStringLiteral("…")
                : compact;
+}
+
+QString redactInlineSecrets(const QString& text) {
+    QString out = text;
+    static const QRegularExpression anthropicKey(
+        QStringLiteral("\\bsk-ant-[A-Za-z0-9_-]{8,}\\b"));
+    out.replace(anthropicKey, QStringLiteral("sk-ant-***"));
+    // Authorization headers carry any scheme (Bearer, Basic, or a raw token).
+    static const QRegularExpression authHeader(
+        QStringLiteral("(?i)\\b(authorization)\\s*[:=]\\s*(?:(?:bearer|basic)\\s+)?"
+                       "[A-Za-z0-9._~+/=.-]+"));
+    out.replace(authHeader, QStringLiteral("Authorization: ***"));
+    static const QRegularExpression bearer(
+        QStringLiteral("\\bBearer\\s+[A-Za-z0-9._~+/-]{8,}=*"),
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(bearer, QStringLiteral("Bearer ***"));
+    static const QRegularExpression basicAuth(
+        QStringLiteral("\\bBasic\\s+[A-Za-z0-9+/=]{8,}"),
+        QRegularExpression::CaseInsensitiveOption);
+    out.replace(basicAuth, QStringLiteral("Basic ***"));
+
+    // --flag=value / --flag value forms: a leading dash is what makes a bare
+    // word like `grep token file` stay readable.
+    static const QRegularExpression flagAssignment(
+        QStringLiteral("(?i)(--?(?:password|passwd|token|secret|api[-_]?key))"
+                       "\\s*([=:]\\s*|\\s+)(\"[^\"]*\"|'[^']*'|\\S+)"));
+    // key=value / key: value forms without a dash require an explicit separator
+    // so ordinary prose containing "token" is not masked.
+    static const QRegularExpression keyAssignment(
+        QStringLiteral("(?i)\\b(password|passwd|token|secret|api[-_]?key)"
+                       "\\s*([=:])\\s*(\"[^\"]*\"|'[^']*'|\\S+)"));
+    auto mask = [&out](const QRegularExpression& pattern) {
+        QString masked;
+        qsizetype last = 0;
+        QRegularExpressionMatchIterator it = pattern.globalMatch(out);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch match = it.next();
+            masked += out.mid(last, match.capturedStart() - last);
+            masked += match.captured(1) + match.captured(2) + QStringLiteral("***");
+            last = match.capturedEnd();
+        }
+        if (last > 0) {
+            masked += out.mid(last);
+            out = masked;
+        }
+    };
+    mask(flagAssignment);
+    mask(keyAssignment);
+    return out;
+}
+
+QString cliPermissionTarget(const QJsonObject& arguments) {
+    return arguments.value(QStringLiteral("tool_name")).toString().trimmed();
+}
+
+QString cliPermissionSummary(const QJsonObject& arguments) {
+    const QString target = cliPermissionTarget(arguments);
+    const QJsonObject input = arguments.value(QStringLiteral("input")).toObject();
+    QString detail;
+    if (target == QLatin1String("Bash") || input.contains(QStringLiteral("command"))) {
+        const QString command = input.value(QStringLiteral("command")).toString();
+        const QString description = input.value(QStringLiteral("description")).toString();
+        detail = description.isEmpty() ? command
+                                       : description + QStringLiteral(": ") + command;
+    } else if (input.contains(QStringLiteral("file_path"))) {
+        detail = input.value(QStringLiteral("file_path")).toString();
+    } else if (input.contains(QStringLiteral("pattern"))) {
+        detail = input.value(QStringLiteral("pattern")).toString();
+        const QString path = input.value(QStringLiteral("path")).toString();
+        if (!path.isEmpty()) detail += QStringLiteral(" in ") + path;
+    } else if (input.contains(QStringLiteral("url"))) {
+        detail = input.value(QStringLiteral("url")).toString();
+    } else {
+        detail = QString::fromUtf8(compactJson(redactValue(input, 0).toObject()));
+    }
+    return boundedText(redactInlineSecrets(detail));
+}
+
+void addCliPermissionAuditFields(QJsonObject& entry, const QJsonObject& arguments) {
+    const QString target = cliPermissionTarget(arguments);
+    if (target.isEmpty()) return;
+    entry.insert(QStringLiteral("cliTool"), target);
+    entry.insert(QStringLiteral("cliSummary"), cliPermissionSummary(arguments));
 }
 
 QByteArray compactJson(const QJsonObject& object) {

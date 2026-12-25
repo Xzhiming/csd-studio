@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CSDStudio VERSION 1.7.1 LANGUAGES CXX)
+project(CSDStudio VERSION 1.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -107,6 +107,8 @@ add_executable(CSDStudio
     src/app/main.cpp
     src/app/SmokeRunner.h
     src/app/SmokeRunner.cpp
+    src/app/HeadlessCli.h
+    src/app/HeadlessCli.cpp
     src/app/EditorDocument.h
     src/app/EditorDocument.cpp
     src/app/document/DocumentViewState.h
@@ -143,6 +145,7 @@ add_executable(CSDStudio
     src/app/viewport/SceneViewportSupport.cpp
     src/app/viewport/SceneViewportCamera.cpp
     src/app/viewport/SceneViewportRender.cpp
+    src/app/viewport/SceneViewportCapture.cpp
     src/app/viewport/SceneViewportInput.cpp
     src/app/viewport/SceneViewportAlign.cpp
     src/app/panels/HierarchyPanel.h
@@ -195,12 +198,17 @@ add_executable(CSDStudio
     src/app/agent/AgentToolSupport.h
     src/app/agent/AgentToolSupport.cpp
     src/app/agent/AgentToolsRead.cpp
+    src/app/agent/AgentCaptureGrid.h
+    src/app/agent/AgentCaptureGrid.cpp
     src/app/agent/AgentToolsTransform.cpp
     src/app/agent/AgentToolsStructure.cpp
     src/app/agent/AgentToolsSelection.cpp
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
     src/app/agent/AgentToolsAtlas.cpp
+    src/app/agent/AgentNodePatch.h
+    src/app/agent/AgentNodePatch.cpp
+    src/app/agent/AgentToolsPatch.cpp
 
     src/app/agent/AgentToolsTimeline.cpp
 
@@ -405,6 +413,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME agent_skill_sync
              COMMAND ${Python3_EXECUTABLE}
                      ${CMAKE_CURRENT_SOURCE_DIR}/packaging/agent/skills/check_sync.py)
+    add_test(NAME headless_cli
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_headless_cli.py
+                     $<TARGET_FILE:CSDStudio>)
+    set_tests_properties(headless_cli PROPERTIES
+                         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 add_executable(test_csdstudio_core
     tests/test_csdstudio_core.cpp
@@ -657,6 +671,7 @@ add_executable(test_scene_viewport
     src/app/viewport/SceneViewportSupport.cpp
     src/app/viewport/SceneViewportCamera.cpp
     src/app/viewport/SceneViewportRender.cpp
+    src/app/viewport/SceneViewportCapture.cpp
     src/app/viewport/SceneViewportInput.cpp
     src/app/viewport/SceneViewportAlign.cpp
     src/renderer/AssetCache.cpp
@@ -724,12 +739,17 @@ add_executable(test_agent_bridge
     src/app/agent/AgentToolSupport.h
     src/app/agent/AgentToolSupport.cpp
     src/app/agent/AgentToolsRead.cpp
+    src/app/agent/AgentCaptureGrid.h
+    src/app/agent/AgentCaptureGrid.cpp
     src/app/agent/AgentToolsTransform.cpp
     src/app/agent/AgentToolsStructure.cpp
     src/app/agent/AgentToolsSelection.cpp
     src/app/agent/AgentToolsAppearance.cpp
     src/app/agent/AgentToolsResource.cpp
     src/app/agent/AgentToolsAtlas.cpp
+    src/app/agent/AgentNodePatch.h
+    src/app/agent/AgentNodePatch.cpp
+    src/app/agent/AgentToolsPatch.cpp
 
     src/app/agent/AgentToolsTimeline.cpp
 

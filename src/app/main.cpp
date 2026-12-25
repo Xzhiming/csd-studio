@@ -1,10 +1,12 @@
 #include <QApplication>
+#include <QByteArray>
 #include <QDir>
 #include <QIcon>
 #include <QSettings>
 #include <cstdio>
 #include <filesystem>
 
+#include "app/HeadlessCli.h"
 #include "app/MainWindow.h"
 #include "app/PathUtils.h"
 #include "app/ResourceAudit.h"
@@ -13,6 +15,13 @@
 #include "core/workspace/WorkspacePaths.h"
 
 int main(int argc, char* argv[]) {
+    // Headless commands must work on machines without a display: default to the
+    // offscreen platform unless the caller picked one explicitly.
+    const bool headlessCli = csdstudio::app::HeadlessCli::isInvocation(argc, argv);
+    if (headlessCli && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+    }
+
     QApplication app(argc, argv);
     // applicationName is also used for the QSettings file name, so keep it free of spaces;
     // the user-visible name is set separately.
@@ -43,6 +52,18 @@ int main(int argc, char* argv[]) {
         if (!lastDir.isEmpty() && QDir(lastDir).exists()) {
             paths.setCsdRoot(csdstudio::pathFromQString(lastDir));
         }
+    }
+
+    if (headlessCli) {
+        const csdstudio::app::HeadlessCli::Result result =
+            csdstudio::app::HeadlessCli::run(argc, argv, paths);
+        if (!result.stdoutText.isEmpty()) {
+            std::fputs(result.stdoutText.toLocal8Bit().constData(), stdout);
+        }
+        if (!result.stderrText.isEmpty()) {
+            std::fputs(result.stderrText.toLocal8Bit().constData(), stderr);
+        }
+        return result.exitCode;
     }
 
     // Terminal-only workspace audit: prints every missing resource reference and exits.
