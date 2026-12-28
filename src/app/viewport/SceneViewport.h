@@ -201,6 +201,10 @@ private:
         // The ProjectNode's own scale and rotation live in localToWorld, so this
         // rect stays the unscaled content box.
         QRectF contentRect;
+        // Union of every descendant's box, in this node's local space. Painted as
+        // a separate "children range" outline; never used as the node's own size
+        // box or for picking, so it cannot shadow siblings at the same level.
+        QRectF descendantBounds;
     };
 
     enum class DragMode {
@@ -229,11 +233,12 @@ private:
                                bool* any);
     // Selection box used by the gizmo and the resize / rotate hit tests.
     // Node and ProjectNode use the 52×52 icon centered on the anchor.
-    // Other nodes use contentRect when set, otherwise (0,0)-(W,H).
+    // Other nodes use their own (0,0)-(W,H) box.
     QRectF manipulatorLocalRect(const RenderedItem& item) const;
-    // Union this node's own box with every descendant, in the node's local space,
-    // so a selected parent can move, scale, and rotate together with its children.
-    void includeDescendantBounds(const csdstudio::core::SceneNode& node, QSizeF sz);
+    // Union every descendant's box into a rect in the node's local space, stored
+    // separately from the node's own box so the children's extent can be shown
+    // without changing the node's size frame or hit area.
+    void computeDescendantBounds(const csdstudio::core::SceneNode& node);
     // Engine design-resolution space for the selected device: fixed design height
     // (750 for wider-than-16:10 screens, 1000 otherwise) with the width following
     // the device aspect. This is the parent size the runtime lays the root out in.

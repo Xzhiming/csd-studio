@@ -261,7 +261,7 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
     const float effectiveOpacity = parentOpacity * (static_cast<float>(nodeAlpha) / 255.0f);
 
     if (collectPickList && !node.isSceneRoot) {
-        RenderedItem item{node.scenePath, sz, nodeWorld, {}};
+        RenderedItem item{node.scenePath, sz, nodeWorld, {}, {}};
         // The nested picture follows Scale and RotationSkew, not Size (often 0).
         // The content box is what the selection handles grab.
         if (node.ctype == "ProjectNodeObjectData") {
@@ -328,7 +328,7 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
     if (collectPickList && !node.isSceneRoot && !node.children.empty() &&
         node.ctype != "SingleNodeObjectData" &&
         !(node.ctype == "ProjectNodeObjectData" && hasProjectNodeDescendant(node))) {
-        includeDescendantBounds(node, sz);
+        computeDescendantBounds(node);
     }
 
     // Editor icon is paint-only: it sits above this node's children, and does
@@ -934,6 +934,22 @@ void SceneViewport::drawSelectionGizmo(QPainter& p) {
     const QRectF box = manipulatorLocalRect(targetItem);
 
     p.save();
+    // The children's overall range is a separate outline in its own style:
+    // the solid frame with handles stays the node's own size, so resizing a
+    // parent never looks as if its Size had swallowed every child.
+    const QRectF childBox = targetItem.descendantBounds.normalized();
+    if ((childBox.width() > 0.5 || childBox.height() > 0.5) &&
+        !box.adjusted(-0.5, -0.5, 0.5, 0.5).contains(childBox)) {
+        QPolygonF childPoly;
+        childPoly << toScreen.map(QPointF(childBox.left(), childBox.top()))
+                  << toScreen.map(QPointF(childBox.right(), childBox.top()))
+                  << toScreen.map(QPointF(childBox.right(), childBox.bottom()))
+                  << toScreen.map(QPointF(childBox.left(), childBox.bottom()));
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(79, 156, 255, 210), 1.0, Qt::DashLine));
+        p.drawPolygon(childPoly);
+    }
+
     // Bounding polygon in screen space
     if (box.width() > 0.5 || box.height() > 0.5) {
         QPolygonF poly;

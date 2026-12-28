@@ -10,6 +10,7 @@
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QSet>
@@ -98,6 +99,17 @@ public:
         resourceDropHandler;
 
 protected:
+    // Rapid clicks on the visibility / lock icons (columns 1 and 2) must not be
+    // mistaken for a double-click that expands or collapses the tree item.
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        const QModelIndex index = indexAt(event->position().toPoint());
+        if (index.isValid() && index.column() != 0) {
+            event->accept();
+            return;
+        }
+        QTreeWidget::mouseDoubleClickEvent(event);
+    }
+
     static DropPos dropPosForPoint(QTreeWidget* tree, QPoint pos, QTreeWidgetItem** targetOut) {
         QTreeWidgetItem* target = tree->itemAt(pos);
         if (targetOut) *targetOut = target;

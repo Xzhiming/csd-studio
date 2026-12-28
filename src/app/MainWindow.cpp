@@ -1280,6 +1280,11 @@ bool MainWindow::openCsdFileInternal(const QString& filePath, bool showErrors) {
     }
     doc->runLint(csdLinter_);
 
+    // Anchor compensation must use the size the canvas actually draws (e.g. a
+    // Sprite's texture size), not a possibly stale CSD <Size>.
+    doc->setNodeContentSizeResolver(
+        csdstudio::renderer::makeNodeContentSizeResolver(assetCache_));
+
     // Select first child of root (or root itself) by default for immediate inspection
     if (const auto* root = doc->session().sceneRoot()) {
         if (!root->children.empty()) {

@@ -314,38 +314,7 @@ QPointF SceneViewport::worldToScreen(QPointF worldPt) const {
 }
 
 QSizeF SceneViewport::computeEffectiveNodeSize(const csdstudio::core::SceneNode& node) {
-    // In cocos2d-x a Sprite always renders at its texture's natural pixel size
-    // (scaled only by ScaleX/ScaleY), even if the CSD still carries an older <Size>
-    // from before the art asset was replaced on disk.
-    if (node.ctype == "SpriteObjectData") {
-        QImage img = assetCache_->getSpriteImage(node.fileData);
-        if (!img.isNull()) return QSizeF(img.width(), img.height());
-    }
-    if (node.size.x > 0.0f || node.size.y > 0.0f) {
-        return QSizeF(node.size.x, node.size.y);
-    }
-    if (node.ctype == "ImageViewObjectData") {
-        QImage img = assetCache_->getSpriteImage(node.fileData);
-        if (!img.isNull()) return QSizeF(img.width(), img.height());
-    } else if (node.ctype == "ButtonObjectData") {
-        QImage img = assetCache_->getSpriteImage(node.normalFileData);
-        if (!img.isNull()) return QSizeF(img.width(), img.height());
-    } else if (node.ctype == "LoadingBarObjectData") {
-        QImage img = assetCache_->getSpriteImage(node.imageFileData);
-        if (!img.isNull()) return QSizeF(img.width(), img.height());
-    } else if (node.ctype == "TextAtlasObjectData" && node.charWidth > 0 && node.charHeight > 0) {
-        const int chars = QString::fromStdString(node.labelText).size();
-        if (chars > 0) {
-            return QSizeF(static_cast<double>(chars * node.charWidth), node.charHeight);
-        }
-    } else if (csdstudio::core::isSpineNode(node) && !node.fileData.path.empty()) {
-        if (const auto* skeleton = assetCache_->getSpineSkeleton(node.fileData.path)) {
-            if (skeleton->width > 1.0 && skeleton->height > 1.0) {
-                return QSizeF(skeleton->width, skeleton->height);
-            }
-        }
-    }
-    return QSizeF(0.0, 0.0);
+    return assetCache_->contentSizeForNode(node);
 }
 
 void SceneViewport::accumulateSceneBounds(const csdstudio::core::SceneNode& node,
@@ -414,14 +383,10 @@ QRectF SceneViewport::manipulatorLocalRect(const RenderedItem& item) const {
             }
         }
     }
-    if (!item.contentRect.isNull()) {
-        const QRectF box = item.contentRect.normalized();
-        if (box.width() > 0.5 || box.height() > 0.5) return box;
-    }
     return QRectF(0, 0, item.effectiveSize.width(), item.effectiveSize.height());
 }
 
-void SceneViewport::includeDescendantBounds(const csdstudio::core::SceneNode& node, QSizeF sz) {
+void SceneViewport::computeDescendantBounds(const csdstudio::core::SceneNode& node) {
     if (node.children.empty()) return;
     RenderedItem* self = nullptr;
     for (auto& item : pickItems_) {
@@ -443,10 +408,6 @@ void SceneViewport::includeDescendantBounds(const csdstudio::core::SceneNode& no
         bounds = any ? bounds.united(normalized) : normalized;
         any = true;
     };
-    if (sz.width() > 0.5 || sz.height() > 0.5) {
-        add(QRectF(0, 0, sz.width(), sz.height()));
-    }
-    if (!self->contentRect.isNull()) add(self->contentRect);
 
     for (const auto& item : pickItems_) {
         if (!pathIsDescendant(item.scenePath, node.scenePath)) continue;
@@ -456,7 +417,7 @@ void SceneViewport::includeDescendantBounds(const csdstudio::core::SceneNode& no
         if (local.width() <= 0.5 && local.height() <= 0.5) continue;
         add(inv.mapRect(item.localToWorld.mapRect(local)));
     }
-    if (any) self->contentRect = bounds;
+    if (any) self->descendantBounds = bounds;
 }
 
 QTransform SceneViewport::computeNodeToParent(const csdstudio::core::SceneNode& node, QSizeF nodeSize) const {

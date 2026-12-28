@@ -3,11 +3,13 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
+#include <QHeaderView>
 #include <QImage>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include <cassert>
@@ -282,6 +284,44 @@ void testImageDropRequestsSprite() {
     assert(receivedIndex == -1);    // appended
 }
 
+// Rapid clicks on the eye icon toggle visibility; the second click of a fast
+// double-click must not be treated as a tree expand/collapse gesture.
+void testEyeDoubleClickDoesNotToggleExpand() {
+    app::EditorDocument doc;
+    app::HierarchyPanel panel;
+    QTreeWidget* tree = preparePanel(panel, doc);
+
+    QTreeWidgetItem* root = tree->topLevelItem(0);
+    QTreeWidgetItem* sprite = root->child(0);
+    tree->expandAll();
+    QApplication::processEvents();
+    assert(sprite->isExpanded());
+
+    const QRect row = tree->visualItemRect(sprite);
+    const int eyeX = tree->header()->sectionViewportPosition(1) + tree->columnWidth(1) / 2;
+    const QPoint eyePos(eyeX, row.center().y());
+    QWidget* viewport = tree->viewport();
+
+    auto send = [&](QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(eyePos), QPointF(viewport->mapToGlobal(eyePos)), button,
+                          buttons, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &event);
+    };
+
+    const bool before = doc.session().nodeAt({0})->visible;
+    send(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    assert(doc.session().nodeAt({0})->visible != before);
+    send(QEvent::MouseButtonDblClick, Qt::LeftButton, Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+
+    // The fast second click toggles visibility again but must leave the branch open.
+    assert(sprite->isExpanded());
+    assert(doc.session().nodeAt({0})->visible == before);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -292,5 +332,6 @@ int main(int argc, char** argv) {
     testCopyMenuDoesNotDuplicate();
     testCollapseParentCollapsesDescendants();
     testImageDropRequestsSprite();
+    testEyeDoubleClickDoesNotToggleExpand();
     return 0;
 }

@@ -1157,6 +1157,99 @@ void testOmittedMarginsReturnAfterMove() {
     assert(session.nodeAt({1})->topMargin == -10);
 }
 
+void testAnchorChangeKeepsVisualPosition() {
+    CsdEditorSession session;
+    assert(session.loadFromString(R"(<GameProjectFile><Content ctype="GameProjectContent"><Content>
+      <ObjectData Name="Root" ctype="GameNodeObjectData">
+        <Size X="400" Y="300" />
+        <Children>
+          <AbstractNodeData Name="Img" LeftMargin="50.0000" RightMargin="250.0000" TopMargin="175.0000" BottomMargin="75.0000" ctype="ImageViewObjectData">
+            <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="100" Y="100" />
+            <PrePosition X="0.2500" Y="0.3333" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Scaled" ctype="ImageViewObjectData">
+            <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="200" Y="150" />
+            <Scale ScaleX="0.5" ScaleY="0.5" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Rotated" RotationSkewX="90.0000" RotationSkewY="90.0000" ctype="ImageViewObjectData">
+            <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="300" Y="200" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content></Content></GameProjectFile>)"));
+
+    // Anchor (0.5,0.5) -> (0,0): the box left/bottom (50,75) must stay put, so the
+    // anchor position moves by (0.5*100, 0.5*50) = (50, 25).
+    assert(session.setNodeAnchor({0}, 0.0f, 0.0f));
+    const SceneNode* img = session.nodeAt({0});
+    assert(std::fabs(img->position.x - 50.0f) < 1e-3f);
+    assert(std::fabs(img->position.y - 75.0f) < 1e-3f);
+    assert(std::fabs(img->leftMargin - 50.0f) < 1e-3f);
+    assert(std::fabs(img->bottomMargin - 75.0f) < 1e-3f);
+    assert(std::fabs(img->prePosition.x - 0.125f) < 1e-3f);
+    assert(std::fabs(img->prePosition.y - 0.25f) < 1e-3f);
+    assert(session.undo());
+    assert(std::fabs(session.nodeAt({0})->position.x - 100.0f) < 1e-3f);
+
+    // Scale 0.5 scales the anchor shift too: (0.5*100, 0.5*50) * 0.5 = (25, 12.5).
+    assert(session.setNodeAnchor({1}, 1.0f, 1.0f));
+    const SceneNode* scaled = session.nodeAt({1});
+    assert(std::fabs(scaled->position.x - 225.0f) < 1e-3f);
+    assert(std::fabs(scaled->position.y - 162.5f) < 1e-3f);
+
+    // 90-degree rotation turns the anchor shift (50, 0) into (0, 50).
+    assert(session.setNodeAnchor({2}, 0.0f, 0.5f));
+    const SceneNode* rotated = session.nodeAt({2});
+    assert(std::fabs(rotated->position.x - 300.0f) < 1e-3f);
+    assert(std::fabs(rotated->position.y - 250.0f) < 1e-3f);
+}
+
+void testAnchorCompensationUsesResolvedContentSize() {
+    CsdEditorSession session;
+    assert(session.loadFromString(R"(<GameProjectFile><Content ctype="GameProjectContent"><Content>
+      <ObjectData Name="Root" ctype="GameNodeObjectData">
+        <Size X="400" Y="300" />
+        <Children>
+          <AbstractNodeData Name="Tex" ctype="SpriteObjectData">
+            <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="100" Y="100" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content></Content></GameProjectFile>)"));
+    const auto spritePath = std::vector<int>{0};
+
+    // No resolver: compensation falls back to the CSD <Size> (100x50).
+    assert(session.setNodeAnchor(spritePath, 0.0f, 0.0f));
+    assert(std::fabs(session.nodeAt(spritePath)->position.x - 50.0f) < 1e-3f);
+    assert(std::fabs(session.nodeAt(spritePath)->position.y - 75.0f) < 1e-3f);
+    assert(session.undo());
+
+    // Resolver reports the texture size the canvas actually draws (64x32): the
+    // Sprite's anchor shift must use that, not the stale <Size>.
+    session.setNodeContentSizeResolver(
+        [](const SceneNode&) { return Vec2f{64.0f, 32.0f}; });
+    assert(session.setNodeAnchor(spritePath, 0.0f, 0.0f));
+    assert(std::fabs(session.nodeAt(spritePath)->position.x - 68.0f) < 1e-3f);
+    assert(std::fabs(session.nodeAt(spritePath)->position.y - 84.0f) < 1e-3f);
+    assert(session.undo());
+
+    // Anchor-only applyNodeTransform (agent path) compensates the same way.
+    TransformEdit edit;
+    edit.hasAnchor = true;
+    edit.anchor = Vec2f{1.0f, 1.0f};
+    assert(session.applyNodeTransform(spritePath, edit, "Set Node Transform", {}));
+    assert(std::fabs(session.nodeAt(spritePath)->position.x - 132.0f) < 1e-3f);
+    assert(std::fabs(session.nodeAt(spritePath)->position.y - 116.0f) < 1e-3f);
+    assert(session.undo());
+
+    // A resolver that cannot resolve (0x0) falls back to the CSD <Size>.
+    session.setNodeContentSizeResolver(
+        [](const SceneNode&) { return Vec2f{0.0f, 0.0f}; });
+    assert(session.setNodeAnchor(spritePath, 0.0f, 0.0f));
+    assert(std::fabs(session.nodeAt(spritePath)->position.x - 50.0f) < 1e-3f);
+    assert(std::fabs(session.nodeAt(spritePath)->position.y - 75.0f) < 1e-3f);
+}
+
 void testUnrankedAttributesStayInPlace() {
     CsdEditorSession session;
     assert(session.loadFromString(kFixtureCsd));
@@ -2844,6 +2937,9 @@ int main() {
     run("testClipboardPasteAcrossDocuments", testClipboardPasteAcrossDocuments);
     run("testContainerScrollProperties", testContainerScrollProperties);
     run("testOmittedMarginsReturnAfterMove", testOmittedMarginsReturnAfterMove);
+    run("testAnchorChangeKeepsVisualPosition", testAnchorChangeKeepsVisualPosition);
+    run("testAnchorCompensationUsesResolvedContentSize",
+        testAnchorCompensationUsesResolvedContentSize);
     run("testUnrankedAttributesStayInPlace", testUnrankedAttributesStayInPlace);
     run("testMarginEditsMoveNode", testMarginEditsMoveNode);
     run("testTouchEnableStorage", testTouchEnableStorage);
