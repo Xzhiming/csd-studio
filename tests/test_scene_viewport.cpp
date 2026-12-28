@@ -666,6 +666,69 @@ void testOffscreenCapture(const QString& root) {
     }
 }
 
+void testBmFontRenderFillsBox(const QString& root) {
+    const QString ws = root + QStringLiteral("/bmfontws");
+    QDir().mkpath(ws + QStringLiteral("/cocosstudio"));
+    QDir().mkpath(ws + QStringLiteral("/res/fonts"));
+
+    // 10x10 red page holding a single 'A' glyph (10x10 cell, lineHeight 10).
+    QImage page(10, 10, QImage::Format_ARGB32);
+    page.fill(QColor(255, 0, 0, 255));
+    assert(page.save(ws + QStringLiteral("/res/fonts/test.png")));
+
+    QFile fnt(ws + QStringLiteral("/res/fonts/test.fnt"));
+    assert(fnt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    fnt.write("info face=\"Test\" size=10\n"
+              "common lineHeight=10 base=10 scaleW=10 scaleH=10 pages=1\n"
+              "page id=0 file=\"test.png\"\n"
+              "char id=65 x=0 y=0 width=10 height=10 xoffset=0 yoffset=0 xadvance=10 page=0 chnl=15\n");
+    fnt.close();
+
+    // "AA" is 20x10 natural, but the node's <Size> is 80x40. The renderer must
+    // stretch the label 4x per axis to fill <Size>, exactly like the real device's
+    // UITextBMFont::labelBMFontScaleChangedWithSize.
+    const QString csd =
+        QStringLiteral("<GameProjectFile><Content ctype=\"GameProjectContent\"><Content>"
+                       "<ObjectData Name=\"Root\" ctype=\"GameNodeObjectData\">"
+                       "<Size X=\"200\" Y=\"100\" /><Children>"
+                       "<AbstractNodeData Name=\"lbl\" ctype=\"TextBMFontObjectData\" LabelText=\"AA\">"
+                       "<Size X=\"80\" Y=\"40\" />"
+                       "<AnchorPoint ScaleX=\"0\" ScaleY=\"0\" />"
+                       "<Position X=\"0\" Y=\"0\" />"
+                       "<LabelBMFontFile_CNB Type=\"Normal\" Path=\"fonts/test.fnt\" Plist=\"\" />"
+                       "</AbstractNodeData>"
+                       "</Children></ObjectData>"
+                       "</Content></Content></GameProjectFile>");
+
+    core::WorkspacePaths paths(pathFromQString(ws));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(csd.toStdString()));
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(600, 400);
+
+    app::SceneViewport::RenderSpec spec;
+    spec.nodePath = {0};
+    spec.transparent = true;
+    spec.maxEdge = 800;
+    app::SceneViewport::RenderResult result;
+    QString error;
+    const QImage image = viewport.renderOffscreen(spec, &result, &error);
+    assert(!image.isNull() && error.isEmpty());
+    // The box is the stored <Size> (80x40), upscaled by the renderer's 4x cap.
+    assert(std::fabs(result.worldBounds.width() - 80.0) < 1e-3);
+    assert(std::fabs(result.worldBounds.height() - 40.0) < 1e-3);
+    assert(image.size() == QSize(320, 160));
+
+    // The stretched glyph ink must reach the far corner (proves it fills <Size>).
+    const QColor farCorner = image.pixelColor(315, 155);
+    assert(farCorner.red() > 240 && farCorner.green() < 15 && farCorner.blue() < 15);
+    const QColor center = image.pixelColor(160, 80);
+    assert(center.red() > 240 && center.alpha() == 255);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -697,6 +760,7 @@ int main(int argc, char** argv) {
     testAlignMixedParents(dir.path());
     testLayoutBounds(dir.path());
     testOffscreenCapture(dir.path());
+    testBmFontRenderFillsBox(dir.path());
     testFlipReflectsThroughAnchor();
     return 0;
 }

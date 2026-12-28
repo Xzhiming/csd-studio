@@ -72,6 +72,14 @@ public:
     // Loads and parses an AngelCode .fnt bitmap font + its page PNG.
     const BmFontAtlas* getBmFont(const csdstudio::core::ResourceSpec& fntRes);
 
+    // Natural (unscaled) layout size of a string in a .fnt bitmap font, mirroring
+    // cocos2d-x Label: a line advances by the summed xadvance of the glyphs the
+    // font actually contains (a missing glyph draws nothing and takes no advance),
+    // and the block height is lineCount * lineHeight. Returns (0,0) if the font
+    // cannot be loaded.
+    QSizeF measureBmFontText(const csdstudio::core::ResourceSpec& fntRes,
+                             const QString& text);
+
     // Loads and caches a referenced ProjectNode .csd session (read-only).
     const csdstudio::core::CsdEditorSession* getProjectNodeCsd(const std::string& relativeCsdPath);
 

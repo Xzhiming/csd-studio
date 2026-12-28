@@ -355,6 +355,30 @@ const BmFontAtlas* AssetCache::getBmFont(const csdstudio::core::ResourceSpec& fn
     return ptr;
 }
 
+QSizeF AssetCache::measureBmFontText(const csdstudio::core::ResourceSpec& fntRes, const QString& text) {
+    const BmFontAtlas* atlas = getBmFont(fntRes);
+    if (!atlas) return QSizeF(0.0, 0.0);
+
+    double maxWidth = 0.0;
+    double lineWidth = 0.0;
+    int lineCount = 1;
+    for (const uint ucs4 : text.toUcs4()) {
+        if (ucs4 == '\n') {
+            maxWidth = std::max(maxWidth, lineWidth);
+            lineWidth = 0.0;
+            ++lineCount;
+            continue;
+        }
+        if (ucs4 == '\r') continue;
+        const auto it = atlas->glyphs.find(ucs4);
+        // A char the font has no glyph for renders nothing and takes no advance
+        // (Label::recordPlaceholderInfo + `continue`), so it must not widen the line.
+        if (it != atlas->glyphs.end()) lineWidth += it->second.xadvance;
+    }
+    maxWidth = std::max(maxWidth, lineWidth);
+    return QSizeF(maxWidth, lineCount * static_cast<double>(atlas->lineHeight));
+}
+
 const csdstudio::core::CsdEditorSession* AssetCache::getProjectNodeCsd(const std::string& relativeCsdPath) {
     if (relativeCsdPath.empty()) return nullptr;
 
