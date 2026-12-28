@@ -126,6 +126,63 @@ constexpr const char* kMixedParentsXml = R"(<GameProjectFile>
   </Content></Content>
 </GameProjectFile>)";
 
+void testButtonDisabledDisplayUsesDisabledTexture(const QString& root) {
+    const QString csdRoot = QDir(root).filePath(QStringLiteral("cocosstudio"));
+    assert(QDir().mkpath(csdRoot));
+    QImage normal(40, 20, QImage::Format_ARGB32);
+    normal.fill(QColor(220, 30, 30));
+    QImage disabled(40, 20, QImage::Format_ARGB32);
+    disabled.fill(QColor(30, 30, 220));
+    assert(normal.save(QDir(csdRoot).filePath(QStringLiteral("btn_normal.png"))));
+    assert(disabled.save(QDir(csdRoot).filePath(QStringLiteral("btn_disabled.png"))));
+
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="400" Y="300" />
+      <Children>
+        <AbstractNodeData Name="Btn" ActionTag="1" ctype="ButtonObjectData" DisplayState="True">
+          <Size X="80" Y="40" />
+          <Position X="200" Y="150" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <NormalFileData Type="Normal" Path="btn_normal.png" Plist="" />
+          <DisabledFileData Type="Normal" Path="btn_disabled.png" Plist="" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(500, 400);
+    viewport.setShowGrid(false);
+    viewport.setShowRulers(false);
+
+    auto countTint = [&](bool wantRed) {
+        const QImage shot = viewport.grabViewport(false);
+        int hits = 0;
+        for (int y = 0; y < shot.height(); ++y) {
+            for (int x = 0; x < shot.width(); ++x) {
+                const QColor c = shot.pixelColor(x, y);
+                if (wantRed && c.red() > 180 && c.blue() < 80) ++hits;
+                if (!wantRed && c.blue() > 180 && c.red() < 80) ++hits;
+            }
+        }
+        return hits;
+    };
+
+    assert(countTint(true) > 100);
+    assert(countTint(false) == 0);
+
+    assert(doc.session().setNodeAttr({0}, "DisplayState", "False", "Toggle DisplayState"));
+    assert(countTint(false) > 100);
+    assert(countTint(true) == 0);
+}
+
 // Flip reflects the box through the anchor. Anchor (0.25, 0) on an 80×40 node at
 // (200, 100) stays put; the box swings to the other side of that point.
 void testFlipReflectsThroughAnchor() {
@@ -698,5 +755,6 @@ int main(int argc, char** argv) {
     testLayoutBounds(dir.path());
     testOffscreenCapture(dir.path());
     testFlipReflectsThroughAnchor();
+    testButtonDisabledDisplayUsesDisabledTexture(dir.path());
     return 0;
 }

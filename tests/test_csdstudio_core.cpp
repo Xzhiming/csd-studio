@@ -1492,6 +1492,75 @@ void testLayoutEdgeAttributeOrder() {
     assert(left < bottom && bottom < flip && flip < line.size());
 }
 
+void testDisplayStateAttributeOrder() {
+    // Original Cocos Studio writes DisplayState="False" between Scale9Height
+    // and ShadowOffsetX on a button tag.
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="btn" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="640.0000" Y="480.0000" />
+        <Children>
+          <AbstractNodeData Name="Btn" ActionTag="1" Tag="2" IconVisible="False" TouchEnable="True" FontSize="48" Scale9Enable="True" LeftEage="30" RightEage="30" TopEage="2" BottomEage="2" Scale9OriginX="30" Scale9OriginY="2" Scale9Width="578" Scale9Height="92" ShadowOffsetX="2.0000" ShadowOffsetY="-2.0000" ctype="ButtonObjectData">
+            <Size X="200.0000" Y="50.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+    assert(session.setNodeAttr({0}, "DisplayState", "False", "Toggle DisplayState"));
+    {
+        const std::string src = session.xmlDocument().source();
+        const auto ctype = src.find("ctype=\"ButtonObjectData\"");
+        const auto open = src.rfind("<AbstractNodeData", ctype);
+        assert(open != std::string::npos && ctype != std::string::npos);
+        const std::string line = src.substr(open, ctype - open);
+        const auto scale9 = line.find("Scale9Height=\"92\"");
+        const auto display = line.find("DisplayState=\"False\"");
+        const auto shadowX = line.find("ShadowOffsetX=\"2.0000\"");
+        const auto shadowY = line.find("ShadowOffsetY=\"-2.0000\"");
+        assert(scale9 != std::string::npos && display != std::string::npos);
+        assert(shadowX != std::string::npos && shadowY != std::string::npos);
+        assert(scale9 < display && display < shadowX && shadowX < shadowY);
+    }
+
+    // A DisplayState already written after the shadow offsets is moved back
+    // when the value is rewritten.
+    const char* misplaced = R"(<GameFile>
+  <PropertyGroup Name="btn" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="640.0000" Y="480.0000" />
+        <Children>
+          <AbstractNodeData Name="Btn" ActionTag="1" Tag="2" IconVisible="False" TouchEnable="True" FontSize="48" Scale9Enable="True" LeftEage="30" RightEage="30" TopEage="2" BottomEage="2" Scale9OriginX="30" Scale9OriginY="2" Scale9Width="578" Scale9Height="92" ShadowOffsetX="2.0000" ShadowOffsetY="-2.0000" DisplayState="False" ctype="ButtonObjectData">
+            <Size X="200.0000" Y="50.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+    CsdEditorSession moved;
+    assert(moved.loadFromString(misplaced));
+    assert(moved.setNodeAttr({0}, "DisplayState", "False", "Toggle DisplayState"));
+    {
+        const std::string src = moved.xmlDocument().source();
+        const auto display = src.find("DisplayState=\"False\"");
+        const auto shadowX = src.find("ShadowOffsetX=\"2.0000\"");
+        assert(display != std::string::npos && shadowX != std::string::npos);
+        assert(display < shadowX);
+    }
+
+    assert(session.setNodeAttr({0}, "DisplayState", "True", "Toggle DisplayState"));
+    assert(session.xmlDocument().source().find("DisplayState=") == std::string::npos);
+}
+
 void testAnimationParsingAndSampling() {
     const char* fixture = R"(<GameFile>
   <PropertyGroup Name="anim" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
@@ -2781,6 +2850,7 @@ int main() {
     run("testRestoredDefaultsAreOmitted", testRestoredDefaultsAreOmitted);
     run("testHorizontalEdgeInsertsBeforeMargins", testHorizontalEdgeInsertsBeforeMargins);
     run("testLayoutEdgeAttributeOrder", testLayoutEdgeAttributeOrder);
+    run("testDisplayStateAttributeOrder", testDisplayStateAttributeOrder);
     run("testAnimationParsingAndSampling", testAnimationParsingAndSampling);
     run("testAnimationOpensOnFirstKey", testAnimationOpensOnFirstKey);
     run("testAnimationEditingAndEasing", testAnimationEditingAndEasing);

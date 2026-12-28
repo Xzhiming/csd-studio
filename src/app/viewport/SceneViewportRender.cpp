@@ -584,7 +584,12 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     }
     // 3. Button
     else if (ct == "ButtonObjectData") {
-        const auto& res = !node.normalFileData.path.empty() ? node.normalFileData : node.pressedFileData;
+        // DisplayState False is the editor's disabled preview: show the disabled
+        // texture when one is assigned, otherwise keep the normal texture.
+        const auto& res = (!node.displayState && !node.disabledFileData.path.empty())
+                              ? node.disabledFileData
+                              : (!node.normalFileData.path.empty() ? node.normalFileData
+                                                                   : node.pressedFileData);
         QImage img = assetCache_->getTintedImage(res, tintColor);
         if (!img.isNull()) {
             drawSpriteOrNinePatch(p, img, sz, node, true);
