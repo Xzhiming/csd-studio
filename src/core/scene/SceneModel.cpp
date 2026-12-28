@@ -1150,15 +1150,24 @@ bool CsdEditorSession::applyNodeTransform(const std::vector<int>& scenePath,
     if (!node || !edit.any()) return false;
 
     // Resolve the requested values, defaulting missing fields to the current state.
-    const float x = edit.hasPosition ? edit.position.x : node->position.x;
-    const float y = edit.hasPosition ? edit.position.y : node->position.y;
+    float x = edit.hasPosition ? edit.position.x : node->position.x;
+    float y = edit.hasPosition ? edit.position.y : node->position.y;
     const float w = edit.hasSize ? edit.size.x : node->size.x;
     const float h = edit.hasSize ? edit.size.y : node->size.y;
     const float ax = edit.hasAnchor ? edit.anchor.x : node->anchorPoint.x;
     const float ay = edit.hasAnchor ? edit.anchor.y : node->anchorPoint.y;
 
+    // Anchor-only edits keep the node visually in place, like setNodeAnchor.
+    bool writePosition = edit.hasPosition;
+    if (edit.hasAnchor && !edit.hasPosition && !edit.hasSize && !node->isSceneRoot) {
+        const Vec2f compensated = anchorCompensatedPosition(*node, ax, ay);
+        x = compensated.x;
+        y = compensated.y;
+        writePosition = true;
+    }
+
     std::vector<ChildPatchSpec> ops;
-    if (edit.hasPosition) {
+    if (writePosition) {
         ops.push_back({"Position", "X", formatFloat4(x)});
         ops.push_back({"Position", "Y", formatFloat4(y)});
     }
@@ -1276,15 +1285,66 @@ bool CsdEditorSession::setNodeSize(const std::vector<int>& scenePath,
     return applyNodeOps(scenePath, ops, "Resize Node", mergeKey);
 }
 
+Vec2f CsdEditorSession::anchorCompensatedPosition(const SceneNode& node, float newAx,
+                                                  float newAy) const {
+    // Position is where the anchor point sits in the parent, so changing the anchor
+    // would slide the content by R*S*((newAnchor - oldAnchor) * size). Shift Position
+    // by the same vector so the node keeps its place on the canvas.
+    Vec2f contentSize = node.size;
+    if (nodeContentSizeResolver_) {
+        const Vec2f resolved = nodeContentSizeResolver_(node);
+        if (resolved.x > 0.0f || resolved.y > 0.0f) contentSize = resolved;
+    }
+    const float dax = (newAx - node.anchorPoint.x) * contentSize.x;
+    const float day = (newAy - node.anchorPoint.y) * contentSize.y;
+    if (dax == 0.0f && day == 0.0f) return node.position;
+
+    const float scaleX = node.scale.x * (node.flipX ? -1.0f : 1.0f);
+    const float scaleY = node.scale.y * (node.flipY ? -1.0f : 1.0f);
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+    const double radX = -node.rotationSkew.x * kDegToRad;
+    const double radY = -node.rotationSkew.y * kDegToRad;
+    const double m11 = std::cos(radY) * scaleX;
+    const double m12 = std::sin(radY) * scaleX;
+    const double m21 = -std::sin(radX) * scaleY;
+    const double m22 = std::cos(radX) * scaleY;
+    return Vec2f{node.position.x + static_cast<float>(m11 * dax + m21 * day),
+                 node.position.y + static_cast<float>(m12 * dax + m22 * day)};
+}
+
 bool CsdEditorSession::setNodeAnchor(const std::vector<int>& scenePath,
                                      float ax,
                                      float ay,
                                      const std::string& mergeKey) {
-    return applyNodeOps(scenePath,
-                        {{"AnchorPoint", "ScaleX", formatFloat4(ax)},
-                         {"AnchorPoint", "ScaleY", formatFloat4(ay)}},
-                        "Change AnchorPoint",
-                        mergeKey);
+    const SceneNode* node = nodeAt(scenePath);
+    if (!node) return false;
+    std::vector<ChildPatchSpec> ops = {
+        {"AnchorPoint", "ScaleX", formatFloat4(ax)},
+        {"AnchorPoint", "ScaleY", formatFloat4(ay)},
+    };
+    if (!node->isSceneRoot) {
+        const Vec2f newPos = anchorCompensatedPosition(*node, ax, ay);
+        if (newPos.x != node->position.x || newPos.y != node->position.y) {
+            ops.push_back({"Position", "X", formatFloat4(newPos.x)});
+            ops.push_back({"Position", "Y", formatFloat4(newPos.y)});
+            if (const SceneNode* parent = parentOf(scenePath)) {
+                if (const XmlElement* el = xmlDoc_.elementAt(node->xmlPath)) {
+                    appendMarginOps(ops, *node, *el, parent->size, newPos, node->size,
+                                    {ax, ay}, false);
+                    const float pw = parent->size.x;
+                    const float ph = parent->size.y;
+                    const XmlElement* pre = el->findFirstChild("PrePosition");
+                    if (pw > 0.0f && ph > 0.0f && pre &&
+                        (!pre->attrs.empty() || node->posPercentXEnabled ||
+                         node->posPercentYEnabled)) {
+                        ops.push_back({"PrePosition", "X", formatFloat4(newPos.x / pw)});
+                        ops.push_back({"PrePosition", "Y", formatFloat4(newPos.y / ph)});
+                    }
+                }
+            }
+        }
+    }
+    return applyNodeOps(scenePath, ops, "Change AnchorPoint", mergeKey);
 }
 
 bool CsdEditorSession::setNodeScale(const std::vector<int>& scenePath,

@@ -36,6 +36,12 @@ public:
     // snapshots by it even after a closed document's memory is recycled.
     std::uint64_t stableId() const { return stableId_; }
 
+    // Anchor compensation must use the size each node is actually drawn at (a
+    // Sprite uses its texture's natural size, not a possibly stale CSD <Size>).
+    // Supplied by the app layer because resolving texture sizes needs the AssetCache.
+    void setNodeContentSizeResolver(
+        csdstudio::core::CsdEditorSession::NodeContentSizeResolver resolver);
+
     csdstudio::core::CsdEditorSession& session() { return session_; }
     const csdstudio::core::CsdEditorSession& session() const { return session_; }
 

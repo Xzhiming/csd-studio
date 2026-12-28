@@ -5,12 +5,14 @@
 #include <QImage>
 #include <QRawFont>
 #include <QSize>
+#include <QSizeF>
 #include <QString>
 #include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
@@ -53,6 +55,12 @@ public:
     // Resolves a Cocos ResourceSpec (direct PNG/JPG first, then Plist subframe fallback).
     // Returns null QImage if empty or missing.
     QImage getSpriteImage(const csdstudio::core::ResourceSpec& res);
+
+    // Size the node is actually drawn at, before its own Scale: a Sprite always
+    // uses its texture's natural pixel size (the CSD's <Size> may be stale),
+    // widgets with <Size> 0 fall back to their texture, TextAtlas/Spine to their
+    // own metrics. Returns (0,0) when nothing can be resolved.
+    QSizeF contentSizeForNode(const csdstudio::core::SceneNode& node);
 
     // Returns RGB-modulated QImage (cached when color != 255,255,255).
     QImage getTintedImage(const csdstudio::core::ResourceSpec& res, csdstudio::core::ColorRGBA rgb);
@@ -164,5 +172,10 @@ private:
     std::unordered_map<std::string, CachedParticleSnapshot> particleSnapshotCache_;
     std::unordered_map<std::string, CachedSpine> spineCache_;
 };
+
+// Builds a CsdEditorSession content-size resolver backed by this cache, so anchor
+// compensation follows the size the canvas actually draws (see contentSizeForNode).
+std::function<csdstudio::core::Vec2f(const csdstudio::core::SceneNode&)>
+makeNodeContentSizeResolver(std::shared_ptr<AssetCache> cache);
 
 } // namespace csdstudio::renderer

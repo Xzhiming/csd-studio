@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -362,6 +363,14 @@ public:
     size_t sceneNodeCount() const { return sceneNodeCount_; }
     const AnimationData& animation() const { return animation_; }
 
+    // Resolves the size a node is actually drawn at (e.g. a Sprite's texture natural
+    // size, which can differ from a stale CSD <Size>). Only anchor compensation uses
+    // it; when unset the CSD <Size> is used.
+    using NodeContentSizeResolver = std::function<Vec2f(const SceneNode&)>;
+    void setNodeContentSizeResolver(NodeContentSizeResolver resolver) {
+        nodeContentSizeResolver_ = std::move(resolver);
+    }
+
     const SceneNode* nodeAt(const std::vector<int>& scenePath) const;
     const SceneNode* parentOf(const std::vector<int>& scenePath) const;
     const SceneNode* findByName(const std::string& nodeName) const;
@@ -695,6 +704,8 @@ private:
                          Vec2f size, Vec2f anchor, bool editingMargin) const;
     std::vector<ChildPatchSpec> positionOps(const SceneNode& node, float x, float y,
                                             bool editingMargin = false) const;
+    // Position that keeps the node's visual box in place when its anchor moves.
+    Vec2f anchorCompensatedPosition(const SceneNode& node, float newAx, float newAy) const;
 
     bool applyNodeOps(const std::vector<int>& scenePath,
                       const std::vector<ChildPatchSpec>& ops,
@@ -730,6 +741,7 @@ private:
     std::uint64_t revision_ = 1;
     std::string editOrigin_ = "user";
     std::string editTurnId_;
+    NodeContentSizeResolver nodeContentSizeResolver_;
 
     void bumpRevision();
     void applyEditContext();
