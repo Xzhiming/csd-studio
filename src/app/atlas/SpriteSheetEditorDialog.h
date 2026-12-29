@@ -63,6 +63,7 @@ private:
     void populateForm();
     void refreshTable();
     void refreshPreview();
+    void applyOverflowHighlight();
     void refreshStatus();
     void updateTitle();
     void updateButtons();

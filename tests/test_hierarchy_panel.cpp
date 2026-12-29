@@ -16,6 +16,7 @@
 
 #include "app/DragDrop.h"
 #include "app/EditorDocument.h"
+#include "app/WidgetTypes.h"
 #include "app/panels/HierarchyPanel.h"
 
 using namespace csdstudio;
@@ -284,6 +285,71 @@ void testImageDropRequestsSprite() {
     assert(receivedIndex == -1);    // appended
 }
 
+// Dragging a widget from the 控件 palette onto the 对象结构 tree must request
+// creation at the drop position (MainWindow performs the actual creation).
+void testWidgetDropRequestsCreate() {
+    app::EditorDocument doc;
+    app::HierarchyPanel panel;
+    QTreeWidget* tree = preparePanel(panel, doc);
+    tree->resize(300, 300);
+    tree->expandAll();
+    QApplication::processEvents();
+
+    bool emitted = false;
+    QString receivedCtype;
+    std::vector<int> receivedParent{9};
+    int receivedIndex = 9;
+    QObject::connect(&panel, &app::HierarchyPanel::widgetDropRequested, &panel,
+                     [&](const QString& ctype, const std::vector<int>& parent, int index) {
+                         emitted = true;
+                         receivedCtype = ctype;
+                         receivedParent = parent;
+                         receivedIndex = index;
+                     });
+
+    QTreeWidgetItem* root = tree->topLevelItem(0);
+    QTreeWidgetItem* sprite = root ? root->child(0) : nullptr;
+    QTreeWidgetItem* child = sprite ? sprite->child(0) : nullptr;
+    assert(root && sprite && child);
+
+    QMimeData mime;
+    mime.setData(QString::fromLatin1(app::kWidgetCtypeMimeType), "ButtonObjectData");
+    QWidget* viewport = tree->viewport();
+
+    // Drop just below the ChildNode row: a sibling right after it under Sprite.
+    const QRect childRect = tree->visualItemRect(child);
+    assert(childRect.isValid());
+    const QPoint belowPos(childRect.center().x(), childRect.bottom() - 2);
+    QT_IGNORE_DEPRECATIONS(
+        QDragEnterEvent enter(belowPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);)
+    QCoreApplication::sendEvent(viewport, &enter);
+    assert(enter.isAccepted());
+    QDropEvent drop(belowPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(viewport, &drop);
+    assert(drop.isAccepted());
+
+    assert(emitted);
+    assert(receivedCtype == QStringLiteral("ButtonObjectData"));
+    assert(receivedParent == std::vector<int>({0}));
+    assert(receivedIndex == 1);
+
+    // Drop on the root row: a child of the scene root, appended.
+    emitted = false;
+    const QRect rootRect = tree->visualItemRect(root);
+    assert(rootRect.isValid());
+    const QPoint onRoot(rootRect.center());
+    QT_IGNORE_DEPRECATIONS(
+        QDragEnterEvent enter2(onRoot, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);)
+    QCoreApplication::sendEvent(viewport, &enter2);
+    assert(enter2.isAccepted());
+    QDropEvent drop2(onRoot, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(viewport, &drop2);
+    assert(drop2.isAccepted());
+    assert(emitted);
+    assert(receivedParent.empty());
+    assert(receivedIndex == -1);
+}
+
 // Rapid clicks on the eye icon toggle visibility; the second click of a fast
 // double-click must not be treated as a tree expand/collapse gesture.
 void testEyeDoubleClickDoesNotToggleExpand() {
@@ -332,6 +398,7 @@ int main(int argc, char** argv) {
     testCopyMenuDoesNotDuplicate();
     testCollapseParentCollapsesDescendants();
     testImageDropRequestsSprite();
+    testWidgetDropRequestsCreate();
     testEyeDoubleClickDoesNotToggleExpand();
     return 0;
 }

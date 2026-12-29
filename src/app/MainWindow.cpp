@@ -341,6 +341,10 @@ void MainWindow::setupDockPanels() {
                    int insertIndex) {
                 createSpriteFromImage(imagePath, parentPath, false, QPointF(), insertIndex);
             });
+    connect(hierarchyPanel_, &HierarchyPanel::widgetDropRequested, this,
+            [this](const QString& ctype, const std::vector<int>& parentPath, int insertIndex) {
+                createNodeFromHierarchyWidgetDrop(ctype, parentPath, insertIndex);
+            });
     connect(hierarchyPanel_, &HierarchyPanel::deleteNodeRequested, this,
             [this](const std::vector<int>&) { deleteSelectedNode(); });
     connect(hierarchyPanel_, &HierarchyPanel::duplicateNodeRequested, this,

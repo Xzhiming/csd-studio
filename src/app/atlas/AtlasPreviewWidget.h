@@ -14,6 +14,8 @@ namespace csdstudio::core {
 class WorkspacePaths;
 }
 
+class QPainter;
+
 namespace csdstudio::app {
 
 class SpriteSheetDocument;
@@ -34,6 +36,8 @@ public:
 
     QSize packedSize() const { return pack_.usedSize; }
     int overflowCount() const { return pack_.overflow.size(); }
+    // Source rows that could not be placed inside the atlas bounds.
+    const QVector<int>& overflowRows() const { return pack_.overflow; }
     int missingCount() const;
 
     // Smoke-test helper: local center of the first placement for `row`, or a null
@@ -65,6 +69,9 @@ private:
 
     QImage loadImage(const QString& relativePath);
     void rebuild();
+    QRect canvasAreaRect() const;
+    int overflowStripHeight() const;
+    void drawOverflowStrip(QPainter& painter);
     QRectF atlasRect(double* scale) const;
     int rowAt(const QPointF& pos) const;
     void resetView();

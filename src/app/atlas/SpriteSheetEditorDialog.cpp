@@ -37,6 +37,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QSet>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -273,9 +274,10 @@ void SpriteSheetEditorDialog::buildUi() {
     imageLayout->setSpacing(6);
 
     imageTable_ = new AtlasImageTable(imageGroup);
-    imageTable_->setColumnCount(3);
+    imageTable_->setColumnCount(4);
     imageTable_->setHorizontalHeaderLabels(
-        {QStringLiteral("子图"), QStringLiteral("尺寸"), QStringLiteral("相对路径")});
+        {QStringLiteral("子图"), QStringLiteral("尺寸"), QStringLiteral("状态"),
+         QStringLiteral("相对路径")});
     imageTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     imageTable_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     imageTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -286,7 +288,8 @@ void SpriteSheetEditorDialog::buildUi() {
     imageTable_->verticalHeader()->setDefaultSectionSize(32);
     imageTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     imageTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    imageTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    imageTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    imageTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
     imageLayout->addWidget(imageTable_, 1);
 
     auto* buttonRow = new QHBoxLayout();
@@ -577,13 +580,21 @@ void SpriteSheetEditorDialog::refreshTable() {
             sizeItem->setForeground(QColor(QStringLiteral("#ff7b72")));
         }
 
+        auto* statusItem = new QTableWidgetItem(QString());
+        statusItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        statusItem->setTextAlignment(Qt::AlignCenter);
+        // Remember whether the source image is missing; overflow is filled in later
+        // by applyOverflowHighlight() once the preview has repacked.
+        statusItem->setData(Qt::UserRole, !imageSize.isValid());
+
         auto* pathItem = new QTableWidgetItem(relativePath);
         pathItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
         pathItem->setToolTip(relativePath);
 
         imageTable_->setItem(row, 0, nameItem);
         imageTable_->setItem(row, 1, sizeItem);
-        imageTable_->setItem(row, 2, pathItem);
+        imageTable_->setItem(row, 2, statusItem);
+        imageTable_->setItem(row, 3, pathItem);
     }
 
     if (!previousSelection.isEmpty() && imageTable_->model()) {
@@ -607,8 +618,50 @@ void SpriteSheetEditorDialog::refreshTable() {
 void SpriteSheetEditorDialog::refreshPreview() {
     preview_->setDocument(document_);
     preview_->setSelectedRows(selectedRows());
+    applyOverflowHighlight();
     refreshStatus();
     updateUndoButtons();
+}
+
+void SpriteSheetEditorDialog::applyOverflowHighlight() {
+    if (!imageTable_ || !preview_) return;
+    QSet<int> overflowRows;
+    for (int row : preview_->overflowRows()) overflowRows.insert(row);
+    const int maxWidth = document_.properties().maxWidth;
+    const int maxHeight = document_.properties().maxHeight;
+
+    for (int row = 0; row < imageTable_->rowCount(); ++row) {
+        QTableWidgetItem* status = imageTable_->item(row, 2);
+        if (!status) continue;
+        const bool missing = status->data(Qt::UserRole).toBool();
+        const bool overflow = overflowRows.contains(row);
+
+        QString text;
+        if (overflow) {
+            text = QStringLiteral("超出");
+        } else if (missing) {
+            text = QStringLiteral("缺失");
+        }
+        status->setText(text);
+        status->setForeground(overflow || missing ? QBrush(QColor(QStringLiteral("#ff7b72")))
+                                                  : QBrush());
+        status->setToolTip(overflow ? QStringLiteral("该子图放不进 %1 × %2 的图集")
+                                          .arg(maxWidth)
+                                          .arg(maxHeight)
+                                    : QString());
+
+        const QBrush rowBrush =
+            overflow ? QBrush(QColor(255, 123, 114, 40)) : QBrush();
+        for (int col = 0; col < imageTable_->columnCount(); ++col) {
+            if (QTableWidgetItem* item = imageTable_->item(row, col)) {
+                item->setBackground(rowBrush);
+            }
+        }
+        if (QTableWidgetItem* name = imageTable_->item(row, 0)) {
+            name->setForeground(overflow ? QBrush(QColor(QStringLiteral("#ff7b72")))
+                                         : QBrush());
+        }
+    }
 }
 
 void SpriteSheetEditorDialog::reloadFromDisk() {
