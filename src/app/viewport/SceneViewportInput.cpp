@@ -197,7 +197,9 @@ bool SceneViewport::screenPointInNode(QPointF screenPt, const RenderedItem& item
     }
     const double w = item.effectiveSize.width();
     const double h = item.effectiveSize.height();
-    if (w > 0.5 && h > 0.5) {
+    // A Node's <Size> is not a clickable box (its selection is the 52×52 icon),
+    // otherwise a Node carrying a size shadows the content drawn beneath it.
+    if (node->ctype != "SingleNodeObjectData" && w > 0.5 && h > 0.5) {
         return local.x() >= 0.0 && local.x() <= w && local.y() >= 0.0 && local.y() <= h;
     }
     if (isNodeMarker(*node)) {
@@ -279,7 +281,11 @@ std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt)
         }
         const double w = it->effectiveSize.width();
         const double h = it->effectiveSize.height();
-        if (w > 0.5 && h > 0.5) {
+        const auto* node = doc_->session().nodeAt(it->scenePath);
+        // A Node's <Size> is not a clickable box (its selection is the 52×52
+        // icon): a Node that carries a size (e.g. an old container node) must
+        // not swallow clicks meant for the content drawn beneath it.
+        if ((!node || node->ctype != "SingleNodeObjectData") && w > 0.5 && h > 0.5) {
             if (localPt.x() >= 0.0 && localPt.x() <= w &&
                 localPt.y() >= 0.0 && localPt.y() <= h) {
                 return preferProjectIcon(it->scenePath);
@@ -289,7 +295,7 @@ std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt)
         // stick out of a small box, so the visible marker is what the mouse hits.
         double ax = 0.0;
         double ay = 0.0;
-        if (const auto* node = doc_->session().nodeAt(it->scenePath)) {
+        if (node) {
             ax = node->anchorPoint.x;
             ay = node->anchorPoint.y;
             // Empty Node: the 52×52 design-pixel icon, after scale and zoom.

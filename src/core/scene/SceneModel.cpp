@@ -1632,7 +1632,12 @@ bool CsdEditorSession::addNode(const std::vector<int>& parentScenePath,
     const std::string nodeName = options.name.empty()
                                      ? uniqueChildName(parent, ctypeBaseName(ctype))
                                      : options.name;
-    const Vec2f size = options.hasSize ? options.size : ctypeDefaultSize(ctype);
+    // A Node (SingleNodeObjectData) has no size of its own in the engine; ignore
+    // any requested size so a new Node never carries a <Size> that shadows the
+    // content drawn beneath it in the canvas.
+    const Vec2f size = ctype == "SingleNodeObjectData"
+                           ? Vec2f{0.0f, 0.0f}
+                           : (options.hasSize ? options.size : ctypeDefaultSize(ctype));
 
     const bool hasParentSize = parent->size.x > 0.0f && parent->size.y > 0.0f;
     Vec2f position;
