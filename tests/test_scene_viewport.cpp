@@ -1034,6 +1034,75 @@ void testContainerSizeBoxKeepsOwnSize(const QString& root) {
     assert(std::fabs(group->position.y) < 1e-3f);
 }
 
+// "Content" fills the left half; "Overlay" is a Node that carries a 600×400
+// <Size> (like containers saved by older projects) and is drawn on top. The
+// Node's <Size> is not a clickable box: clicking Content's pixels must select
+// Content, while clicking the Node's 52×52 icon still selects the Node.
+constexpr const char* kNodeWithSizeXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="600" Y="400" />
+      <Children>
+        <AbstractNodeData Name="Content" Tag="1" ctype="PanelObjectData">
+          <Size X="400" Y="400" />
+          <AnchorPoint ScaleX="0" ScaleY="0" />
+          <Position X="0" Y="0" />
+          <Children />
+        </AbstractNodeData>
+        <AbstractNodeData Name="Overlay" Tag="2" ZOrder="1" IconVisible="True" ctype="SingleNodeObjectData">
+          <Size X="600" Y="400" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="300" Y="200" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+void testSingleNodeSizeDoesNotShadowContent(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kNodeWithSizeXml));
+    core::WorkspacePaths paths(pathFromQString(root));
+    app::SceneViewport viewport(std::make_shared<renderer::AssetCache>(paths));
+    viewport.resize(600, 400);
+    viewport.setDocument(&doc);
+    viewport.setSnapToEdges(false);
+    viewport.show();
+    QApplication::processEvents();
+    doc.setZoom(1);
+    doc.setPanOffset({0, 400});
+    viewport.grab();
+
+    auto send = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent event(type, pt, viewport.mapToGlobal(pt),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(&viewport, &event);
+    };
+    auto click = [&](QPointF pt) {
+        send(QEvent::MouseButtonPress, pt);
+        send(QEvent::MouseButtonRelease, pt);
+    };
+
+    // Screen = (world.x, 400 - world.y) with pan {0, 400}.
+    // Inside Overlay's <Size> box but outside its icon -> Content (world 100,100).
+    click(QPointF(100, 300));
+    assert(doc.selectedPath() == (std::vector<int>{0}));
+
+    // Overlay's anchor icon centre: anchor (0.5,0.5) * 600×400 at (300,200) -> world (300,200).
+    click(QPointF(300, 200));
+    assert(doc.selectedPath() == (std::vector<int>{1}));
+
+    // Dragging Content through the area Overlay's <Size> covers still moves Content.
+    send(QEvent::MouseButtonPress, QPointF(100, 300));
+    send(QEvent::MouseMove, QPointF(140, 300));
+    send(QEvent::MouseButtonRelease, QPointF(140, 300));
+    assert(doc.selectedPath() == (std::vector<int>{0}));
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 40.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({1})->position.x - 300.0f) < 1e-3f);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1070,6 +1139,7 @@ int main(int argc, char** argv) {
     testBmFontRenderFillsBox(dir.path());
     testSiblingPickNotShadowedByChildBounds(dir.path());
     testContainerSizeBoxKeepsOwnSize(dir.path());
+    testSingleNodeSizeDoesNotShadowContent(dir.path());
     testFlipReflectsThroughAnchor();
     testButtonDisabledDisplayUsesDisabledTexture(dir.path());
     return 0;

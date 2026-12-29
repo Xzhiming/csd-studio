@@ -601,6 +601,17 @@ void testDropStyleNodeCreation() {
     assert(session.nodeAt(panelPath)->children.empty());
     assert(session.redo());
     assert(session.nodeAt(buttonPath) != nullptr);
+
+    // A Node has no size in the engine: an explicit size request is ignored so a
+    // newly created Node never carries a <Size> that shadows canvas content.
+    std::vector<int> nodePath;
+    CsdEditorSession::AddNodeOptions nodeOpts;
+    nodeOpts.hasSize = true;
+    nodeOpts.size = {120.0f, 60.0f};
+    assert(session.addNode({}, "SingleNodeObjectData", nodeOpts, &nodePath));
+    const SceneNode* emptyNode = session.nodeAt(nodePath);
+    assert(emptyNode != nullptr);
+    assert(emptyNode->size.x == 0.0f && emptyNode->size.y == 0.0f);
 }
 
 void testMoveNodeAndReparent() {
