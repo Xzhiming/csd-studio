@@ -111,6 +111,10 @@ int main(int argc, char** argv) {
     CHECK(table->rowCount() == 1);
     CHECK(table->item(0, 1) != nullptr &&
           table->item(0, 1)->text() == QStringLiteral("32 × 16"));
+    // A sprite that fits the atlas shows an empty status cell.
+    CHECK(table->columnCount() == 4);
+    CHECK(table->item(0, 2) != nullptr);
+    CHECK(table->item(0, 2)->text().isEmpty());
 
     // A clean editor reloads both the .csi contents and the source image dimensions
     // after a directory refresh (the resource tree refresh uses this path).
@@ -189,6 +193,26 @@ int main(int argc, char** argv) {
     CHECK(writeFile(csiPath, csiXml(QStringLiteral("ui/a.png"))));
     dialog.reloadFromDisk();
     CHECK(table->rowCount() == 1);
+
+    // A sprite larger than the atlas bounds is flagged in the "状态" column and
+    // drawn in the preview's overflow strip, so it is clear which image did not fit.
+    writePng(csdRoot + QStringLiteral("/ui/huge.png"), 200, 200, Qt::yellow);
+    const QString overflowCsi = csdRoot + QStringLiteral("/ui/overflow.csi");
+    CHECK(writeFile(overflowCsi, csiXml(QStringLiteral("ui/huge.png"))));
+    TestSpriteSheetEditorDialog overflow(paths, overflowCsi, nullptr);
+    CHECK(overflow.isValid());
+    auto* overflowTable = overflow.findChild<QTableWidget*>();
+    CHECK(overflowTable != nullptr);
+    CHECK(overflowTable->rowCount() == 1);
+    CHECK(overflowTable->item(0, 2) != nullptr);
+    CHECK(overflowTable->item(0, 2)->text() == QStringLiteral("超出"));
+
+    const QString overflowShot = qEnvironmentVariable("CSDSTUDIO_ATLAS_OVERFLOW_SHOT");
+    if (!overflowShot.isEmpty()) {
+        overflow.show();
+        QApplication::processEvents();
+        overflow.grab().save(overflowShot);
+    }
 
     const QString shotPath = qEnvironmentVariable("CSDSTUDIO_ATLAS_SHOT");
     if (!shotPath.isEmpty()) {
