@@ -47,6 +47,11 @@ signals:
     void imageDropRequested(const QString& imageFilePath,
                             const std::vector<int>& parentScenePath,
                             int insertIndex);
+    // A widget dragged from the 控件 palette; create it under `parentScenePath`
+    // at `insertIndex` (-1 = append).
+    void widgetDropRequested(const QString& ctype,
+                             const std::vector<int>& parentScenePath,
+                             int insertIndex);
     void deleteNodeRequested(const std::vector<int>& scenePath);
     void duplicateNodeRequested(const std::vector<int>& scenePath);
     // Clipboard copy/paste. Copy does not create a node; paste does, in whichever
