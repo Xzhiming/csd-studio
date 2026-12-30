@@ -323,8 +323,11 @@ int studioAttrRank(const std::string& name) {
         "PasswordStyleText",
         "Scale9Enable", "LeftEage", "RightEage", "TopEage", "BottomEage",
         "Scale9OriginX", "Scale9OriginY", "Scale9Width", "Scale9Height",
-        "ShadowOffsetX", "ShadowOffsetY", "ShadowEnabled", "OutlineSize", "OutlineEnabled",
+        // Original buttons write DisplayState="False" immediately before
+        // ShadowOffsetX. CheckBox CheckedState sits in the same slot, just
+        // before ctype when the node has no shadow attributes.
         "DisplayState", "CheckedState",
+        "ShadowOffsetX", "ShadowOffsetY", "ShadowEnabled", "OutlineSize", "OutlineEnabled",
         "PercentWidthEnable", "PercentWidthEnabled", "PercentHeightEnable", "PercentHeightEnabled",
         "StretchWidthEnable", "StretchHeightEnable",
         "X", "Y", "ScaleX", "ScaleY",

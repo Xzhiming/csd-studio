@@ -5,6 +5,8 @@
 #include "app/atlas/SpriteSheetDocument.h"
 #include "core/workspace/WorkspacePaths.h"
 
+#include <QFileInfo>
+#include <QFontMetrics>
 #include <QImageReader>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -133,10 +135,21 @@ QSize AtlasPreviewWidget::minimumSizeHint() const {
     return QSize(320, 300);
 }
 
+int AtlasPreviewWidget::overflowStripHeight() const {
+    return pack_.overflow.isEmpty() ? 0 : 62;
+}
+
+QRect AtlasPreviewWidget::canvasAreaRect() const {
+    constexpr int margin = 16;
+    QRect area = rect().adjusted(margin, 40, -margin, -margin);
+    const int strip = overflowStripHeight();
+    if (strip > 0) area.setBottom(area.bottom() - strip - 8);
+    return area;
+}
+
 QRectF AtlasPreviewWidget::atlasRect(double* scale) const {
     if (!document_ || entries_.isEmpty()) return {};
-    constexpr int margin = 16;
-    const QRect canvasArea = rect().adjusted(margin, 40, -margin, -margin);
+    const QRect canvasArea = canvasAreaRect();
     const CsiProperties& properties = document_->properties();
     const int atlasWidth = std::max(1, properties.maxWidth);
     const int atlasHeight = std::max(1, properties.maxHeight);
@@ -254,8 +267,7 @@ void AtlasPreviewWidget::wheelEvent(QWheelEvent* event) {
     }
     zoom_ = nextZoom;
 
-    constexpr int margin = 16;
-    const QRect canvasArea = rect().adjusted(margin, 40, -margin, -margin);
+    const QRect canvasArea = canvasAreaRect();
     const CsiProperties& properties = document_->properties();
     const QSizeF size(std::max(1, properties.maxWidth) * fit * zoom_,
                       std::max(1, properties.maxHeight) * fit * zoom_);
@@ -307,6 +319,64 @@ QPointF AtlasPreviewWidget::placementCenterForSmoke(int row) const {
     return {};
 }
 
+void AtlasPreviewWidget::drawOverflowStrip(QPainter& painter) {
+    if (pack_.overflow.isEmpty()) return;
+    constexpr int margin = 16;
+    const int strip = overflowStripHeight();
+    const QRect canvas = canvasAreaRect();
+    const QRect stripRect(margin, canvas.bottom() + 8, width() - margin * 2, strip);
+
+    painter.save();
+    painter.setPen(QPen(QColor(255, 123, 114, 170), 1.0, Qt::DashLine));
+    painter.setBrush(QColor(64, 26, 28, 210));
+    painter.drawRoundedRect(QRectF(stripRect), 4.0, 4.0);
+
+    QFont titleFont = font();
+    titleFont.setBold(true);
+    painter.setFont(titleFont);
+    painter.setPen(QColor(QStringLiteral("#ff9a92")));
+    painter.drawText(stripRect.adjusted(8, 3, -8, 0), Qt::AlignLeft | Qt::AlignTop,
+                     QStringLiteral("超出图集范围 %1 张（未打包）").arg(pack_.overflow.size()));
+
+    painter.setFont(font());
+    const QFontMetrics fm(font());
+    const int thumbH = strip - 26;
+    const int top = stripRect.top() + 20;
+    int x = stripRect.left() + 8;
+    int remaining = 0;
+    for (int i = 0; i < pack_.overflow.size(); ++i) {
+        const int row = pack_.overflow.at(i);
+        const QString name = (row >= 0 && row < entries_.size())
+                                 ? QFileInfo(entries_.at(row).path).fileName()
+                                 : QStringLiteral("?");
+        const int textW = std::clamp(fm.horizontalAdvance(name), 0, 150);
+        const int cellW = 8 + thumbH + 6 + textW + 12;
+        if (x + cellW > stripRect.right() - 34) {
+            remaining = pack_.overflow.size() - i;
+            break;
+        }
+        const QRect thumbRect(x + 8, top, thumbH, thumbH);
+        const QImage img =
+            (row >= 0 && row < entries_.size()) ? entries_.at(row).packed : QImage();
+        if (!img.isNull()) painter.drawImage(thumbRect, img);
+        painter.setPen(QPen(QColor(QStringLiteral("#ff7b72")), 1.0));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(thumbRect.adjusted(0, 0, -1, -1));
+        painter.setPen(QColor(QStringLiteral("#ffb4ad")));
+        painter.drawText(QRect(thumbRect.right() + 6, top, textW + 6, thumbH),
+                         Qt::AlignLeft | Qt::AlignVCenter,
+                         fm.elidedText(name, Qt::ElideRight, textW + 6));
+        x += cellW;
+    }
+    if (remaining > 0) {
+        painter.setPen(QColor(QStringLiteral("#ff9a92")));
+        painter.drawText(QRect(x, top, stripRect.right() - x - 4, thumbH),
+                         Qt::AlignLeft | Qt::AlignVCenter,
+                         QStringLiteral("+%1").arg(remaining));
+    }
+    painter.restore();
+}
+
 void AtlasPreviewWidget::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
 
@@ -317,7 +387,7 @@ void AtlasPreviewWidget::paintEvent(QPaintEvent* event) {
 
     const int margin = 16;
     const QRect headerRect(margin, 10, width() - margin * 2, 22);
-    const QRect canvasArea = rect().adjusted(margin, 40, -margin, -margin);
+    const QRect canvasArea = canvasAreaRect();
 
     painter.setPen(QColor(QStringLiteral("#c8ccd4")));
     QFont headerFont = font();
@@ -394,6 +464,10 @@ void AtlasPreviewWidget::paintEvent(QPaintEvent* event) {
         painter.setPen(QPen(outline, outlineWidth));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(target.adjusted(0.5, 0.5, -0.5, -0.5));
+    }
+
+    if (!pack_.overflow.isEmpty()) {
+        drawOverflowStrip(painter);
     }
 
     painter.setFont(font());

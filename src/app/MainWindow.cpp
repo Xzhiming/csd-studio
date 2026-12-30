@@ -354,6 +354,10 @@ void MainWindow::setupDockPanels() {
                    int insertIndex) {
                 createSpriteFromImage(imagePath, parentPath, false, QPointF(), insertIndex);
             });
+    connect(hierarchyPanel_, &HierarchyPanel::widgetDropRequested, this,
+            [this](const QString& ctype, const std::vector<int>& parentPath, int insertIndex) {
+                createNodeFromHierarchyWidgetDrop(ctype, parentPath, insertIndex);
+            });
     connect(hierarchyPanel_, &HierarchyPanel::deleteNodeRequested, this,
             [this](const std::vector<int>&) { deleteSelectedNode(); });
     connect(hierarchyPanel_, &HierarchyPanel::duplicateNodeRequested, this,
@@ -1310,6 +1314,11 @@ bool MainWindow::openCsdFileInternal(const QString& filePath, bool showErrors) {
         return false;
     }
     doc->runLint(csdLinter_);
+
+    // Anchor compensation must use the size the canvas actually draws (e.g. a
+    // Sprite's texture size), not a possibly stale CSD <Size>.
+    doc->setNodeContentSizeResolver(
+        csdstudio::renderer::makeNodeContentSizeResolver(assetCache_));
 
     // Select first child of root (or root itself) by default for immediate inspection
     if (const auto* root = doc->session().sceneRoot()) {

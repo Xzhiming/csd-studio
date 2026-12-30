@@ -151,6 +151,51 @@ QImage AssetCache::getSpriteImage(const csdstudio::core::ResourceSpec& res) {
     return {};
 }
 
+QSizeF AssetCache::contentSizeForNode(const csdstudio::core::SceneNode& node) {
+    // In cocos2d-x a Sprite always renders at its texture's natural pixel size
+    // (scaled only by ScaleX/ScaleY), even if the CSD still carries an older <Size>
+    // from before the art asset was replaced on disk.
+    if (node.ctype == "SpriteObjectData") {
+        QImage img = getSpriteImage(node.fileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    }
+    if (node.size.x > 0.0f || node.size.y > 0.0f) {
+        return QSizeF(node.size.x, node.size.y);
+    }
+    if (node.ctype == "ImageViewObjectData") {
+        QImage img = getSpriteImage(node.fileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    } else if (node.ctype == "ButtonObjectData") {
+        QImage img = getSpriteImage(node.normalFileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    } else if (node.ctype == "LoadingBarObjectData") {
+        QImage img = getSpriteImage(node.imageFileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    } else if (node.ctype == "TextAtlasObjectData" && node.charWidth > 0 && node.charHeight > 0) {
+        const int chars = QString::fromStdString(node.labelText).size();
+        if (chars > 0) {
+            return QSizeF(static_cast<double>(chars * node.charWidth), node.charHeight);
+        }
+    } else if (csdstudio::core::isSpineNode(node) && !node.fileData.path.empty()) {
+        if (const auto* skeleton = getSpineSkeleton(node.fileData.path)) {
+            if (skeleton->width > 1.0 && skeleton->height > 1.0) {
+                return QSizeF(skeleton->width, skeleton->height);
+            }
+        }
+    }
+    return QSizeF(0.0, 0.0);
+}
+
+std::function<csdstudio::core::Vec2f(const csdstudio::core::SceneNode&)>
+makeNodeContentSizeResolver(std::shared_ptr<AssetCache> cache) {
+    if (!cache) return {};
+    return [cache = std::move(cache)](const csdstudio::core::SceneNode& node) {
+        const QSizeF sz = cache->contentSizeForNode(node);
+        return csdstudio::core::Vec2f{static_cast<float>(sz.width()),
+                                      static_cast<float>(sz.height())};
+    };
+}
+
 QImage AssetCache::getTintedImage(const csdstudio::core::ResourceSpec& res, csdstudio::core::ColorRGBA rgb) {
     QImage base = getSpriteImage(res);
     if (base.isNull() || (rgb.r == 255 && rgb.g == 255 && rgb.b == 255)) {
@@ -353,6 +398,30 @@ const BmFontAtlas* AssetCache::getBmFont(const csdstudio::core::ResourceSpec& fn
     const BmFontAtlas* ptr = entry.atlas.get();
     bmFontCache_.insert_or_assign(fntRes.path, std::move(entry));
     return ptr;
+}
+
+QSizeF AssetCache::measureBmFontText(const csdstudio::core::ResourceSpec& fntRes, const QString& text) {
+    const BmFontAtlas* atlas = getBmFont(fntRes);
+    if (!atlas) return QSizeF(0.0, 0.0);
+
+    double maxWidth = 0.0;
+    double lineWidth = 0.0;
+    int lineCount = 1;
+    for (const uint ucs4 : text.toUcs4()) {
+        if (ucs4 == '\n') {
+            maxWidth = std::max(maxWidth, lineWidth);
+            lineWidth = 0.0;
+            ++lineCount;
+            continue;
+        }
+        if (ucs4 == '\r') continue;
+        const auto it = atlas->glyphs.find(ucs4);
+        // A char the font has no glyph for renders nothing and takes no advance
+        // (Label::recordPlaceholderInfo + `continue`), so it must not widen the line.
+        if (it != atlas->glyphs.end()) lineWidth += it->second.xadvance;
+    }
+    maxWidth = std::max(maxWidth, lineWidth);
+    return QSizeF(maxWidth, lineCount * static_cast<double>(atlas->lineHeight));
 }
 
 const csdstudio::core::CsdEditorSession* AssetCache::getProjectNodeCsd(const std::string& relativeCsdPath) {

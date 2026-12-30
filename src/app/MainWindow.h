@@ -280,10 +280,16 @@ private:
     void duplicateSelectedNode();
     bool createCustomWidgetUnder(const std::vector<int>& parentScenePath,
                                  bool hasPosition,
-                                 QPointF position);
+                                 QPointF position,
+                                 int insertIndex = -1);
     bool createSpineWidgetUnder(const std::vector<int>& parentScenePath,
                                 bool hasPosition,
-                                QPointF position);
+                                QPointF position,
+                                int insertIndex = -1);
+    // Creates a widget dragged from the 控件 palette into the 对象结构 tree.
+    bool createNodeFromHierarchyWidgetDrop(const QString& ctype,
+                                           const std::vector<int>& parentScenePath,
+                                           int insertIndex);
     void refreshAfterStructuralChange(const std::vector<int>& selection);
     std::vector<int> activeInsertionParent() const;
     // Cancels an in-flight resource scan. Called when the user stops the turn.

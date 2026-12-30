@@ -261,7 +261,7 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
     const float effectiveOpacity = parentOpacity * (static_cast<float>(nodeAlpha) / 255.0f);
 
     if (collectPickList && !node.isSceneRoot) {
-        RenderedItem item{node.scenePath, sz, nodeWorld, {}};
+        RenderedItem item{node.scenePath, sz, nodeWorld, {}, {}};
         // The nested picture follows Scale and RotationSkew, not Size (often 0).
         // The content box is what the selection handles grab.
         if (node.ctype == "ProjectNodeObjectData") {
@@ -328,7 +328,7 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
     if (collectPickList && !node.isSceneRoot && !node.children.empty() &&
         node.ctype != "SingleNodeObjectData" &&
         !(node.ctype == "ProjectNodeObjectData" && hasProjectNodeDescendant(node))) {
-        includeDescendantBounds(node, sz);
+        computeDescendantBounds(node);
     }
 
     // Editor icon is paint-only: it sits above this node's children, and does
@@ -584,7 +584,12 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     }
     // 3. Button
     else if (ct == "ButtonObjectData") {
-        const auto& res = !node.normalFileData.path.empty() ? node.normalFileData : node.pressedFileData;
+        // DisplayState False is the editor's disabled preview: show the disabled
+        // texture when one is assigned, otherwise keep the normal texture.
+        const auto& res = (!node.displayState && !node.disabledFileData.path.empty())
+                              ? node.disabledFileData
+                              : (!node.normalFileData.path.empty() ? node.normalFileData
+                                                                   : node.pressedFileData);
         QImage img = assetCache_->getTintedImage(res, tintColor);
         if (!img.isNull()) {
             drawSpriteOrNinePatch(p, img, sz, node, true);
@@ -765,21 +770,44 @@ void SceneViewport::drawNodeVisual(QPainter& p,
         const auto* atlas = assetCache_->getBmFont(node.bmFontFileData);
         const QString qtext = QString::fromStdString(node.labelText);
         if (atlas && !atlas->pageImage.isNull()) {
+            // Match the real device: UITextBMFont::labelBMFontScaleChangedWithSize
+            // lays the label out at its natural text size, then stretches it to the
+            // widget's content size (the CSD <Size>) with independent X/Y scale.
+            const QVector<uint> codes = qtext.toUcs4();
+            const QSizeF natural = assetCache_->measureBmFontText(node.bmFontFileData, qtext);
+            const double naturalW = natural.width();
+            const double naturalH = natural.height();
+            const double boxW = sz.width() > 1.0 ? sz.width() : naturalW;
+            const double boxH = sz.height() > 1.0 ? sz.height() : naturalH;
+            const double scaleX = naturalW > 0.0 ? boxW / naturalW : 1.0;
+            const double scaleY = naturalH > 0.0 ? boxH / naturalH : 1.0;
+
+            p.save();
+            p.scale(scaleX, scaleY);
             double penX = 0.0;
-            for (uint ucs4 : qtext.toUcs4()) {
+            double penY = 0.0;
+            for (const uint ucs4 : codes) {
+                if (ucs4 == '\r') continue; // "\r\n" must break once, not twice
+                if (ucs4 == '\n') {
+                    penX = 0.0;
+                    penY += atlas->lineHeight;
+                    continue;
+                }
                 auto git = atlas->glyphs.find(ucs4);
                 if (git == atlas->glyphs.end()) {
-                    penX += atlas->lineHeight * 0.4;
+                    // Missing glyph: nothing drawn, no advance (matches the engine),
+                    // so it never shifts the following characters.
                     continue;
                 }
                 const auto& g = git->second;
                 if (g.width > 0 && g.height > 0) {
-                    p.drawImage(QRectF(penX + g.xoffset, g.yoffset, g.width, g.height),
+                    p.drawImage(QRectF(penX + g.xoffset, penY + g.yoffset, g.width, g.height),
                                 atlas->pageImage,
                                 QRectF(g.x, g.y, g.width, g.height));
                 }
                 penX += g.xadvance;
             }
+            p.restore();
         } else if (!qtext.isEmpty()) {
             QFont f(QStringLiteral("PingFang SC"));
             f.setPixelSize(std::max(12, static_cast<int>(sz.height() > 4 ? sz.height() * 0.75 : 20)));
@@ -906,6 +934,22 @@ void SceneViewport::drawSelectionGizmo(QPainter& p) {
     const QRectF box = manipulatorLocalRect(targetItem);
 
     p.save();
+    // The children's overall range is a separate outline in its own style:
+    // the solid frame with handles stays the node's own size, so resizing a
+    // parent never looks as if its Size had swallowed every child.
+    const QRectF childBox = targetItem.descendantBounds.normalized();
+    if ((childBox.width() > 0.5 || childBox.height() > 0.5) &&
+        !box.adjusted(-0.5, -0.5, 0.5, 0.5).contains(childBox)) {
+        QPolygonF childPoly;
+        childPoly << toScreen.map(QPointF(childBox.left(), childBox.top()))
+                  << toScreen.map(QPointF(childBox.right(), childBox.top()))
+                  << toScreen.map(QPointF(childBox.right(), childBox.bottom()))
+                  << toScreen.map(QPointF(childBox.left(), childBox.bottom()));
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(79, 156, 255, 210), 1.0, Qt::DashLine));
+        p.drawPolygon(childPoly);
+    }
+
     // Bounding polygon in screen space
     if (box.width() > 0.5 || box.height() > 0.5) {
         QPolygonF poly;

@@ -631,13 +631,53 @@ void MainWindow::alignOrCenter(bool horizontal) {
     alignSelectedInParent(horizontal, 0.5);
 }
 
+bool MainWindow::createNodeFromHierarchyWidgetDrop(const QString& ctype,
+                                                   const std::vector<int>& parentScenePath,
+                                                   int insertIndex) {
+    auto* doc = activeDocument();
+    if (!doc) {
+        outputPanel_->appendLog(QStringLiteral("请先打开一个 .csd 文件，再拖入控件"), true);
+        return false;
+    }
+    if (ctype == QLatin1String(kCustomWidgetCtype)) {
+        return createCustomWidgetUnder(parentScenePath, false, QPointF(), insertIndex);
+    }
+    if (ctype == QLatin1String(kSpineWidgetCtype)) {
+        return createSpineWidgetUnder(parentScenePath, false, QPointF(), insertIndex);
+    }
+
+    csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    options.insertIndex = insertIndex;
+    std::vector<int> newPath;
+    NodeEditService nodeEdit(doc);
+    if (!nodeEdit.addNode(parentScenePath, ctype.toStdString(), options, &newPath)) {
+        // The resolved container may not be extendable (e.g. a hidden/foreign XML
+        // element); fall back to the nearest valid insertion parent, appended.
+        csdstudio::core::CsdEditorSession::AddNodeOptions fallback;
+        if (!nodeEdit.addNode(activeInsertionParent(), ctype.toStdString(), fallback, &newPath)) {
+            outputPanel_->appendLog(QStringLiteral("从控件拖拽新建失败：%1").arg(ctype), true);
+            return false;
+        }
+    }
+
+    refreshAfterStructuralChange(newPath);
+    if (const auto* created = doc->session().nodeAt(newPath)) {
+        outputPanel_->appendLog(QStringLiteral("已在对象结构新建节点 %1 [%2]")
+                                    .arg(QString::fromStdString(created->name),
+                                         QString::fromStdString(created->ctype)));
+    }
+    return true;
+}
+
 bool MainWindow::createSpineWidgetUnder(const std::vector<int>& parentScenePath,
                                         bool hasPosition,
-                                        QPointF position) {
+                                        QPointF position,
+                                        int insertIndex) {
     auto* doc = activeDocument();
     if (!doc) return false;
 
     csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    options.insertIndex = insertIndex;
     options.hasPosition = hasPosition;
     if (hasPosition) {
         options.position = {static_cast<float>(position.x()), static_cast<float>(position.y())};
@@ -664,7 +704,8 @@ bool MainWindow::createSpineWidgetUnder(const std::vector<int>& parentScenePath,
 
 bool MainWindow::createCustomWidgetUnder(const std::vector<int>& parentScenePath,
                                          bool hasPosition,
-                                         QPointF position) {
+                                         QPointF position,
+                                         int insertIndex) {
     auto* doc = activeDocument();
     if (!doc) return false;
     bool ok = false;
@@ -676,6 +717,7 @@ bool MainWindow::createCustomWidgetUnder(const std::vector<int>& parentScenePath
     if (!ok || className.isEmpty()) return false;
 
     csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    options.insertIndex = insertIndex;
     options.hasPosition = hasPosition;
     if (hasPosition) {
         options.position = {static_cast<float>(position.x()), static_cast<float>(position.y())};

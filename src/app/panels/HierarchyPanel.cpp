@@ -10,6 +10,7 @@
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QSet>
@@ -48,17 +49,35 @@ QString imagePathFromMime(const QMimeData* mime) {
     return QFileInfo(path).isFile() ? path : QString();
 }
 
-// One external resource drag: a .csd (ProjectNode), an atlas frame (Sprite) or a
-// plain image (Sprite). `frameName` is empty for the .csd / image cases; `isImage`
-// distinguishes the two Sprite sources.
+QString widgetCtypeFromMime(const QMimeData* mime) {
+    if (!mime) return {};
+    const QString format = QString::fromLatin1(kWidgetCtypeMimeType);
+    if (!mime->hasFormat(format)) return {};
+    return QString::fromUtf8(mime->data(format)).trimmed();
+}
+
+// One external resource drag: a .csd (ProjectNode), an atlas frame (Sprite), a
+// plain image (Sprite) or a 控件 palette widget (`widgetCtype`). `frameName` is
+// empty for the .csd / image / widget cases; `isImage` distinguishes the two
+// Sprite sources.
 struct ResourceDropPayload {
     QString path;
     QString frameName;
     QSize sourceSize;
     bool isImage = false;
+    QString widgetCtype;
 };
 
 bool resourceDropFromMime(const QMimeData* mime, ResourceDropPayload* payload) {
+    const QString widgetCtype = widgetCtypeFromMime(mime);
+    if (!widgetCtype.isEmpty()) {
+        payload->widgetCtype = widgetCtype;
+        payload->path.clear();
+        payload->frameName.clear();
+        payload->sourceSize = QSize();
+        payload->isImage = false;
+        return true;
+    }
     AtlasFrameDragPayload frame;
     if (decodeAtlasFrameDragPayload(mime, &frame)) {
         payload->path = frame.plistPath;
@@ -98,6 +117,17 @@ public:
         resourceDropHandler;
 
 protected:
+    // Rapid clicks on the visibility / lock icons (columns 1 and 2) must not be
+    // mistaken for a double-click that expands or collapses the tree item.
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        const QModelIndex index = indexAt(event->position().toPoint());
+        if (index.isValid() && index.column() != 0) {
+            event->accept();
+            return;
+        }
+        QTreeWidget::mouseDoubleClickEvent(event);
+    }
+
     static DropPos dropPosForPoint(QTreeWidget* tree, QPoint pos, QTreeWidgetItem** targetOut) {
         QTreeWidgetItem* target = tree->itemAt(pos);
         if (targetOut) *targetOut = target;
@@ -321,7 +351,9 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
                               (position == HierarchyTree::DropPos::BelowItem ? 1 : 0);
             }
         }
-        if (payload.isImage) {
+        if (!payload.widgetCtype.isEmpty()) {
+            emit widgetDropRequested(payload.widgetCtype, parentPath, insertIndex);
+        } else if (payload.isImage) {
             emit imageDropRequested(payload.path, parentPath, insertIndex);
         } else if (payload.frameName.isEmpty()) {
             emit projectNodeDropRequested(payload.path, parentPath, insertIndex);

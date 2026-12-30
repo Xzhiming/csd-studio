@@ -10,6 +10,11 @@
 
 namespace csdstudio::app {
 
+void EditorDocument::setNodeContentSizeResolver(
+    core::CsdEditorSession::NodeContentSizeResolver resolver) {
+    session_.setNodeContentSizeResolver(std::move(resolver));
+}
+
 namespace {
 
 QByteArray hashFileBytes(const QString& filePath, bool* ok) {

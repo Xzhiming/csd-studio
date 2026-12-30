@@ -126,6 +126,63 @@ constexpr const char* kMixedParentsXml = R"(<GameProjectFile>
   </Content></Content>
 </GameProjectFile>)";
 
+void testButtonDisabledDisplayUsesDisabledTexture(const QString& root) {
+    const QString csdRoot = QDir(root).filePath(QStringLiteral("cocosstudio"));
+    assert(QDir().mkpath(csdRoot));
+    QImage normal(40, 20, QImage::Format_ARGB32);
+    normal.fill(QColor(220, 30, 30));
+    QImage disabled(40, 20, QImage::Format_ARGB32);
+    disabled.fill(QColor(30, 30, 220));
+    assert(normal.save(QDir(csdRoot).filePath(QStringLiteral("btn_normal.png"))));
+    assert(disabled.save(QDir(csdRoot).filePath(QStringLiteral("btn_disabled.png"))));
+
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="400" Y="300" />
+      <Children>
+        <AbstractNodeData Name="Btn" ActionTag="1" ctype="ButtonObjectData" DisplayState="True">
+          <Size X="80" Y="40" />
+          <Position X="200" Y="150" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <NormalFileData Type="Normal" Path="btn_normal.png" Plist="" />
+          <DisabledFileData Type="Normal" Path="btn_disabled.png" Plist="" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(500, 400);
+    viewport.setShowGrid(false);
+    viewport.setShowRulers(false);
+
+    auto countTint = [&](bool wantRed) {
+        const QImage shot = viewport.grabViewport(false);
+        int hits = 0;
+        for (int y = 0; y < shot.height(); ++y) {
+            for (int x = 0; x < shot.width(); ++x) {
+                const QColor c = shot.pixelColor(x, y);
+                if (wantRed && c.red() > 180 && c.blue() < 80) ++hits;
+                if (!wantRed && c.blue() > 180 && c.red() < 80) ++hits;
+            }
+        }
+        return hits;
+    };
+
+    assert(countTint(true) > 100);
+    assert(countTint(false) == 0);
+
+    assert(doc.session().setNodeAttr({0}, "DisplayState", "False", "Toggle DisplayState"));
+    assert(countTint(false) > 100);
+    assert(countTint(true) == 0);
+}
+
 // Flip reflects the box through the anchor. Anchor (0.25, 0) on an 80×40 node at
 // (200, 100) stays put; the box swings to the other side of that point.
 void testFlipReflectsThroughAnchor() {
@@ -444,8 +501,9 @@ void testCanvasDrag(const QString& resourceDir, bool locked, float scaleX, float
     QApplication::processEvents();
     doc.setZoom(1);
     doc.setPanOffset({0, 400});
-    viewport.repaint();
-    QApplication::processEvents();
+    // grab() paints synchronously (repaint() can be skipped while the window
+    // is not exposed), so pickItems_ is always populated before the mouse events.
+    viewport.grab();
 
     auto send = [&](QEvent::Type type, QPointF pt) {
         QMouseEvent event(type, pt, viewport.mapToGlobal(pt),
@@ -666,6 +724,385 @@ void testOffscreenCapture(const QString& root) {
     }
 }
 
+// Changing a node's anchor must not move the node on the canvas: Position marks
+// where the anchor sits, so the session shifts it by the anchor delta.
+void testAnchorEditKeepsCanvasBounds(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="400" Y="300" />
+      <Children>
+        <AbstractNodeData Name="Img" ActionTag="1" ctype="ImageViewObjectData">
+          <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="100" Y="100" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content></GameProjectFile>)"));
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(600, 400);
+
+    app::SceneViewport::RenderSpec spec;
+    spec.nodePath = {0};
+    spec.transparent = true;
+    spec.maxEdge = 400;
+    app::SceneViewport::RenderResult result;
+    QString error;
+    const QImage before = viewport.renderOffscreen(spec, &result, &error);
+    assert(!before.isNull() && error.isEmpty());
+    const QRectF boundsBefore = result.worldBounds;
+    assert(std::fabs(boundsBefore.x() - 50.0) < 1e-3);
+    assert(std::fabs(boundsBefore.y() - 75.0) < 1e-3);
+    assert(std::fabs(boundsBefore.width() - 100.0) < 1e-3);
+    assert(std::fabs(boundsBefore.height() - 50.0) < 1e-3);
+
+    assert(doc.session().setNodeAnchor({0}, 0.0f, 0.0f));
+    const QImage after = viewport.renderOffscreen(spec, &result, &error);
+    assert(!after.isNull() && error.isEmpty());
+    assert(std::fabs(result.worldBounds.x() - boundsBefore.x()) < 1e-3);
+    assert(std::fabs(result.worldBounds.y() - boundsBefore.y()) < 1e-3);
+    assert(std::fabs(result.worldBounds.width() - boundsBefore.width()) < 1e-3);
+    assert(std::fabs(result.worldBounds.height() - boundsBefore.height()) < 1e-3);
+}
+
+void testSpriteAnchorEditUsesTextureSize(const QString& root) {
+    const QString csdRoot = QDir(root).filePath(QStringLiteral("cocosstudio"));
+    assert(QDir().mkpath(csdRoot));
+    QImage tex(64, 32, QImage::Format_ARGB32);
+    tex.fill(QColor(200, 60, 60));
+    assert(tex.save(QDir(csdRoot).filePath(QStringLiteral("spr.png"))));
+
+    app::EditorDocument doc;
+    // Sprite renders at its texture's natural 64x32, not the stale <Size> 100x50.
+    assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="400" Y="300" />
+      <Children>
+        <AbstractNodeData Name="Spr" ActionTag="1" ctype="SpriteObjectData">
+          <Size X="100" Y="50" /><AnchorPoint ScaleX="0.5" ScaleY="0.5" /><Position X="100" Y="100" />
+          <FileData Type="Normal" Path="spr.png" Plist="" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content></GameProjectFile>)"));
+
+    core::WorkspacePaths paths(pathFromQString(root));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+    // Same wiring MainWindow installs when opening a CSD.
+    doc.setNodeContentSizeResolver(renderer::makeNodeContentSizeResolver(cache));
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(600, 400);
+
+    app::SceneViewport::RenderSpec spec;
+    spec.nodePath = {0};
+    spec.transparent = true;
+    spec.maxEdge = 400;
+    app::SceneViewport::RenderResult result;
+    QString error;
+    const QImage before = viewport.renderOffscreen(spec, &result, &error);
+    assert(!before.isNull() && error.isEmpty());
+    const QRectF boundsBefore = result.worldBounds;
+    assert(std::fabs(boundsBefore.x() - 68.0) < 1e-3);
+    assert(std::fabs(boundsBefore.y() - 84.0) < 1e-3);
+    assert(std::fabs(boundsBefore.width() - 64.0) < 1e-3);
+    assert(std::fabs(boundsBefore.height() - 32.0) < 1e-3);
+
+    assert(doc.session().setNodeAnchor({0}, 0.0f, 0.0f));
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 68.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({0})->position.y - 84.0f) < 1e-3f);
+    const QImage after = viewport.renderOffscreen(spec, &result, &error);
+    assert(!after.isNull() && error.isEmpty());
+    assert(std::fabs(result.worldBounds.x() - boundsBefore.x()) < 1e-3);
+    assert(std::fabs(result.worldBounds.y() - boundsBefore.y()) < 1e-3);
+    assert(std::fabs(result.worldBounds.width() - boundsBefore.width()) < 1e-3);
+    assert(std::fabs(result.worldBounds.height() - boundsBefore.height()) < 1e-3);
+}
+
+void testBmFontRenderFillsBox(const QString& root) {
+    const QString ws = root + QStringLiteral("/bmfontws");
+    QDir().mkpath(ws + QStringLiteral("/cocosstudio"));
+    QDir().mkpath(ws + QStringLiteral("/res/fonts"));
+
+    // 10x10 red page holding a single 'A' glyph (10x10 cell, lineHeight 10).
+    QImage page(10, 10, QImage::Format_ARGB32);
+    page.fill(QColor(255, 0, 0, 255));
+    assert(page.save(ws + QStringLiteral("/res/fonts/test.png")));
+
+    QFile fnt(ws + QStringLiteral("/res/fonts/test.fnt"));
+    assert(fnt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    fnt.write("info face=\"Test\" size=10\n"
+              "common lineHeight=10 base=10 scaleW=10 scaleH=10 pages=1\n"
+              "page id=0 file=\"test.png\"\n"
+              "char id=65 x=0 y=0 width=10 height=10 xoffset=0 yoffset=0 xadvance=10 page=0 chnl=15\n");
+    fnt.close();
+
+    // "AA" is 20x10 natural, but the node's <Size> is 80x40. The renderer must
+    // stretch the label 4x per axis to fill <Size>, exactly like the real device's
+    // UITextBMFont::labelBMFontScaleChangedWithSize.
+    const QString csd =
+        QStringLiteral("<GameProjectFile><Content ctype=\"GameProjectContent\"><Content>"
+                       "<ObjectData Name=\"Root\" ctype=\"GameNodeObjectData\">"
+                       "<Size X=\"200\" Y=\"100\" /><Children>"
+                       "<AbstractNodeData Name=\"lbl\" ctype=\"TextBMFontObjectData\" LabelText=\"AA\">"
+                       "<Size X=\"80\" Y=\"40\" />"
+                       "<AnchorPoint ScaleX=\"0\" ScaleY=\"0\" />"
+                       "<Position X=\"0\" Y=\"0\" />"
+                       "<LabelBMFontFile_CNB Type=\"Normal\" Path=\"fonts/test.fnt\" Plist=\"\" />"
+                       "</AbstractNodeData>"
+                       "</Children></ObjectData>"
+                       "</Content></Content></GameProjectFile>");
+
+    core::WorkspacePaths paths(pathFromQString(ws));
+    auto cache = std::make_shared<renderer::AssetCache>(paths);
+
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(csd.toStdString()));
+    app::SceneViewport viewport(cache);
+    viewport.setDocument(&doc);
+    viewport.resize(600, 400);
+
+    app::SceneViewport::RenderSpec spec;
+    spec.nodePath = {0};
+    spec.transparent = true;
+    spec.maxEdge = 800;
+    app::SceneViewport::RenderResult result;
+    QString error;
+    const QImage image = viewport.renderOffscreen(spec, &result, &error);
+    assert(!image.isNull() && error.isEmpty());
+    // The box is the stored <Size> (80x40), upscaled by the renderer's 4x cap.
+    assert(std::fabs(result.worldBounds.width() - 80.0) < 1e-3);
+    assert(std::fabs(result.worldBounds.height() - 40.0) < 1e-3);
+    assert(image.size() == QSize(320, 160));
+
+    // The stretched glyph ink must reach the far corner (proves it fills <Size>).
+    const QColor farCorner = image.pixelColor(315, 155);
+    assert(farCorner.red() > 240 && farCorner.green() < 15 && farCorner.blue() < 15);
+    const QColor center = image.pixelColor(160, 80);
+    assert(center.red() > 240 && center.alpha() == 255);
+}
+
+// "Below" sits behind "Group" at the same level. Group's only child sits far
+// away, so the gap between Group's own 40×40 box and that child must stay
+// clickable for Below: a container's children can never enlarge its hit area.
+constexpr const char* kChildrenBoundsXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="600" Y="400" />
+      <Children>
+        <AbstractNodeData Name="Below" Tag="1" ctype="PanelObjectData">
+          <Size X="400" Y="400" />
+          <AnchorPoint ScaleX="0" ScaleY="0" />
+          <Position X="0" Y="0" />
+          <Children />
+        </AbstractNodeData>
+        <AbstractNodeData Name="Group" Tag="2" ZOrder="1" ctype="PanelObjectData">
+          <Size X="40" Y="40" />
+          <AnchorPoint ScaleX="0" ScaleY="0" />
+          <Position X="0" Y="0" />
+          <Children>
+            <AbstractNodeData Name="Far" Tag="3" ctype="PanelObjectData">
+              <Size X="40" Y="40" />
+              <AnchorPoint ScaleX="0" ScaleY="0" />
+              <Position X="300" Y="300" />
+              <Children />
+            </AbstractNodeData>
+          </Children>
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+void testSiblingPickNotShadowedByChildBounds(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kChildrenBoundsXml));
+    core::WorkspacePaths paths(pathFromQString(root));
+    app::SceneViewport viewport(std::make_shared<renderer::AssetCache>(paths));
+    viewport.resize(600, 400);
+    viewport.setDocument(&doc);
+    viewport.setSnapToEdges(false);
+    viewport.show();
+    QApplication::processEvents();
+    doc.setZoom(1);
+    doc.setPanOffset({0, 400});
+    // grab() paints synchronously (repaint() can be skipped while the window
+    // is not exposed), so pickItems_ is always populated before the mouse events.
+    viewport.grab();
+
+    auto send = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent event(type, pt, viewport.mapToGlobal(pt),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(&viewport, &event);
+    };
+
+    // Screen (200,200) is world (200,200): inside Below's box, but in the empty
+    // gap between Group's own box and its far child. Picking it must select and
+    // drag Below, never Group.
+    const QPointF grab(200, 200);
+    send(QEvent::MouseButtonPress, grab);
+    send(QEvent::MouseMove, grab + QPointF(30, 0));
+    send(QEvent::MouseButtonRelease, grab + QPointF(30, 0));
+    assert(doc.selectedPath() == (std::vector<int>{0}));
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 30.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({1})->position.x) < 1e-3f);
+}
+
+void testContainerSizeBoxKeepsOwnSize(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kChildrenBoundsXml));
+    core::WorkspacePaths paths(pathFromQString(root));
+    app::SceneViewport viewport(std::make_shared<renderer::AssetCache>(paths));
+    viewport.resize(600, 400);
+    viewport.setDocument(&doc);
+    viewport.setSnapToEdges(false);
+    viewport.show();
+    QApplication::processEvents();
+    doc.setZoom(1);
+    doc.setPanOffset({0, 400});
+    doc.setSelection({1});
+    viewport.grab();
+
+    // The frame hugs Group's own 40×40 box (screen x 0..40, y 360..400). Its
+    // children get a separate blue dashed outline, not the white frame.
+    // grab() returns a device-pixel-ratio-scaled image, so map screen coords.
+    const QImage shot = viewport.grab().toImage();
+    const int dpr = shot.width() / viewport.width();
+    assert(dpr >= 1);
+    auto isWhiteish = [&](int sx, int sy) {
+        const QColor c = shot.pixelColor(sx * dpr, sy * dpr);
+        return c.red() > 190 && c.green() > 190 && c.blue() > 190;
+    };
+
+    bool sawOwnEdge = false;
+    for (int x = 5; x <= 35 && !sawOwnEdge; ++x) {
+        for (int dy = -2; dy <= 2; ++dy) {
+            if (isWhiteish(x, 360 + dy)) {
+                sawOwnEdge = true;
+                break;
+            }
+        }
+    }
+    assert(sawOwnEdge);
+
+    // The old bug drew the size box around every child, so its right edge sat
+    // at screen x=340. That edge must be gone now (only the blue outline lives
+    // in the child region).
+    bool sawWhiteAtChildEdge = false;
+    for (int y = 60; y <= 100 && !sawWhiteAtChildEdge; ++y) {
+        if (isWhiteish(340, y)) sawWhiteAtChildEdge = true;
+    }
+    assert(!sawWhiteAtChildEdge);
+
+    // Child outline: Far's box (world 300..340, 300..340) -> screen x 300..340,
+    // y 60..100. Look for the blue dashed color along its left edge.
+    bool sawChildOutline = false;
+    for (int y = 58; y <= 102 && !sawChildOutline; ++y) {
+        for (int x = 298; x <= 302; ++x) {
+            const QColor c = shot.pixelColor(x * dpr, y * dpr);
+            if (c.blue() > 150 && c.blue() > c.red() + 40 && c.blue() > c.green() + 20) {
+                sawChildOutline = true;
+                break;
+            }
+        }
+    }
+    assert(sawChildOutline);
+
+    auto send = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent event(type, pt, viewport.mapToGlobal(pt),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(&viewport, &event);
+    };
+
+    // Resize handle sits on Group's own top-right corner (world (40,40) ->
+    // screen (40,360)), not on the children's union corner.
+    const QPointF handle(40, 360);
+    send(QEvent::MouseButtonPress, handle);
+    send(QEvent::MouseMove, handle + QPointF(10, 0));
+    send(QEvent::MouseButtonRelease, handle + QPointF(10, 0));
+    const auto* group = doc.session().nodeAt({1});
+    assert(std::fabs(group->scale.x - 1.25f) < 1e-3f);
+    assert(std::fabs(group->position.x) < 1e-3f);
+    assert(std::fabs(group->position.y) < 1e-3f);
+}
+
+// "Content" fills the left half; "Overlay" is a Node that carries a 600×400
+// <Size> (like containers saved by older projects) and is drawn on top. The
+// Node's <Size> is not a clickable box: clicking Content's pixels must select
+// Content, while clicking the Node's 52×52 icon still selects the Node.
+constexpr const char* kNodeWithSizeXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="600" Y="400" />
+      <Children>
+        <AbstractNodeData Name="Content" Tag="1" ctype="PanelObjectData">
+          <Size X="400" Y="400" />
+          <AnchorPoint ScaleX="0" ScaleY="0" />
+          <Position X="0" Y="0" />
+          <Children />
+        </AbstractNodeData>
+        <AbstractNodeData Name="Overlay" Tag="2" ZOrder="1" IconVisible="True" ctype="SingleNodeObjectData">
+          <Size X="600" Y="400" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="300" Y="200" />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+void testSingleNodeSizeDoesNotShadowContent(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kNodeWithSizeXml));
+    core::WorkspacePaths paths(pathFromQString(root));
+    app::SceneViewport viewport(std::make_shared<renderer::AssetCache>(paths));
+    viewport.resize(600, 400);
+    viewport.setDocument(&doc);
+    viewport.setSnapToEdges(false);
+    viewport.show();
+    QApplication::processEvents();
+    doc.setZoom(1);
+    doc.setPanOffset({0, 400});
+    viewport.grab();
+
+    auto send = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent event(type, pt, viewport.mapToGlobal(pt),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(&viewport, &event);
+    };
+    auto click = [&](QPointF pt) {
+        send(QEvent::MouseButtonPress, pt);
+        send(QEvent::MouseButtonRelease, pt);
+    };
+
+    // Screen = (world.x, 400 - world.y) with pan {0, 400}.
+    // Inside Overlay's <Size> box but outside its icon -> Content (world 100,100).
+    click(QPointF(100, 300));
+    assert(doc.selectedPath() == (std::vector<int>{0}));
+
+    // Overlay's anchor icon centre: anchor (0.5,0.5) * 600×400 at (300,200) -> world (300,200).
+    click(QPointF(300, 200));
+    assert(doc.selectedPath() == (std::vector<int>{1}));
+
+    // Dragging Content through the area Overlay's <Size> covers still moves Content.
+    send(QEvent::MouseButtonPress, QPointF(100, 300));
+    send(QEvent::MouseMove, QPointF(140, 300));
+    send(QEvent::MouseButtonRelease, QPointF(140, 300));
+    assert(doc.selectedPath() == (std::vector<int>{0}));
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 40.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({1})->position.x - 300.0f) < 1e-3f);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -697,6 +1134,13 @@ int main(int argc, char** argv) {
     testAlignMixedParents(dir.path());
     testLayoutBounds(dir.path());
     testOffscreenCapture(dir.path());
+    testAnchorEditKeepsCanvasBounds(dir.path());
+    testSpriteAnchorEditUsesTextureSize(dir.path());
+    testBmFontRenderFillsBox(dir.path());
+    testSiblingPickNotShadowedByChildBounds(dir.path());
+    testContainerSizeBoxKeepsOwnSize(dir.path());
+    testSingleNodeSizeDoesNotShadowContent(dir.path());
     testFlipReflectsThroughAnchor();
+    testButtonDisabledDisplayUsesDisabledTexture(dir.path());
     return 0;
 }

@@ -339,6 +339,7 @@ WidgetBoxPanel::WidgetBoxPanel(QWidget* parent) : QWidget(parent) {
             item->setData(0, kRoleCtype, QString::fromUtf8(entry.ctype));
             item->setToolTip(0, QString::fromUtf8(entry.description) +
                                     QStringLiteral("\n拖拽到画布：在落点处新建节点"
+                                                   "\n拖拽到对象结构：在目标位置新建节点"
                                                    "\n双击或回车：添加到选中节点"));
         }
         groupItem->setExpanded(true);
